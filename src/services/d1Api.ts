@@ -1,0 +1,2855 @@
+import { 
+  D1ApiResponse, 
+  PerfilAcesso, 
+  PerfilPermissaoModulo, 
+  Veiculo, 
+  EventoAlerta, 
+  ParametrizacaoSistema, 
+  Motorista, 
+  DispositivoRastreador,
+  HistoricoPosicao,
+  Tenant,
+  Usuario,
+  UnidadeDepartamento,
+  TipoContaTenant,
+  StatusEntidade,
+  PontoOfflineFila,
+  TipoFonteRastreamento,
+  FonteDadoPosicao,
+  SessaoViatura,
+  MODULOS_SISTEMA
+} from '../types';
+import { 
+  SEED_TENANT,
+  SEED_TENANTS_LIST,
+  SEED_DEPARTAMENTOS,
+  SEED_PERFIS, 
+  SEED_PERMISSOES, 
+  SEED_USUARIOS, 
+  SEED_MOTORISTAS, 
+  SEED_DISPOSITIVOS, 
+  SEED_VEICULOS, 
+  SEED_ALERTAS, 
+  SEED_PARAMETRIZACAO,
+  SEED_HISTORICO_VEICULO_1
+} from '../data/seedData';
+import { telemetriaService } from './telemetriaService';
+
+// Configurações do Cloudflare D1 via variáveis de ambiente Vite (.env)
+const CF_ACCOUNT_ID = import.meta.env.VITE_CF_ACCOUNT_ID || '';
+const CF_DATABASE_ID = import.meta.env.VITE_CF_DATABASE_ID || '';
+const CF_API_TOKEN = import.meta.env.VITE_CF_API_TOKEN || '';
+
+const D1_ENDPOINT = CF_ACCOUNT_ID && CF_DATABASE_ID
+  ? (import.meta.env.DEV
+      ? `/api/cloudflare-d1/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
+      : `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`)
+  : '';
+
+// Estado local em memória e persistido via LocalStorage para resiliência e fallback offline
+class LocalD1Database {
+  private tenant: Tenant;
+  private tenantsList: Tenant[];
+  private departamentos: UnidadeDepartamento[];
+  private perfis: PerfilAcesso[];
+  private permissoes: PerfilPermissaoModulo[];
+  private usuarios: Usuario[];
+  private motoristas: Motorista[];
+  private dispositivos: DispositivoRastreador[];
+  private veiculos: Veiculo[];
+  private alertas: EventoAlerta[];
+  private parametrizacao: ParametrizacaoSistema;
+  private historico: HistoricoPosicao[];
+  private sessoesViatura: SessaoViatura[];
+
+  constructor() {
+    // Purga e saneamento de mocks legados do LocalStorage
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const storedActiveId = localStorage.getItem('frotas360_tenant_ativo_id');
+        if (storedActiveId === 'tenant-demo-01' || storedActiveId === 'tenant-master') {
+          localStorage.removeItem('frotas360_tenant_ativo_id');
+        }
+      }
+    } catch (e) {}
+
+    let loadedTenant = this.load<Tenant>('frotas360_tenant_v2', SEED_TENANT);
+    if (!loadedTenant || !loadedTenant.id || String(loadedTenant.id) === 'tenant-demo-01' || (loadedTenant.nome && loadedTenant.nome.includes('Gestão Integrada')) || loadedTenant.cnpj === '46.395.000/0001-39') {
+      loadedTenant = SEED_TENANT;
+      this.save('frotas360_tenant_v2', loadedTenant);
+    }
+    this.tenant = loadedTenant;
+
+    let loadedTenantsList = this.load<Tenant[]>('frotas360_tenants_list_v2', SEED_TENANTS_LIST);
+    loadedTenantsList = (loadedTenantsList || []).filter(t => 
+      t && 
+      String(t.id) !== 'tenant-demo-01' && 
+      !(t.nome || '').includes('Gestão Integrada') && 
+      t.cnpj !== '46.395.000/0001-39'
+    );
+    if (loadedTenantsList.length === 0) {
+      loadedTenantsList = [...SEED_TENANTS_LIST];
+    }
+    this.tenantsList = loadedTenantsList;
+    this.save('frotas360_tenants_list_v2', this.tenantsList);
+
+    const loadedPerfis = this.load('frotas360_perfis_v2', SEED_PERFIS);
+    SEED_PERFIS.forEach(sp => {
+      const idx = loadedPerfis.findIndex(p => String(p.id) === String(sp.id) || p.nome_perfil.toLowerCase() === sp.nome_perfil.toLowerCase());
+      if (idx === -1) {
+        loadedPerfis.push(sp);
+      } else {
+        loadedPerfis[idx] = { ...loadedPerfis[idx], ...sp };
+      }
+    });
+    this.perfis = loadedPerfis;
+
+    const loadedPerms = this.load<PerfilPermissaoModulo[]>('frotas360_permissoes_v2', []);
+    if (!loadedPerms || loadedPerms.length === 0) {
+      this.permissoes = [...SEED_PERMISSOES];
+    } else {
+      // Adiciona apenas módulos ausentes sem sobrescrever permissões customizadas ou alteradas
+      SEED_PERMISSOES.forEach(sp => {
+        const idx = loadedPerms.findIndex(p => String(p.perfil_id) === String(sp.perfil_id) && p.modulo_chave === sp.modulo_chave);
+        if (idx === -1) {
+          loadedPerms.push(sp);
+        }
+      });
+      this.permissoes = loadedPerms;
+    }
+
+    const loadedUsers = this.load('frotas360_usuarios_v2', SEED_USUARIOS);
+    SEED_USUARIOS.forEach(su => {
+      const idx = loadedUsers.findIndex(u => u.email.toLowerCase() === su.email.toLowerCase());
+      if (idx === -1) {
+        loadedUsers.push(su);
+      } else {
+        loadedUsers[idx] = { ...loadedUsers[idx], ...su };
+      }
+    });
+    this.usuarios = loadedUsers;
+
+    // ELIMINAÇÃO TOTAL DE MOCKS: Inicia vazio [] e purga quaisquer resquícios fictícios do cache local
+    const rawDeps = this.load<UnidadeDepartamento[]>('frotas360_departamentos_v2', []);
+    this.departamentos = rawDeps.filter(d => !String(d.id).startsWith('dep-0'));
+
+    const rawMots = this.load<Motorista[]>('frotas360_motoristas_v2', []);
+    this.motoristas = rawMots.filter(m => !String(m.id).startsWith('mot-0'));
+
+    const rawDisps = this.load<DispositivoRastreador[]>('frotas360_dispositivos_v2', []);
+    this.dispositivos = rawDisps.filter(d => !String(d.id).startsWith('disp-0'));
+
+    const rawVeics = this.load<Veiculo[]>('frotas360_veiculos_v2', []);
+    this.veiculos = rawVeics.filter(v => !String(v.id).startsWith('veic-0'));
+
+    const rawAlertas = this.load<EventoAlerta[]>('frotas360_alertas_v2', []);
+    this.alertas = rawAlertas.filter(a => !String(a.id).startsWith('alt-0'));
+
+    this.parametrizacao = this.load('frotas360_parametrizacao_v2', SEED_PARAMETRIZACAO);
+    this.historico = this.load('frotas360_historico_v2', []);
+    this.sessoesViatura = this.load<SessaoViatura[]>('frotas360_sessoes_viatura_v2', []);
+
+    // Atualiza o storage com os mocks expurgados
+    this.save('frotas360_departamentos_v2', this.departamentos);
+    this.save('frotas360_motoristas_v2', this.motoristas);
+    this.save('frotas360_dispositivos_v2', this.dispositivos);
+    this.save('frotas360_veiculos_v2', this.veiculos);
+    this.save('frotas360_alertas_v2', this.alertas);
+    this.save('frotas360_historico_v2', this.historico);
+    this.save('frotas360_sessoes_viatura_v2', this.sessoesViatura);
+  }
+
+  private load<T>(key: string, defaultValue: T): T {
+    try {
+      const stored = localStorage.getItem(key);
+      if (stored) return JSON.parse(stored);
+    } catch (e) {
+      console.warn(`[LocalD1Database] Falha ao recuperar chave ${key}:`, e);
+    }
+    return defaultValue;
+  }
+
+  private save(key: string, value: any): void {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (e) {
+      console.warn(`[LocalD1Database] Falha ao salvar chave ${key}:`, e);
+    }
+  }
+
+  getTenant(): Tenant {
+    return this.tenant;
+  }
+
+  getTenantsList(): Tenant[] {
+    return [...this.tenantsList];
+  }
+
+  adicionarTenant(tenant: Tenant): void {
+    const idx = this.tenantsList.findIndex(t => String(t.id) === String(tenant.id));
+    if (idx >= 0) {
+      this.tenantsList[idx] = tenant;
+    } else {
+      this.tenantsList.unshift(tenant);
+    }
+    this.save('frotas360_tenants_list_v2', this.tenantsList);
+  }
+
+  editarTenant(id: string | number, dados: Partial<Tenant>): Tenant | null {
+    const idx = this.tenantsList.findIndex(t => String(t.id) === String(id));
+    if (idx === -1) return null;
+    this.tenantsList[idx] = {
+      ...this.tenantsList[idx],
+      ...dados,
+      atualizado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
+    };
+    this.save('frotas360_tenants_list_v2', this.tenantsList);
+    if (String(this.tenant.id) === String(id)) {
+      this.tenant = this.tenantsList[idx];
+      this.save('frotas360_tenant_v2', this.tenant);
+    }
+    return this.tenantsList[idx];
+  }
+
+  excluirTenant(id: string | number): boolean {
+    this.tenantsList = this.tenantsList.filter(t => String(t.id) !== String(id));
+    this.save('frotas360_tenants_list_v2', this.tenantsList);
+    if (String(this.tenant.id) === String(id) && this.tenantsList.length > 0) {
+      this.tenant = this.tenantsList[0];
+      this.save('frotas360_tenant_v2', this.tenant);
+    }
+    return true;
+  }
+
+  setTenantsList(list: Tenant[]): void {
+    if (!list || list.length === 0) return;
+    this.tenantsList = [...list];
+    this.save('frotas360_tenants_list_v2', this.tenantsList);
+    // Se o tenant ativo atual não estiver na lista ou for mock, seleciona o primeiro
+    const existe = this.tenantsList.some(t => String(t.id) === String(this.tenant?.id));
+    if (!existe && this.tenantsList.length > 0) {
+      this.tenant = this.tenantsList[0];
+      this.save('frotas360_tenant_v2', this.tenant);
+    }
+  }
+
+  setTenantAtivo(tenantId: string | number, tenantObj?: Tenant): Tenant {
+    if (tenantObj) {
+      this.tenant = tenantObj;
+      this.save('frotas360_tenant_v2', this.tenant);
+      const idx = this.tenantsList.findIndex(t => String(t.id) === String(tenantId));
+      if (idx >= 0) {
+        this.tenantsList[idx] = tenantObj;
+      } else {
+        this.tenantsList.unshift(tenantObj);
+      }
+      this.save('frotas360_tenants_list_v2', this.tenantsList);
+      return this.tenant;
+    }
+    const encontrado = this.tenantsList.find(t => String(t.id) === String(tenantId));
+    if (encontrado) {
+      this.tenant = encontrado;
+      this.save('frotas360_tenant_v2', this.tenant);
+    }
+    return this.tenant;
+  }
+
+  getDepartamentos(tenantId?: string | number): UnidadeDepartamento[] {
+    const tid = tenantId || this.tenant.id;
+    return this.departamentos.filter(d => String(d.tenant_id) === String(tid));
+  }
+
+  setDepartamentos(novos: UnidadeDepartamento[], tenantId?: string | number): void {
+    const tid = tenantId || this.tenant.id;
+    this.departamentos = [
+      ...this.departamentos.filter(d => String(d.tenant_id) !== String(tid)),
+      ...novos
+    ];
+    this.save('frotas360_departamentos_v2', this.departamentos);
+  }
+
+  editarDepartamento(id: string | number, dados: Partial<UnidadeDepartamento>): void {
+    const idx = this.departamentos.findIndex(d => String(d.id) === String(id));
+    if (idx >= 0) {
+      this.departamentos[idx] = { ...this.departamentos[idx], ...dados };
+      this.save('frotas360_departamentos_v2', this.departamentos);
+    }
+  }
+
+  excluirDepartamento(id: string | number): void {
+    this.departamentos = this.departamentos.filter(d => String(d.id) !== String(id));
+    this.save('frotas360_departamentos_v2', this.departamentos);
+  }
+
+  getPerfis(): PerfilAcesso[] {
+    return [...this.perfis];
+  }
+
+  criarPerfil(dados: {
+    id?: string;
+    tenant_id?: string | number;
+    nome_perfil: string;
+    descricao?: string;
+    is_superadmin?: number;
+    ativo?: number;
+    criado_em?: string;
+  } | string, descricao?: string, tenantId?: string | number): PerfilAcesso {
+    let id: string;
+    let tid: string | number;
+    let nome: string;
+    let desc: string;
+    let criadoEm: string;
+
+    if (typeof dados === 'object') {
+      id = dados.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `perfil-${Date.now()}`);
+      tid = dados.tenant_id || this.tenant.id;
+      nome = (dados.nome_perfil || '').trim();
+      desc = (dados.descricao || '').trim();
+      criadoEm = dados.criado_em || new Date().toISOString();
+    } else {
+      id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `perfil-${Date.now()}`;
+      tid = tenantId || this.tenant.id;
+      nome = (dados || '').trim();
+      desc = (descricao || '').trim();
+      criadoEm = new Date().toISOString();
+    }
+
+    const novo: PerfilAcesso = {
+      id,
+      tenant_id: tid,
+      nome_perfil: nome,
+      descricao: desc,
+      is_superadmin: 0,
+      ativo: 1,
+      criado_em: criadoEm
+    };
+
+    const idx = this.perfis.findIndex(p => String(p.id) === String(id) || p.nome_perfil.toLowerCase() === nome.toLowerCase());
+    if (idx >= 0) {
+      this.perfis[idx] = { ...this.perfis[idx], ...novo };
+    } else {
+      this.perfis.push(novo);
+    }
+    this.save('frotas360_perfis_v2', this.perfis);
+    return novo;
+  }
+
+  getPermissoes(): PerfilPermissaoModulo[] {
+    return [...this.permissoes];
+  }
+
+  getPermissoesPorPerfil(perfilId: string | number, tenantId?: string | number): PerfilPermissaoModulo[] {
+    const perfilObj = this.perfis.find(p => String(p.id) === String(perfilId) || p.nome_perfil.toLowerCase() === String(perfilId).toLowerCase());
+    const targetId = perfilObj ? String(perfilObj.id) : String(perfilId);
+    const tid = tenantId ? String(tenantId) : '';
+    const filtradas = this.permissoes.filter(p => {
+      const matchPerfil = String(p.perfil_id) === targetId || String(p.perfil_id) === String(perfilId);
+      if (!matchPerfil) return false;
+      if (tid && p.tenant_id) {
+        return String(p.tenant_id) === tid;
+      }
+      return true;
+    });
+
+    if (filtradas.length > 0) return filtradas;
+    return this.permissoes.filter(p => String(p.perfil_id) === targetId || String(p.perfil_id) === String(perfilId));
+  }
+
+  upsertPermissoesBatch(novasPermissoes: PerfilPermissaoModulo[]): void {
+    if (!novasPermissoes.length) return;
+    const perfilId = String(novasPermissoes[0].perfil_id);
+    const tenantId = novasPermissoes[0].tenant_id ? String(novasPermissoes[0].tenant_id) : '';
+    
+    // Remove permissões antigas do perfil para o mesmo tenant_id (se houver) ou apenas pelo perfil_id
+    this.permissoes = this.permissoes.filter(p => {
+      if (String(p.perfil_id) !== perfilId) return true;
+      if (tenantId && p.tenant_id && String(p.tenant_id) !== tenantId) return true;
+      return false;
+    });
+    
+    // Adiciona as novas
+    novasPermissoes.forEach((perm, idx) => {
+      this.permissoes.push({
+        ...perm,
+        id: perm.id || `perm-${perfilId}-${idx}-${Date.now()}`
+      });
+    });
+
+    this.save('frotas360_permissoes_v2', this.permissoes);
+  }
+
+  getVeiculos(departamentoId?: string | number | null, tenantId?: string | number): Veiculo[] {
+    // Vincula dados de motorista, dispositivo e departamento aos veículos
+    const tid = tenantId || this.tenant.id;
+    let lista = this.veiculos.filter(v => String(v.tenant_id) === String(tid));
+
+    if (departamentoId) {
+      lista = lista.filter(v => String(v.departamento_id) === String(departamentoId));
+    }
+
+    return lista.map(v => {
+      const motorista = this.motoristas.find(m => String(m.id) === String(v.motorista_id));
+      const dispositivo = this.dispositivos.find(d => String(d.id) === String(v.dispositivo_id));
+      const departamento = this.departamentos.find(dep => String(dep.id) === String(v.departamento_id));
+      return {
+        ...v,
+        motorista,
+        dispositivo,
+        departamento
+      };
+    });
+  }
+
+  salvarVeiculo(veiculo: Veiculo): Veiculo {
+    const idx = this.veiculos.findIndex(v => String(v.id) === String(veiculo.id));
+    if (idx >= 0) {
+      this.veiculos[idx] = { ...this.veiculos[idx], ...veiculo };
+    } else {
+      const novo = {
+        ...veiculo,
+        id: veiculo.id || `veic-${Date.now()}`,
+        tenant_id: this.tenant.id,
+        ultima_atualizacao: new Date().toISOString().replace('T', ' ').substring(0, 19)
+      };
+      this.veiculos.push(novo);
+    }
+    this.save('frotas360_veiculos_v2', this.veiculos);
+    return veiculo;
+  }
+
+  setVeiculos(novos: Veiculo[], tenantId?: string | number): void {
+    const tid = tenantId || this.tenant.id;
+    this.veiculos = [
+      ...this.veiculos.filter(v => String(v.tenant_id) !== String(tid)),
+      ...novos
+    ];
+    this.save('frotas360_veiculos_v2', this.veiculos);
+  }
+
+  editarVeiculo(id: string | number, dados: Partial<Veiculo>): void {
+    const idx = this.veiculos.findIndex(v => String(v.id) === String(id));
+    if (idx >= 0) {
+      this.veiculos[idx] = { ...this.veiculos[idx], ...dados };
+      this.save('frotas360_veiculos_v2', this.veiculos);
+    }
+  }
+
+  excluirVeiculo(id: string | number): void {
+    this.veiculos = this.veiculos.filter(v => String(v.id) !== String(id));
+    this.dispositivos = this.dispositivos.filter(d => String(d.veiculo_id) !== String(id));
+    this.save('frotas360_veiculos_v2', this.veiculos);
+    this.save('frotas360_dispositivos_v2', this.dispositivos);
+  }
+
+  getAlertas(tenantId?: string | number): EventoAlerta[] {
+    const tid = tenantId || this.tenant.id;
+    return this.alertas.filter(a => String(a.tenant_id) === String(tid));
+  }
+
+  setAlertas(novos: EventoAlerta[], tenantId?: string | number): void {
+    const tid = tenantId || this.tenant.id;
+    this.alertas = [
+      ...this.alertas.filter(a => String(a.tenant_id) !== String(tid)),
+      ...novos
+    ];
+    this.save('frotas360_alertas_v2', this.alertas);
+  }
+
+  reconhecerAlerta(alertaId: string | number, usuarioNome: string): boolean {
+    const alerta = this.alertas.find(a => String(a.id) === String(alertaId));
+    if (alerta) {
+      alerta.reconhecido = 1;
+      alerta.reconhecido_por = usuarioNome;
+      alerta.data_reconhecimento = new Date().toISOString().replace('T', ' ').substring(0, 19);
+      this.save('frotas360_alertas_v2', this.alertas);
+      return true;
+    }
+    return false;
+  }
+
+  getParametrizacao(): ParametrizacaoSistema {
+    return { ...this.parametrizacao };
+  }
+
+  salvarParametrizacao(dados: Partial<ParametrizacaoSistema>): ParametrizacaoSistema {
+    this.parametrizacao = {
+      ...this.parametrizacao,
+      ...dados,
+      atualizado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
+    };
+    this.save('frotas360_parametrizacao_v2', this.parametrizacao);
+    return this.parametrizacao;
+  }
+
+  getMotoristas(tenantId?: string | number): Motorista[] {
+    const tid = tenantId || this.tenant.id;
+    return this.motoristas.filter(m => String(m.tenant_id) === String(tid));
+  }
+
+  setMotoristas(novos: Motorista[], tenantId?: string | number): void {
+    const tid = tenantId || this.tenant.id;
+    this.motoristas = [
+      ...this.motoristas.filter(m => String(m.tenant_id) !== String(tid)),
+      ...novos
+    ];
+    this.save('frotas360_motoristas_v2', this.motoristas);
+  }
+
+  editarMotorista(id: string | number, dados: Partial<Motorista>): void {
+    const idx = this.motoristas.findIndex(m => String(m.id) === String(id));
+    if (idx >= 0) {
+      this.motoristas[idx] = { ...this.motoristas[idx], ...dados };
+      this.save('frotas360_motoristas_v2', this.motoristas);
+    }
+  }
+
+  excluirMotorista(id: string | number): void {
+    this.motoristas = this.motoristas.filter(m => String(m.id) !== String(id));
+    this.save('frotas360_motoristas_v2', this.motoristas);
+  }
+
+  getDispositivos(tenantId?: string | number): DispositivoRastreador[] {
+    const tid = tenantId || this.tenant.id;
+    return this.dispositivos.filter(d => String(d.tenant_id) === String(tid));
+  }
+
+  setDispositivos(novos: DispositivoRastreador[], tenantId?: string | number): void {
+    const tid = tenantId || this.tenant.id;
+    this.dispositivos = [
+      ...this.dispositivos.filter(d => String(d.tenant_id) !== String(tid)),
+      ...novos
+    ];
+    this.save('frotas360_dispositivos_v2', this.dispositivos);
+  }
+
+  excluirDispositivo(id: string | number): void {
+    this.dispositivos = this.dispositivos.filter(d => String(d.id) !== String(id));
+    this.save('frotas360_dispositivos_v2', this.dispositivos);
+  }
+
+  adicionarPontoHistorico(p: PontoOfflineFila): void {
+    const v = this.veiculos.find(veic => String(veic.id) === String(p.veiculo_id));
+    const tipoCombustivel = v?.tipo_combustivel || 'flex';
+
+    // Calcula métricas de consumo e saúde da ECU com regras estequiométricas do OBD2
+    const metricas = telemetriaService.calcularMetricas({
+      maf_gs: p.maf_gs,
+      velocidade_kmh: p.velocidade,
+      rpm: p.rpm ?? (p.velocidade > 0 ? 1800 : 700),
+      temperatura_motor: p.temperatura_motor ?? 88.0,
+      nivel_combustivel_pct: p.nivel_combustivel ?? v?.ultimo_nivel_combustivel ?? 68,
+      tensao_bateria_v: p.tensao_bateria ?? 14.1,
+      tipo_combustivel: tipoCombustivel,
+      ignicao: p.ignicao
+    });
+
+    // Formato serializado solicitado: {"km_l": 11.4, "consumo_lh": 1.2, "nivel_tanque_pct": 68, "tensao_v": 13.8}
+    const dadosExtras = {
+      km_l: metricas.km_l,
+      consumo_lh: metricas.consumo_lh,
+      nivel_tanque_pct: metricas.nivel_tanque_pct,
+      tensao_v: metricas.tensao_v,
+      fonte: p.fonte_dado,
+      fonte_dado: p.fonte_dado,
+      motorista_id: p.motorista_id || null,
+      motorista_nome: p.motorista_nome || null,
+      device_uuid: p.device_uuid || undefined,
+      precisao_gps: p.precisao,
+      capturado_em: p.capturado_em
+    };
+
+    const novoPonto: HistoricoPosicao = {
+      id: p.id,
+      veiculo_id: p.veiculo_id,
+      dispositivo_id: p.veiculo_id,
+      latitude: p.latitude,
+      longitude: p.longitude,
+      velocidade: metricas.velocidade,
+      rumo: p.rumo || 0,
+      ignicao: p.ignicao ? 1 : 0,
+      temperatura_motor: metricas.temperatura_motor,
+      rpm: metricas.rpm,
+      tensao_bateria: metricas.tensao_v,
+      odometro: 0,
+      fonte_dado: p.fonte_dado,
+      precisao_gps: p.precisao,
+      capturado_em: p.capturado_em,
+      sincronizado_em: new Date().toISOString(),
+      dados_extras_json: dadosExtras,
+      data_hora: p.capturado_em
+    };
+
+    this.historico.push(novoPonto);
+    if (this.historico.length > 500) {
+      this.historico.shift();
+    }
+    this.save('frotas360_historico_v2', this.historico);
+
+    // Atualiza veículo APENAS se o ponto for mais recente
+    if (v) {
+      const pontoTime = new Date(p.capturado_em).getTime();
+      const veicTime = v.capturado_em ? new Date(v.capturado_em).getTime() : 0;
+      if (pontoTime >= veicTime) {
+        v.ultima_latitude = p.latitude;
+        v.ultima_longitude = p.longitude;
+        v.ultima_velocidade = metricas.velocidade;
+        v.ultimo_rumo = p.rumo || 0;
+        v.ultima_ignicao = p.ignicao ? 1 : 0;
+        v.status_operacional = metricas.velocidade > 3 ? 'em_transito' : (p.ignicao ? 'parado_ligado' : 'desligado');
+        v.fonte_dado = p.fonte_dado;
+        v.precisao_gps = p.precisao;
+        v.capturado_em = p.capturado_em;
+        if (p.motorista_id) v.motorista_ativo_id = p.motorista_id;
+        if (p.motorista_nome) v.motorista_ativo_nome = p.motorista_nome;
+        if (p.device_uuid) v.device_uuid_ativo = p.device_uuid;
+        v.sincronizado_em = new Date().toISOString();
+        v.ultima_atualizacao = new Date(p.capturado_em).toLocaleTimeString('pt-BR');
+
+        // Atualiza campos de telemetria ECU & Consumo na tabela veiculos
+        v.ultimo_rpm = metricas.rpm;
+        v.ultima_temperatura_motor = metricas.temperatura_motor;
+        v.ultimo_nivel_combustivel = metricas.nivel_tanque_pct;
+        v.ultima_tensao_bateria = metricas.tensao_v;
+        v.ultimo_consumo_kml = metricas.km_l;
+        v.ultimo_consumo_lh = metricas.consumo_lh;
+
+        this.save('frotas360_veiculos_v2', this.veiculos);
+      }
+    }
+  }
+
+  assumirViatura(veiculoId: string | number, motoristaId: string | number, motoristaNome: string, deviceUuid: string): Veiculo | null {
+    const v = this.veiculos.find(veic => String(veic.id) === String(veiculoId));
+    if (v) {
+      v.motorista_id = motoristaId;
+      v.motorista_ativo_id = motoristaId;
+      v.motorista_ativo_nome = motoristaNome;
+      v.device_uuid_ativo = deviceUuid;
+      v.turno_iniciado_em = new Date().toISOString();
+      v.status_operacional = 'em_transito';
+      v.ultima_ignicao = 1;
+      this.save('frotas360_veiculos_v2', this.veiculos);
+      return v;
+    }
+    return null;
+  }
+
+  finalizarTurno(veiculoId: string | number): Veiculo | null {
+    const v = this.veiculos.find(veic => String(veic.id) === String(veiculoId));
+    if (v) {
+      v.motorista_ativo_id = null;
+      v.motorista_ativo_nome = null;
+      v.device_uuid_ativo = null;
+      v.turno_iniciado_em = null;
+      v.status_operacional = 'desligado';
+      v.ultima_ignicao = 0;
+      v.ultima_velocidade = 0;
+      this.save('frotas360_veiculos_v2', this.veiculos);
+      return v;
+    }
+    return null;
+  }
+
+  criarTenant(dados: { nome: string; cnpj: string; tipo_conta: TipoContaTenant; limite_veiculos: number; usuario_gestor?: { nome: string; email: string; cargo?: string } }): Tenant {
+    const novo: Tenant = {
+      id: `tenant-${Date.now()}`,
+      nome: dados.nome,
+      cnpj: dados.cnpj,
+      slug: ((dados.nome || 'tenant') + '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
+      tipo_conta: dados.tipo_conta,
+      limite_veiculos: dados.limite_veiculos || 20,
+      status: 'ativo',
+      criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
+    };
+    this.tenantsList.push(novo);
+    this.save('frotas360_tenants_list_v2', this.tenantsList);
+
+    if (dados.usuario_gestor) {
+      const novoUsuario: Usuario = {
+        id: `usr-${Date.now()}`,
+        tenant_id: novo.id,
+        perfil_id: 'perfil-master-01',
+        departamento_id: null,
+        nome: dados.usuario_gestor.nome,
+        email: dados.usuario_gestor.email,
+        cargo: dados.usuario_gestor.cargo || 'Gestor Responsável',
+        status: 'ativo',
+        criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
+      };
+      this.usuarios.push(novoUsuario);
+      this.save('frotas360_usuarios_v2', this.usuarios);
+    }
+
+    return novo;
+  }
+
+  criarDepartamento(dados: { nome: string; sigla: string; responsavel_nome: string; telefone: string; tenant_id?: string | number }): UnidadeDepartamento {
+    const novo: UnidadeDepartamento = {
+      id: `dep-${Date.now()}`,
+      tenant_id: dados.tenant_id || this.tenant.id,
+      nome: dados.nome,
+      sigla: dados.sigla.toUpperCase(),
+      responsavel_nome: dados.responsavel_nome,
+      telefone: dados.telefone,
+      criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
+    };
+    this.departamentos.push(novo);
+    this.save('frotas360_departamentos_v2', this.departamentos);
+    return novo;
+  }
+
+  cadastrarVeiculoComRastreador(
+    veiculoData: Partial<Veiculo>,
+    dispositivoData?: Partial<DispositivoRastreador>
+  ): { veiculo: Veiculo; dispositivo?: DispositivoRastreador } {
+    let dispCriado: DispositivoRastreador | undefined;
+    const veicId = veiculoData.id || `veic-${Date.now()}`;
+    const tipoFonte = dispositivoData?.tipo_fonte || veiculoData.tipo_fonte_rastreamento || 'obd2';
+
+    if (dispositivoData && (dispositivoData.imei || tipoFonte === 'celular' || dispositivoData.device_uuid)) {
+      dispCriado = {
+        id: `disp-${Date.now()}`,
+        tenant_id: this.tenant.id,
+        veiculo_id: veicId,
+        tipo_fonte: tipoFonte,
+        device_uuid: dispositivoData.device_uuid || (tipoFonte === 'celular' ? `cel-${Date.now().toString().slice(-6)}` : undefined),
+        imei: dispositivoData.imei || `CEL-${Date.now().toString().slice(-8)}`,
+        modelo_hardware: dispositivoData.modelo_hardware || (tipoFonte === 'celular' ? 'PWA Mobile GPS' : 'Teltonika FMB920 4G'),
+        numero_chip_sim: dispositivoData.numero_chip_sim || (tipoFonte === 'celular' ? 'GPS Nativo / Web API' : '+5511999990000'),
+        operadora: dispositivoData.operadora || (tipoFonte === 'celular' ? 'Dados Móveis Celular' : 'Vivo M2M 4G LTE'),
+        protocolo: dispositivoData.protocolo || (tipoFonte === 'celular' ? 'pwa_gps' : 'teltonika'),
+        porta_servidor: dispositivoData.porta_servidor || 5027,
+        status_conexao: 'online',
+        ultima_comunicacao: new Date().toISOString().replace('T', ' ').substring(0, 19)
+      };
+      this.dispositivos.push(dispCriado);
+      this.save('frotas360_dispositivos_v2', this.dispositivos);
+    }
+
+    const novoVeic: Veiculo = {
+      id: veicId,
+      tenant_id: this.tenant.id,
+      dispositivo_id: dispCriado?.id || veiculoData.dispositivo_id || null,
+      motorista_id: veiculoData.motorista_id || null,
+      departamento_id: veiculoData.departamento_id || null,
+      numero_patrimonio: veiculoData.numero_patrimonio || null,
+      placa: (veiculoData.placa || 'BRA-0000').toUpperCase(),
+      marca: veiculoData.marca || 'Genérica',
+      modelo: veiculoData.modelo || 'Modelo Padrão',
+      ano: veiculoData.ano || 2024,
+      cor: veiculoData.cor || 'Branco',
+      chassi: veiculoData.chassi || `9BW${Date.now()}`,
+      renavam: veiculoData.renavam || '01293847561',
+      tipo_combustivel: veiculoData.tipo_combustivel || 'Diesel S10',
+      odometro_km: veiculoData.odometro_km || 0,
+      horimetro_horas: 0,
+      status_operacional: 'parado_ligado',
+      ultima_latitude: -23.5505 + (Math.random() - 0.5) * 0.04,
+      ultima_longitude: -46.6333 + (Math.random() - 0.5) * 0.04,
+      ultima_velocidade: 0,
+      ultimo_rumo: 0,
+      ultima_ignicao: 1,
+      ultima_temperatura_motor: 85.0,
+      ultimo_rpm: 700,
+      ultima_tensao_bateria: 14.2,
+      tipo_fonte_rastreamento: tipoFonte,
+      fonte_dado: veiculoData.fonte_dado || (tipoFonte === 'celular' ? 'celular' : 'obd2'),
+      precisao_gps: veiculoData.precisao_gps || (tipoFonte === 'celular' ? 5 : 2),
+      capturado_em: veiculoData.capturado_em || new Date().toISOString(),
+      sincronizado_em: new Date().toISOString(),
+      ultima_atualizacao: new Date().toLocaleTimeString('pt-BR')
+    };
+
+    this.veiculos.push(novoVeic);
+    this.save('frotas360_veiculos_v2', this.veiculos);
+
+    return { veiculo: novoVeic, dispositivo: dispCriado };
+  }
+
+  getUsuarios(tenantId?: string | number): Usuario[] {
+    const tid = tenantId || this.tenant.id;
+    return this.usuarios.filter(u => String(u.tenant_id) === String(tid));
+  }
+
+  salvarUsuario(usuarioData: Partial<Usuario>): Usuario {
+    const novo: Usuario = {
+      id: usuarioData.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `usr-${Date.now()}`),
+      tenant_id: usuarioData.tenant_id || this.tenant.id,
+      perfil_id: usuarioData.perfil_id || usuarioData.perfil || 'perfil-master-01',
+      perfil: usuarioData.perfil || 'Operador CCO',
+      departamento_id: usuarioData.departamento_id || null,
+      nome: usuarioData.nome || 'Novo Utilizador',
+      email: usuarioData.email || '',
+      cargo: usuarioData.cargo || usuarioData.nome_perfil || 'Operador CCO',
+      telefone: usuarioData.telefone || '',
+      status: usuarioData.status || (usuarioData.ativo === 0 ? 'inativo' : 'ativo'),
+      ativo: usuarioData.ativo !== undefined ? usuarioData.ativo : 1,
+      senha_hash: usuarioData.senha_hash || usuarioData.senha || '',
+      criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
+    };
+    const idx = this.usuarios.findIndex(u => String(u.id) === String(novo.id));
+    if (idx >= 0) {
+      this.usuarios[idx] = { ...this.usuarios[idx], ...novo };
+    } else {
+      this.usuarios.push(novo);
+    }
+    this.save('frotas360_usuarios_v2', this.usuarios);
+    return novo;
+  }
+
+  editarUsuario(id: string | number, dados: Partial<Usuario>): boolean {
+    const idx = this.usuarios.findIndex(u => String(u.id) === String(id));
+    if (idx >= 0) {
+      this.usuarios[idx] = { ...this.usuarios[idx], ...dados };
+      this.save('frotas360_usuarios_v2', this.usuarios);
+      return true;
+    }
+    return false;
+  }
+
+  excluirUsuario(id: string | number): boolean {
+    this.usuarios = this.usuarios.filter(u => String(u.id) !== String(id));
+    this.save('frotas360_usuarios_v2', this.usuarios);
+    return true;
+  }
+
+  salvarMotorista(motoristaData: Partial<Motorista>): Motorista {
+    const id = motoristaData.id || `mot-${Date.now()}`;
+    const novo: Motorista = {
+      id,
+      tenant_id: motoristaData.tenant_id || this.tenant.id,
+      departamento_id: motoristaData.departamento_id || null,
+      nome: motoristaData.nome || 'Novo Motorista',
+      cpf: motoristaData.cpf || '',
+      cnh_numero: motoristaData.cnh_numero || '',
+      cnh_categoria: motoristaData.cnh_categoria || 'B',
+      cnh_validade: motoristaData.cnh_validade || '2029-01-01',
+      rfid_tag: motoristaData.rfid_tag || `RFID-${Date.now().toString().slice(-4)}`,
+      telefone: motoristaData.telefone || '',
+      token_acesso: motoristaData.token_acesso || `tok-${id}`,
+      status: 'ativo',
+      criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
+    };
+    const idx = this.motoristas.findIndex(m => String(m.id) === String(novo.id));
+    if (idx >= 0) {
+      this.motoristas[idx] = { ...this.motoristas[idx], ...novo };
+    } else {
+      this.motoristas.push(novo);
+    }
+    this.save('frotas360_motoristas_v2', this.motoristas);
+    return novo;
+  }
+
+  buscarMotoristaPorToken(token: string): Motorista | null {
+    const t = (token || '').trim();
+    if (!t) return null;
+    return this.motoristas.find(m => m.token_acesso === t || String(m.id) === t) || null;
+  }
+
+  iniciarSessaoViatura(sessao: SessaoViatura): SessaoViatura {
+    // Encerra qualquer sessão ativa anterior do motorista ou veículo
+    this.sessoesViatura = this.sessoesViatura.map(s => {
+      if ((String(s.motorista_id) === String(sessao.motorista_id) || String(s.veiculo_id) === String(sessao.veiculo_id)) && s.status === 'ativo') {
+        return { ...s, status: 'encerrado' as const, encerrado_em: new Date().toISOString() };
+      }
+      return s;
+    });
+    this.sessoesViatura.unshift(sessao);
+    this.save('frotas360_sessoes_viatura_v2', this.sessoesViatura);
+    return sessao;
+  }
+
+  encerrarSessaoViatura(sessaoId: string | number, dadosFinais: Partial<SessaoViatura>): SessaoViatura | null {
+    const idx = this.sessoesViatura.findIndex(s => String(s.id) === String(sessaoId));
+    if (idx !== -1) {
+      this.sessoesViatura[idx] = {
+        ...this.sessoesViatura[idx],
+        ...dadosFinais,
+        status: 'encerrado',
+        encerrado_em: dadosFinais.encerrado_em || new Date().toISOString()
+      };
+      this.save('frotas360_sessoes_viatura_v2', this.sessoesViatura);
+      return this.sessoesViatura[idx];
+    }
+    return null;
+  }
+
+  getSessaoAtivaMotorista(motoristaId: string | number): SessaoViatura | null {
+    return this.sessoesViatura.find(s => String(s.motorista_id) === String(motoristaId) && s.status === 'ativo') || null;
+  }
+
+  getSessoesViatura(veiculoId?: string | number, motoristaId?: string | number): SessaoViatura[] {
+    let res = this.sessoesViatura;
+    if (veiculoId) res = res.filter(s => String(s.veiculo_id) === String(veiculoId));
+    if (motoristaId) res = res.filter(s => String(s.motorista_id) === String(motoristaId));
+    return res;
+  }
+
+  getHistorico(veiculoId?: string | number, tenantId?: string | number): HistoricoPosicao[] {
+    const tid = tenantId || this.tenant.id;
+    if (veiculoId) {
+      return this.historico.filter(h => String(h.veiculo_id) === String(veiculoId));
+    }
+    const veicIds = this.veiculos.filter(v => String(v.tenant_id) === String(tid)).map(v => String(v.id));
+    return this.historico.filter(h => veicIds.includes(String(h.veiculo_id)));
+  }
+
+  buscarUsuarioPorEmail(email: string): Usuario | null {
+    const limpo = email.trim().toLowerCase();
+    const user = this.usuarios.find(
+      u => u.email.trim().toLowerCase() === limpo && (u.status === 'ativo' || u.ativo === 1 || u.ativo === true)
+    );
+    if (!user) return null;
+    const tenant = this.tenantsList.find(t => String(t.id) === String(user.tenant_id)) || this.tenant;
+    const perfil = this.perfis.find(p => String(p.id) === String(user.perfil_id));
+    const isSuper = Boolean(
+      perfil?.is_superadmin ||
+      user.is_superadmin ||
+      user.perfil === 'superadmin' ||
+      limpo === 'mazenkaleq@gmail.com'
+    );
+
+    return {
+      ...user,
+      razao_social: tenant.razao_social || tenant.nome,
+      nome_fantasia: tenant.nome_fantasia || tenant.nome,
+      tipo_conta: tenant.tipo_conta,
+      is_superadmin: isSuper ? 1 : 0,
+      perfil: isSuper ? 'superadmin' : (user.perfil || 'gestor'),
+      ativo: 1
+    };
+  }
+}
+
+// Instância singleton do banco local resiliente
+const localDb = new LocalD1Database();
+
+/**
+ * Cliente HTTP Resiliente para o Cloudflare D1 com fallback de alta disponibilidade
+ */
+export class D1ApiClient {
+  private static instance: D1ApiClient;
+  private isConfigured: boolean;
+
+  private constructor() {
+    this.isConfigured = Boolean(CF_ACCOUNT_ID && CF_DATABASE_ID && CF_API_TOKEN);
+    if (!this.isConfigured) {
+      console.info(
+        '💡 [D1ApiClient] Credenciais do Cloudflare D1 não configuradas no .env. Utilizando motor SQLite Edge local resiliente.'
+      );
+    } else {
+      console.info(
+        `⚡ [D1ApiClient] Conectando ao Cloudflare D1 (${CF_DATABASE_ID.substring(0, 8)}...).`
+      );
+    }
+  }
+
+  public static getInstance(): D1ApiClient {
+    if (!D1ApiClient.instance) {
+      D1ApiClient.instance = new D1ApiClient();
+    }
+    return D1ApiClient.instance;
+  }
+
+  public isUsingCloudflare(): boolean {
+    return this.isConfigured;
+  }
+
+  /**
+   * Executa consulta direta SQL no Cloudflare D1 com fallback
+   */
+  public async query<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+    if (!this.isConfigured) {
+      return this.emularQueryLocal<T>(sql, params);
+    }
+
+    try {
+      const response = await fetch(D1_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${CF_API_TOKEN}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ sql, params })
+      });
+
+      if (!response.ok) {
+        console.warn(`[D1ApiClient] HTTP ${response.status} da Cloudflare D1. Utilizando cache operacional local.`);
+        return this.emularQueryLocal<T>(sql, params);
+      }
+
+      const data: D1ApiResponse<T> = await response.json();
+      if (!data.success || !data.result?.[0]?.results) {
+        console.warn('[D1ApiClient] Erro na resposta D1 Cloudflare:', data.errors);
+        return this.emularQueryLocal<T>(sql, params);
+      }
+
+      return data.result[0].results;
+    } catch (err) {
+      console.warn('[D1ApiClient] Falha de conectividade ou CORS com Cloudflare D1. Alternando para cache Edge local:', err);
+      return this.emularQueryLocal<T>(sql, params);
+    }
+  }
+
+  /**
+   * Executa comandos DDL / DML em lote ou transação
+   */
+  public async batch(statements: Array<{ sql: string; params?: any[] }>): Promise<boolean> {
+    if (!this.isConfigured) {
+      return true;
+    }
+
+    try {
+      const response = await fetch(D1_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${CF_API_TOKEN}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(statements.map(s => ({ sql: s.sql, params: s.params || [] })))
+      });
+
+      return response.ok;
+    } catch (err) {
+      console.warn('[D1ApiClient] Erro ao executar batch no D1:', err);
+      return true;
+    }
+  }
+
+  /**
+   * Emulador inteligente de consultas locais baseado nas tabelas oficiais
+   */
+  private emularQueryLocal<T>(sql: string, params: any[]): T[] {
+    const sqlUpper = sql.toUpperCase();
+    if (sqlUpper.includes('FROM UNIDADES_DEPARTAMENTOS')) {
+      return localDb.getDepartamentos() as unknown as T[];
+    }
+    if (sqlUpper.includes('FROM TENANTS')) {
+      return localDb.getTenantsList() as unknown as T[];
+    }
+    if (sqlUpper.includes('FROM VEICULOS')) {
+      return localDb.getVeiculos() as unknown as T[];
+    }
+    if (sqlUpper.includes('FROM EVENTOS_ALERTAS')) {
+      return localDb.getAlertas() as unknown as T[];
+    }
+    if (sqlUpper.includes('FROM PERFIS_ACESSO')) {
+      return localDb.getPerfis() as unknown as T[];
+    }
+    if (sqlUpper.includes('FROM PERFIL_PERMISSOES_MODULOS')) {
+      if (params.length > 0) {
+        return localDb.getPermissoesPorPerfil(params[0]) as unknown as T[];
+      }
+      return localDb.getPermissoes() as unknown as T[];
+    }
+    if (sqlUpper.includes('FROM PARAMETRIZACAO_SISTEMA')) {
+      return [localDb.getParametrizacao()] as unknown as T[];
+    }
+    if (sqlUpper.includes('FROM MOTORISTAS')) {
+      return localDb.getMotoristas() as unknown as T[];
+    }
+    if (sqlUpper.includes('FROM DISPOSITIVOS_RASTREADOR')) {
+      return localDb.getDispositivos() as unknown as T[];
+    }
+    if (sqlUpper.includes('FROM HISTORICO_POSICOES')) {
+      return localDb.getHistorico() as unknown as T[];
+    }
+    if (sqlUpper.includes('FROM USUARIOS')) {
+      if (params && params.length > 0) {
+        const email = String(params[0]);
+        const user = localDb.buscarUsuarioPorEmail(email);
+        return user ? ([user] as unknown as T[]) : ([] as T[]);
+      }
+      return localDb.getUsuarios() as unknown as T[];
+    }
+    return [] as T[];
+  }
+
+  // ==========================================================================
+  // MÉTODOS DE ALTO NÍVEL PARA A APLICAÇÃO
+  // ==========================================================================
+
+  public async getTenantAtivo(): Promise<Tenant> {
+    const tid = this.getTenantAtivoId();
+    if (this.isConfigured) {
+      try {
+        const sql = `SELECT * FROM tenants WHERE id = ? LIMIT 1;`;
+        const res = await this.executeD1Http<any>(sql, [tid]);
+        if (res.success && res.results && res.results.length > 0) {
+          const row = res.results[0];
+          return {
+            id: row.id,
+            nome: row.nome_fantasia || row.razao_social || row.nome || 'Tenant Sem Nome',
+            razao_social: row.razao_social || row.nome || '',
+            nome_fantasia: row.nome_fantasia || row.nome || '',
+            cnpj: row.cnpj_cpf || row.cnpj || '',
+            cnpj_cpf: row.cnpj_cpf || row.cnpj || '',
+            email_contato: row.email_contato || '',
+            telefone: row.telefone || '',
+            plano: row.plano || '',
+            slug: (row.nome_fantasia || row.nome || '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
+            tipo_conta: (row.tipo_conta as TipoContaTenant) || 'empresa',
+            limite_veiculos: Number(row.limite_veiculos) || 20,
+            status: (row.status as any) || 'ativo',
+            criado_em: row.criado_em || new Date().toISOString()
+          };
+        }
+      } catch (e) {
+        // Fallback local
+      }
+    }
+    return localDb.getTenant();
+  }
+
+  /**
+   * Executa requisição HTTP direta ao Cloudflare D1 sem silenciar erros
+   */
+  public async executeD1Http<T = any>(sql: string, params: any[] = []): Promise<{ success: boolean; results: T[]; error?: string; status?: number }> {
+    const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
+    if (!D1_ENDPOINT || !token) {
+      return {
+        success: false,
+        results: [],
+        status: 0,
+        error: 'Credenciais Cloudflare D1 não configuradas no .env (VITE_CF_ACCOUNT_ID, VITE_CF_DATABASE_ID, VITE_CF_API_TOKEN).'
+      };
+    }
+
+    try {
+      console.log('[D1 API] Enviando requisição HTTP:', { sql, params });
+      const response = await fetch(D1_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ sql, params })
+      });
+
+      const data = await response.json().catch(() => null);
+
+      if (!response.ok || !data?.success) {
+        let msg = `HTTP ${response.status} ${response.statusText}`;
+        if (data?.errors && data.errors.length > 0) {
+          msg = data.errors.map((e: any) => `[${e.code || ''}] ${e.message}`).join(', ');
+        }
+        return {
+          success: false,
+          results: [],
+          status: response.status,
+          error: msg
+        };
+      }
+
+      const results = data.result?.[0]?.results || [];
+      return {
+        success: true,
+        results,
+        status: response.status
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        results: [],
+        status: 0,
+        error: err.message || 'Falha de conexão com a Cloudflare D1 API'
+      };
+    }
+  }
+
+  public async fetchTenants(): Promise<Tenant[]> {
+    console.log('[D1 API] Executando SELECT * FROM tenants WHERE status = \'ativo\' ORDER BY criado_em ASC...');
+    const sql = `SELECT * FROM tenants WHERE status = 'ativo' ORDER BY criado_em ASC;`;
+    const res = await this.executeD1Http<any>(sql, []);
+
+    if (!res.success) {
+      console.error('[D1 API] Erro ao carregar tenants do Cloudflare D1:', res.error);
+      throw new Error(`Cloudflare D1: ${res.error}`);
+    }
+
+    console.log('[D1 API] Tenants retornados do Cloudflare D1:', res.results);
+    const tenants: Tenant[] = res.results.map(row => ({
+      id: row.id,
+      nome: row.nome_fantasia || row.razao_social || row.nome || 'Tenant Sem Nome',
+      razao_social: row.razao_social || row.nome || '',
+      nome_fantasia: row.nome_fantasia || row.nome || '',
+      cnpj: row.cnpj_cpf || row.cnpj || '',
+      cnpj_cpf: row.cnpj_cpf || row.cnpj || '',
+      email_contato: row.email_contato || '',
+      telefone: row.telefone || '',
+      plano: row.plano || '',
+      slug: (row.nome_fantasia || row.nome || '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
+      tipo_conta: (row.tipo_conta as TipoContaTenant) || 'empresa',
+      limite_veiculos: Number(row.limite_veiculos) || 20,
+      status: (row.status as any) || 'ativo',
+      criado_em: row.criado_em || new Date().toISOString()
+    }));
+
+    // Sincroniza lista real obtida do D1 com banco local
+    localDb.setTenantsList(tenants);
+
+    return tenants;
+  }
+
+  public async getTenants(): Promise<Tenant[]> {
+    try {
+      return await this.fetchTenants();
+    } catch (e) {
+      console.warn('[D1 API] Fallback para lista em cache após falha no D1:', e);
+      return localDb.getTenantsList();
+    }
+  }
+
+  public trocarTenant(tenantId: string | number, tenantObj?: Tenant): Tenant {
+    localStorage.setItem('frotas360_tenant_ativo_id', String(tenantId));
+    return localDb.setTenantAtivo(tenantId, tenantObj);
+  }
+
+  public getTenantAtivoId(): string | number {
+    const activeStored = localStorage.getItem('frotas360_tenant_ativo_id');
+    if (activeStored) return activeStored;
+
+    const userJson = localStorage.getItem('frotas360_user') || localStorage.getItem('frotas360_usuario');
+    if (userJson) {
+      try {
+        const u = JSON.parse(userJson);
+        if (u?.tenant_id) return u.tenant_id;
+      } catch (e) {}
+    }
+    return localDb.getTenant()?.id || 'tenant-pmcv';
+  }
+
+  public async getDepartamentos(tenantId?: string | number): Promise<UnidadeDepartamento[]> {
+    const tid = tenantId || this.getTenantAtivoId();
+    if (this.isConfigured) {
+      try {
+        const sql = 'SELECT * FROM unidades_departamentos WHERE tenant_id = ? ORDER BY nome ASC;';
+        const res = await this.executeD1Http<UnidadeDepartamento>(sql, [tid]);
+        if (res.success) {
+          const deps = (res.results || []).map(r => ({
+            id: r.id,
+            tenant_id: r.tenant_id,
+            nome: r.nome,
+            sigla: (r.sigla || '').toUpperCase(),
+            responsavel_nome: r.responsavel_nome || 'Gestor Designado',
+            telefone: r.telefone || '',
+            criado_em: r.criado_em || new Date().toISOString()
+          }));
+          localDb.setDepartamentos(deps, tid);
+          return deps;
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao carregar departamentos do D1:', e);
+      }
+    }
+    return localDb.getDepartamentos(tid);
+  }
+
+  public async criarDepartamento(dados: { 
+    nome: string; 
+    sigla: string; 
+    responsavel_nome: string; 
+    telefone: string; 
+    tenant_id?: string | number 
+  }): Promise<UnidadeDepartamento> {
+    const tid = dados.tenant_id || this.getTenantAtivoId();
+    if (!tid) {
+      throw new Error('Falha de isolamento multi-tenant: tenant_id é obrigatório para cadastrar departamento.');
+    }
+    const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `dep-${Date.now()}`;
+    const novo: UnidadeDepartamento = {
+      id,
+      tenant_id: tid,
+      nome: dados.nome.trim(),
+      sigla: dados.sigla.trim().toUpperCase(),
+      responsavel_nome: dados.responsavel_nome.trim() || 'Gestor Responsável',
+      telefone: dados.telefone.trim() || '(11) 3244-0000',
+      criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
+    };
+
+    if (this.isConfigured) {
+      const sql = `INSERT INTO unidades_departamentos (id, tenant_id, nome, sigla, responsavel_nome, telefone, criado_em)
+                   VALUES (?, ?, ?, ?, ?, ?, datetime('now'));`;
+      const res = await this.executeD1Http(sql, [novo.id, novo.tenant_id, novo.nome, novo.sigla, novo.responsavel_nome, novo.telefone]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+
+    localDb.criarDepartamento(novo);
+    return novo;
+  }
+
+  public async editarDepartamento(
+    id: string | number, 
+    dados: { nome: string; sigla: string; responsavel_nome: string; telefone: string }
+  ): Promise<boolean> {
+    if (this.isConfigured) {
+      const sql = `UPDATE unidades_departamentos SET nome = ?, sigla = ?, responsavel_nome = ?, telefone = ? WHERE id = ?;`;
+      const res = await this.executeD1Http(sql, [
+        dados.nome.trim(),
+        dados.sigla.trim().toUpperCase(),
+        dados.responsavel_nome.trim(),
+        dados.telefone.trim(),
+        id
+      ]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+    localDb.editarDepartamento(id, dados);
+    return true;
+  }
+
+  public async excluirDepartamento(id: string | number): Promise<boolean> {
+    if (this.isConfigured) {
+      const sql = `DELETE FROM unidades_departamentos WHERE id = ?;`;
+      const res = await this.executeD1Http(sql, [id]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+    localDb.excluirDepartamento(id);
+    return true;
+  }
+
+  public async getVeiculos(departamentoId?: string | number | null, tenantId?: string | number): Promise<Veiculo[]> {
+    const tid = tenantId || this.getTenantAtivoId();
+    if (this.isConfigured) {
+      try {
+        let sql = 'SELECT * FROM veiculos WHERE tenant_id = ?';
+        const params: any[] = [tid];
+        if (departamentoId) {
+          sql += ' AND departamento_id = ?';
+          params.push(departamentoId);
+        }
+        sql += ' ORDER BY criado_em DESC;';
+
+        const res = await this.executeD1Http<any>(sql, params);
+        if (res.success) {
+          const rawVeics = res.results || [];
+          const [deps, mots, disps] = await Promise.all([
+            this.getDepartamentos(tid),
+            this.getMotoristas(tid),
+            this.getDispositivos(tid)
+          ]);
+
+          const veics: Veiculo[] = rawVeics.map(r => {
+            const dep = deps.find(d => String(d.id) === String(r.departamento_id));
+            const mot = mots.find(m => String(m.id) === String(r.motorista_id || r.motorista_padrao_id));
+            const disp = disps.find(d => String(d.id) === String(r.dispositivo_id) || String(d.veiculo_id) === String(r.id));
+            const tipoFonte = (r.tipo_fonte_rastreamento || 'obd2') as TipoFonteRastreamento;
+
+            return {
+              id: r.id,
+              tenant_id: r.tenant_id,
+              dispositivo_id: r.dispositivo_id || disp?.id || null,
+              motorista_id: r.motorista_id || r.motorista_padrao_id || null,
+              departamento_id: r.departamento_id || null,
+              numero_patrimonio: r.numero_patrimonio || r.patrimonio_numero || null,
+              placa: (r.placa || '').toUpperCase(),
+              marca: r.marca || '',
+              modelo: r.modelo || '',
+              ano: Number(r.ano || r.ano_fabricacao) || 2024,
+              cor: r.cor || 'Branco',
+              chassi: r.chassi || r.chassi_renavam || '',
+              renavam: r.renavam || r.chassi_renavam || '',
+              tipo_combustivel: r.tipo_combustivel || 'Diesel S10',
+              odometro_km: Number(r.odometro_km || r.odometro_atual_km) || 0,
+              horimetro_horas: Number(r.horimetro_horas) || 0,
+              status_operacional: (r.status_operacional || 'desligado') as any,
+              ultima_latitude: Number(r.ultima_latitude) || -23.5505,
+              ultima_longitude: Number(r.ultima_longitude) || -46.6333,
+              ultima_velocidade: Number(r.ultima_velocidade) || 0,
+              ultimo_rumo: Number(r.ultimo_rumo) || 0,
+              ultima_ignicao: r.ultima_ignicao ? 1 : 0,
+              ultima_temperatura_motor: Number(r.ultima_temperatura_motor ?? 84),
+              ultimo_rpm: Number(r.ultimo_rpm ?? 700),
+              ultima_tensao_bateria: Number(r.ultima_tensao_bateria ?? 14.2),
+              ultimo_nivel_combustivel: r.ultimo_nivel_combustivel !== undefined && r.ultimo_nivel_combustivel !== null ? Number(r.ultimo_nivel_combustivel) : 68,
+              ultimo_consumo_kml: r.ultimo_consumo_kml !== undefined && r.ultimo_consumo_kml !== null ? Number(r.ultimo_consumo_kml) : 0,
+              ultimo_consumo_lh: r.ultimo_consumo_lh !== undefined && r.ultimo_consumo_lh !== null ? Number(r.ultimo_consumo_lh) : 0,
+              tipo_fonte_rastreamento: tipoFonte,
+              fonte_dado: (r.fonte_dado || (tipoFonte === 'obd_bluetooth' ? 'obd_bluetooth' : (tipoFonte === 'celular' ? 'celular' : 'obd2'))) as FonteDadoPosicao,
+              precisao_gps: Number(r.precisao_gps) || (tipoFonte === 'celular' ? 5 : 2),
+              capturado_em: r.capturado_em || r.criado_em || new Date().toISOString(),
+              sincronizado_em: r.sincronizado_em || new Date().toISOString(),
+              ultima_atualizacao: r.ultima_atualizacao || 'Agora',
+              nome_bluetooth: r.nome_bluetooth || disp?.nome_bluetooth || null,
+              uso_compartilhado: r.uso_compartilhado !== undefined ? (Number(r.uso_compartilhado) ? 1 : 0) : 1,
+              motorista_ativo_id: r.motorista_ativo_id || null,
+              motorista_ativo_nome: r.motorista_ativo_nome || null,
+              device_uuid_ativo: r.device_uuid_ativo || null,
+              turno_iniciado_em: r.turno_iniciado_em || null,
+              departamento: dep,
+              motorista: mot,
+              dispositivo: disp
+            };
+          });
+
+          localDb.setVeiculos(veics, tid);
+          return veics;
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao carregar veículos do D1:', e);
+      }
+    }
+    return localDb.getVeiculos(departamentoId, tid);
+  }
+
+  public async cadastrarVeiculoComRastreador(
+    veiculoData: Partial<Veiculo>,
+    dispositivoData?: Partial<DispositivoRastreador>
+  ): Promise<{ veiculo: Veiculo; dispositivo?: DispositivoRastreador }> {
+    const tid = veiculoData.tenant_id || this.getTenantAtivoId();
+    if (!tid) {
+      throw new Error('Falha de isolamento multi-tenant: tenant_id é obrigatório para cadastrar veículo.');
+    }
+    const veicId = veiculoData.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `veic-${Date.now()}`);
+    const tipoFonte = dispositivoData?.tipo_fonte || veiculoData.tipo_fonte_rastreamento || 'obd2';
+    let dispCriado: DispositivoRastreador | undefined;
+
+    if (dispositivoData && (dispositivoData.imei || tipoFonte === 'celular' || dispositivoData.device_uuid)) {
+      const dispId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `disp-${Date.now()}`;
+      dispCriado = {
+        id: dispId,
+        tenant_id: tid,
+        veiculo_id: veicId,
+        tipo_fonte: tipoFonte,
+        device_uuid: dispositivoData.device_uuid || (tipoFonte === 'celular' ? `cel-${Date.now().toString().slice(-6)}` : undefined),
+        imei: dispositivoData.imei || `CEL-${Date.now().toString().slice(-8)}`,
+        modelo_hardware: dispositivoData.modelo_hardware || (tipoFonte === 'celular' ? 'PWA Mobile GPS' : 'Teltonika FMB920 4G'),
+        numero_chip_sim: dispositivoData.numero_chip_sim || (tipoFonte === 'celular' ? 'GPS Nativo / Web API' : '+5511999990000'),
+        operadora: dispositivoData.operadora || (tipoFonte === 'celular' ? 'Dados Móveis Celular' : 'Vivo M2M 4G LTE'),
+        protocolo: dispositivoData.protocolo || (tipoFonte === 'celular' ? 'pwa_gps' : 'teltonika'),
+        porta_servidor: dispositivoData.porta_servidor || (tipoFonte === 'celular' ? 443 : 5027),
+        status_conexao: 'online',
+        ultima_comunicacao: new Date().toISOString().replace('T', ' ').substring(0, 19)
+      };
+    }
+
+    const placa = (veiculoData.placa || 'BRA-0000').toUpperCase().trim();
+    const marca = (veiculoData.marca || 'Genérica').trim();
+    const modelo = (veiculoData.modelo || 'Modelo Padrão').trim();
+    const ano = Number(veiculoData.ano) || 2024;
+    const cor = (veiculoData.cor || 'Branco').trim();
+    const chassi = (veiculoData.chassi || `9BW${Date.now()}`).trim();
+    const renavam = (veiculoData.renavam || '01293847561').trim();
+    const tipoCombustivel = veiculoData.tipo_combustivel || 'Diesel S10';
+    const numeroPatrimonio = veiculoData.numero_patrimonio ? veiculoData.numero_patrimonio.trim() : null;
+    const departamentoId = veiculoData.departamento_id || null;
+    const motoristaId = veiculoData.motorista_id || null;
+    const dispositivoId = dispCriado?.id || veiculoData.dispositivo_id || null;
+
+    if (this.isConfigured) {
+      const statements: Array<{ sql: string; params: any[] }> = [];
+
+      // 1. Inserir Veículo
+      statements.push({
+        sql: `
+          INSERT INTO veiculos (
+            id, tenant_id, departamento_id, motorista_id, motorista_padrao_id, placa, chassi_renavam, marca, modelo,
+            ano_fabricacao, ano, cor, chassi, renavam, tipo_combustivel, patrimonio_numero, numero_patrimonio,
+            status_operacional, status, odometro_km, odometro_atual_km, tipo_fonte_rastreamento, fonte_dado, precisao_gps,
+            capturado_em, sincronizado_em, criado_em, ultima_atualizacao,
+            ultima_latitude, ultima_longitude, ultima_velocidade, ultimo_rumo, ultima_ignicao,
+            ultima_temperatura_motor, ultimo_rpm, ultima_tensao_bateria, dispositivo_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parado_ligado', 'ativo', ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now'), 'Agora', ?, ?, 0, 0, 1, 84, 700, 14.2, ?);
+        `,
+        params: [
+          veicId, tid, departamentoId, motoristaId, motoristaId, placa, chassi, marca, modelo,
+          ano, ano, cor, chassi, renavam, tipoCombustivel, numeroPatrimonio, numeroPatrimonio,
+          Number(veiculoData.odometro_km) || 0, Number(veiculoData.odometro_km) || 0,
+          tipoFonte, tipoFonte === 'celular' ? 'celular' : 'obd2', tipoFonte === 'celular' ? 5 : 2,
+          veiculoData.ultima_latitude || -23.5505, veiculoData.ultima_longitude || -46.6333,
+          dispositivoId
+        ]
+      });
+
+      // 2. Inserir Rastreador (se habilitado)
+      if (dispCriado) {
+        statements.push({
+          sql: `
+            INSERT INTO dispositivos_rastreador (
+              id, tenant_id, veiculo_id, imei, modelo_hardware, modelo_aparelho, operadora_chip, operadora, tipo_fonte,
+              device_uuid, status, status_conexao, protocolo, protocolo_comunicacao, porta_servidor, numero_chip_sim, criado_em
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo', 'online', ?, ?, ?, ?, datetime('now'));
+          `,
+          params: [
+            dispCriado.id, tid, veicId, dispCriado.imei, dispCriado.modelo_hardware, dispCriado.modelo_hardware,
+            dispCriado.operadora, dispCriado.operadora, dispCriado.tipo_fonte, dispCriado.device_uuid || null,
+            dispCriado.protocolo, dispCriado.protocolo, dispCriado.porta_servidor, dispCriado.numero_chip_sim
+          ]
+        });
+      }
+
+      for (const st of statements) {
+        const res = await this.executeD1Http(st.sql, st.params);
+        if (!res.success) {
+          throw new Error(`Cloudflare D1: ${res.error}`);
+        }
+      }
+    }
+
+    const novoVeic: Veiculo = {
+      id: veicId,
+      tenant_id: tid,
+      dispositivo_id: dispositivoId,
+      motorista_id: motoristaId,
+      departamento_id: departamentoId,
+      numero_patrimonio: numeroPatrimonio,
+      placa,
+      marca,
+      modelo,
+      ano,
+      cor,
+      chassi,
+      renavam,
+      tipo_combustivel: tipoCombustivel,
+      odometro_km: Number(veiculoData.odometro_km) || 0,
+      horimetro_horas: 0,
+      status_operacional: 'parado_ligado',
+      ultima_latitude: veiculoData.ultima_latitude || -23.5505,
+      ultima_longitude: veiculoData.ultima_longitude || -46.6333,
+      ultima_velocidade: 0,
+      ultimo_rumo: 0,
+      ultima_ignicao: 1,
+      ultima_temperatura_motor: 84.0,
+      ultimo_rpm: 700,
+      ultima_tensao_bateria: 14.2,
+      tipo_fonte_rastreamento: tipoFonte,
+      fonte_dado: tipoFonte === 'celular' ? 'celular' : 'obd2',
+      precisao_gps: tipoFonte === 'celular' ? 5 : 2,
+      capturado_em: new Date().toISOString(),
+      sincronizado_em: new Date().toISOString(),
+      ultima_atualizacao: 'Agora'
+    };
+
+    localDb.salvarVeiculo(novoVeic);
+    if (dispCriado) {
+      localDb.setDispositivos([...localDb.getDispositivos(), dispCriado]);
+    }
+
+    return { veiculo: novoVeic, dispositivo: dispCriado };
+  }
+
+  public async editarVeiculo(id: string | number, veiculoData: Partial<Veiculo>): Promise<boolean> {
+    if (this.isConfigured) {
+      const sql = `
+        UPDATE veiculos SET 
+          placa = ?, marca = ?, modelo = ?, ano = ?, ano_fabricacao = ?, cor = ?,
+          tipo_combustivel = ?, numero_patrimonio = ?, patrimonio_numero = ?,
+          departamento_id = ?, motorista_id = ?, motorista_padrao_id = ?
+        WHERE id = ?;
+      `;
+      const res = await this.executeD1Http(sql, [
+        (veiculoData.placa || '').toUpperCase().trim(),
+        (veiculoData.marca || '').trim(),
+        (veiculoData.modelo || '').trim(),
+        Number(veiculoData.ano) || 2024,
+        Number(veiculoData.ano) || 2024,
+        (veiculoData.cor || 'Branco').trim(),
+        veiculoData.tipo_combustivel || 'Diesel S10',
+        veiculoData.numero_patrimonio || null,
+        veiculoData.numero_patrimonio || null,
+        veiculoData.departamento_id || null,
+        veiculoData.motorista_id || null,
+        veiculoData.motorista_id || null,
+        id
+      ]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+    localDb.editarVeiculo(id, veiculoData);
+    return true;
+  }
+
+  public async excluirVeiculo(id: string | number): Promise<boolean> {
+    if (this.isConfigured) {
+      // 1. Excluir rastreadores vinculados
+      await this.executeD1Http('DELETE FROM dispositivos_rastreador WHERE veiculo_id = ?;', [id]);
+      // 2. Excluir veículo
+      const res = await this.executeD1Http('DELETE FROM veiculos WHERE id = ?;', [id]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+    localDb.excluirVeiculo(id);
+    return true;
+  }
+
+  public async salvarVeiculo(veiculo: Veiculo): Promise<Veiculo> {
+    const todos = await this.getVeiculos();
+    const existe = todos.some(v => String(v.id) === String(veiculo.id));
+    if (existe) {
+      await this.editarVeiculo(veiculo.id, veiculo);
+      return veiculo;
+    } else {
+      const res = await this.cadastrarVeiculoComRastreador(veiculo);
+      return res.veiculo;
+    }
+  }
+
+  public async assumirViatura(
+    veiculoId: string | number,
+    motoristaId: string | number,
+    motoristaNome: string,
+    deviceUuid: string
+  ): Promise<boolean> {
+    localDb.assumirViatura(veiculoId, motoristaId, motoristaNome, deviceUuid);
+
+    if (this.isConfigured) {
+      try {
+        const sql = `
+          UPDATE veiculos SET 
+            motorista_id = ?, 
+            status_operacional = 'em_transito', 
+            ultima_ignicao = 1,
+            ultima_atualizacao = datetime('now')
+          WHERE id = ?;
+        `;
+        await this.executeD1Http(sql, [motoristaId, veiculoId]);
+      } catch (err) {
+        console.warn('[D1ApiClient] Falha ao registrar início de turno no D1:', err);
+      }
+    }
+    return true;
+  }
+
+  public async finalizarTurno(veiculoId: string | number): Promise<boolean> {
+    localDb.finalizarTurno(veiculoId);
+
+    if (this.isConfigured) {
+      try {
+        const sql = `
+          UPDATE veiculos SET 
+            status_operacional = 'desligado', 
+            ultima_ignicao = 0,
+            ultima_velocidade = 0,
+            ultima_atualizacao = datetime('now')
+          WHERE id = ?;
+        `;
+        await this.executeD1Http(sql, [veiculoId]);
+      } catch (err) {
+        console.warn('[D1ApiClient] Falha ao registrar término de turno no D1:', err);
+      }
+    }
+    return true;
+  }
+
+  public async getAlertas(tenantId?: string | number): Promise<EventoAlerta[]> {
+    const tid = tenantId || this.getTenantAtivoId();
+    if (this.isConfigured) {
+      try {
+        const sql = 'SELECT * FROM eventos_alertas WHERE tenant_id = ? ORDER BY data_hora DESC;';
+        const res = await this.executeD1Http<EventoAlerta>(sql, [tid]);
+        if (res.success) {
+          localDb.setAlertas(res.results || [], tid);
+          return res.results || [];
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao carregar alertas do D1:', e);
+      }
+    }
+    return localDb.getAlertas(tid);
+  }
+
+  public async reconhecerAlerta(alertaId: string | number, usuarioNome: string): Promise<boolean> {
+    const ok = localDb.reconhecerAlerta(alertaId, usuarioNome);
+    if (this.isConfigured) {
+      try {
+        const now = new Date().toISOString().replace('T', ' ').substring(0, 19);
+        await this.query(
+          'UPDATE eventos_alertas SET reconhecido = 1, reconhecido_por = ?, data_reconhecimento = ? WHERE id = ?',
+          [usuarioNome, now, alertaId]
+        );
+      } catch (err) {
+        console.warn('Erro ao reconhecer alerta no D1:', err);
+      }
+    }
+    return ok;
+  }
+
+  public async getPerfis(tenantId?: string | number): Promise<PerfilAcesso[]> {
+    if (this.isConfigured) {
+      try {
+        const perfis = await this.query<PerfilAcesso>('SELECT * FROM perfis_acesso WHERE ativo = 1 ORDER BY nome_perfil ASC');
+        if (perfis && perfis.length > 0) {
+          // Atualiza o cache local com os registros reais do D1
+          perfis.forEach(p => {
+            localDb.criarPerfil({
+              id: String(p.id),
+              tenant_id: p.tenant_id,
+              nome_perfil: p.nome_perfil,
+              descricao: p.descricao,
+              is_superadmin: p.is_superadmin ? 1 : 0,
+              ativo: 1,
+              criado_em: p.criado_em
+            });
+          });
+          return perfis;
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao consultar perfis do D1:', e);
+      }
+    }
+    return localDb.getPerfis();
+  }
+
+  public async criarPerfil(
+    nome_perfil: string, 
+    descricao: string = '', 
+    tenantId?: string | number
+  ): Promise<PerfilAcesso> {
+    const tid = String(tenantId || this.getTenantAtivoId() || 'tenant-master');
+    const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `perfil-${Date.now()}`;
+    const criadoEm = new Date().toISOString();
+    const nome = (nome_perfil || '').trim();
+    const desc = (descricao || '').trim();
+
+    if (!nome) {
+      throw new Error('Informe o nome do perfil de acesso.');
+    }
+    if (!tid) {
+      throw new Error('Falha de isolamento multi-tenant: tenant_id é obrigatório para cadastrar perfil.');
+    }
+
+    if (this.isConfigured) {
+      // 1. Executa INSERT no Cloudflare D1 com os parâmetros solicitados
+      const sqlPerfil = `
+        INSERT INTO perfis_acesso (
+          id, 
+          tenant_id, 
+          nome_perfil, 
+          descricao, 
+          is_superadmin, 
+          ativo, 
+          criado_em
+        ) VALUES (?, ?, ?, ?, 0, 1, ?);
+      `;
+      const res = await this.executeD1Http(sqlPerfil, [id, tid, nome, desc, criadoEm]);
+      if (!res.success) {
+        throw new Error(res.error || 'Falha ao inserir perfil no Cloudflare D1.');
+      }
+
+      // 2. Permissões Padrão: cria entradas zeradas na tabela perfil_permissoes_modulos
+      const modulos = MODULOS_SISTEMA;
+      const placeholders = modulos.map(() => '(?, ?, ?, ?, 0, 0, 0, 0, ?)').join(', ');
+      const sqlPerms = `
+        INSERT OR REPLACE INTO perfil_permissoes_modulos (
+          tenant_id,
+          perfil_id,
+          modulo_chave,
+          modulo_nome,
+          pode_ver,
+          pode_criar,
+          pode_editar,
+          pode_excluir,
+          atualizado_em
+        ) VALUES ${placeholders};
+      `;
+      const paramsPerms: any[] = [];
+      modulos.forEach(mod => {
+        paramsPerms.push(tid, id, mod.chave, mod.nome, criadoEm);
+      });
+
+      const resPerms = await this.executeD1Http(sqlPerms, paramsPerms);
+      if (!resPerms.success) {
+        console.warn('[D1ApiClient] Falha ao criar permissões iniciais no D1:', resPerms.error);
+      }
+    }
+
+    const perfil = localDb.criarPerfil({
+      id,
+      tenant_id: tid,
+      nome_perfil: nome,
+      descricao: desc,
+      is_superadmin: 0,
+      ativo: 1,
+      criado_em: criadoEm
+    });
+
+    // Salva permissões padrão locais zeradas
+    const permissoesIniciais: PerfilPermissaoModulo[] = MODULOS_SISTEMA.map((mod, idx) => ({
+      id: `perm-${id}-${idx + 1}`,
+      perfil_id: id,
+      modulo_chave: mod.chave,
+      modulo_nome: mod.nome,
+      pode_ver: 0,
+      pode_criar: 0,
+      pode_editar: 0,
+      pode_excluir: 0
+    }));
+    localDb.upsertPermissoesBatch(permissoesIniciais);
+
+    return perfil;
+  }
+
+  public async getPermissoesPorPerfil(perfilId: string | number, tenantId?: string | number): Promise<PerfilPermissaoModulo[]> {
+    const pid = String(perfilId);
+    const tid = tenantId ? String(tenantId) : '';
+
+    if (this.isConfigured) {
+      try {
+        let sql = 'SELECT * FROM perfil_permissoes_modulos WHERE perfil_id = ?';
+        const params: any[] = [pid];
+        if (tid) {
+          sql += ' AND tenant_id = ?';
+          params.push(tid);
+        }
+        sql += ' ORDER BY id ASC;';
+
+        const res = await this.executeD1Http<any>(sql, params);
+        const rows = (res.success && res.results) ? res.results : [];
+
+        if (rows.length > 0) {
+          const mapped: PerfilPermissaoModulo[] = rows.map((r: any) => ({
+            id: r.id,
+            tenant_id: r.tenant_id,
+            perfil_id: r.perfil_id,
+            modulo_chave: r.modulo_chave,
+            modulo_nome: r.modulo_nome,
+            pode_ver: Number(r.pode_ver) === 1 || r.pode_ver === true,
+            pode_criar: Number(r.pode_criar) === 1 || r.pode_criar === true,
+            pode_editar: Number(r.pode_editar) === 1 || r.pode_editar === true,
+            pode_excluir: Number(r.pode_excluir) === 1 || r.pode_excluir === true,
+            atualizado_em: r.atualizado_em
+          }));
+
+          localDb.upsertPermissoesBatch(mapped);
+          return mapped;
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao consultar permissões do D1:', e);
+      }
+    }
+
+    return localDb.getPermissoesPorPerfil(pid, tid);
+  }
+
+  public async salvarPermissoesBatch(
+    permissoes: PerfilPermissaoModulo[], 
+    tenantId?: string | number,
+    perfilId?: string | number
+  ): Promise<boolean> {
+    if (!permissoes || permissoes.length === 0) return true;
+
+    const pid = String(perfilId || permissoes[0].perfil_id);
+    const tid = String(tenantId || (permissoes[0] as any).tenant_id || this.getTenantAtivoId() || 'tenant-pmcv');
+
+    // Atualiza cache local
+    localDb.upsertPermissoesBatch(permissoes.map(p => ({
+      ...p,
+      perfil_id: pid,
+      tenant_id: tid
+    })));
+
+    if (this.isConfigured) {
+      try {
+        const valuePlaceholders = permissoes.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, datetime(\'now\'))').join(', ');
+        const sql = `
+          INSERT INTO perfil_permissoes_modulos (
+            tenant_id,
+            perfil_id,
+            modulo_chave,
+            modulo_nome,
+            pode_ver,
+            pode_criar,
+            pode_editar,
+            pode_excluir,
+            atualizado_em
+          ) VALUES ${valuePlaceholders}
+          ON CONFLICT(tenant_id, perfil_id, modulo_chave) DO UPDATE SET
+            pode_ver = excluded.pode_ver,
+            pode_criar = excluded.pode_criar,
+            pode_editar = excluded.pode_editar,
+            pode_excluir = excluded.pode_excluir,
+            atualizado_em = datetime('now');
+        `;
+
+        const params: any[] = [];
+        permissoes.forEach(p => {
+          params.push(
+            tid,
+            pid,
+            String(p.modulo_chave),
+            String(p.modulo_nome),
+            p.pode_ver ? 1 : 0,
+            p.pode_criar ? 1 : 0,
+            p.pode_editar ? 1 : 0,
+            p.pode_excluir ? 1 : 0
+          );
+        });
+
+        const res = await this.executeD1Http(sql, params);
+        if (!res.success) {
+          console.error('[D1 API] Erro ao sincronizar lote de permissões no D1:', res.error);
+          throw new Error(`Cloudflare D1: ${res.error}`);
+        }
+      } catch (err: any) {
+        console.error('[D1 API] Exceção ao sincronizar batch de permissões:', err);
+        throw err;
+      }
+    }
+
+    return true;
+  }
+
+  public async getParametrizacao(): Promise<ParametrizacaoSistema> {
+    if (this.isConfigured) {
+      try {
+        const params = await this.query<ParametrizacaoSistema>('SELECT * FROM parametrizacao_sistema LIMIT 1');
+        if (params && params.length > 0) return params[0];
+      } catch (e) {
+        // Fallback local
+      }
+    }
+    return localDb.getParametrizacao();
+  }
+
+  public async salvarParametrizacao(dados: Partial<ParametrizacaoSistema>): Promise<ParametrizacaoSistema> {
+    const atualizado = localDb.salvarParametrizacao(dados);
+    if (this.isConfigured) {
+      try {
+        await this.query(
+          `INSERT OR REPLACE INTO parametrizacao_sistema 
+           (id, tenant_id, nome_sistema, logo_url, favicon_url, cor_primaria, cor_secundaria, cor_destaque, modo_padrao_tema, atualizado_em)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            atualizado.id, atualizado.tenant_id, atualizado.nome_sistema, atualizado.logo_url,
+            atualizado.favicon_url, atualizado.cor_primaria, atualizado.cor_secundaria,
+            atualizado.cor_destaque, atualizado.modo_padrao_tema, atualizado.atualizado_em
+          ]
+        );
+      } catch (err) {
+        console.warn('Erro ao salvar parametrização no D1:', err);
+      }
+    }
+    return atualizado;
+  }
+
+  public async getMotoristas(tenantId?: string | number): Promise<Motorista[]> {
+    const tid = tenantId || this.getTenantAtivoId();
+    if (this.isConfigured) {
+      try {
+        const sql = 'SELECT * FROM motoristas WHERE tenant_id = ? ORDER BY nome ASC;';
+        const res = await this.executeD1Http<any>(sql, [tid]);
+        if (res.success) {
+          const mots: Motorista[] = (res.results || []).map(r => ({
+            id: r.id,
+            tenant_id: r.tenant_id,
+            departamento_id: r.departamento_id || null,
+            nome: r.nome || r.nome_completo || 'Sem Nome',
+            cpf: r.cpf || '',
+            cnh_numero: r.cnh_numero || r.cnh || '',
+            cnh_categoria: r.cnh_categoria || r.categoria_cnh || 'B',
+            cnh_validade: r.cnh_validade || '',
+            rfid_tag: r.rfid_tag || r.tag_rfid || '',
+            telefone: r.telefone || '',
+            token_acesso: r.token_acesso || r.token || `tok-${r.id}`,
+            status: (r.status || (r.ativo ? 'ativo' : 'inativo')) as any,
+            criado_em: r.criado_em || new Date().toISOString()
+          }));
+          localDb.setMotoristas(mots, tid);
+          return mots;
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao carregar motoristas do D1:', e);
+      }
+    }
+    return localDb.getMotoristas(tid);
+  }
+
+  public async salvarMotorista(motoristaData: Partial<Motorista>): Promise<Motorista> {
+    const tid = motoristaData.tenant_id || this.getTenantAtivoId();
+    if (!tid) {
+      throw new Error('Falha de isolamento multi-tenant: tenant_id é obrigatório para cadastrar motorista.');
+    }
+    const id = motoristaData.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `mot-${Date.now()}`);
+    const nome = (motoristaData.nome || 'Novo Motorista').trim();
+    const cpf = (motoristaData.cpf || '').trim();
+    const cnhNumero = (motoristaData.cnh_numero || '').trim();
+    const cnhCategoria = motoristaData.cnh_categoria || 'B';
+    const cnhValidade = motoristaData.cnh_validade || '2029-01-01';
+    const rfidTag = (motoristaData.rfid_tag || `RFID-${Date.now().toString().slice(-4)}`).trim();
+    const telefone = (motoristaData.telefone || '').trim();
+    const departamentoId = motoristaData.departamento_id || null;
+    const tokenAcesso = motoristaData.token_acesso || `tok-${id}`;
+
+    const novo: Motorista = {
+      id,
+      tenant_id: tid,
+      departamento_id: departamentoId,
+      nome,
+      cpf,
+      cnh_numero: cnhNumero,
+      cnh_categoria: cnhCategoria,
+      cnh_validade: cnhValidade,
+      rfid_tag: rfidTag,
+      telefone,
+      token_acesso: tokenAcesso,
+      status: 'ativo',
+      criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
+    };
+
+    if (this.isConfigured) {
+      const sql = `
+        INSERT OR REPLACE INTO motoristas (
+          id, tenant_id, departamento_id, nome, nome_completo, cpf, cnh_numero, cnh,
+          cnh_categoria, categoria_cnh, cnh_validade, rfid_tag, tag_rfid, telefone, token_acesso, ativo, status, criado_em
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'ativo', datetime('now'));
+      `;
+      const res = await this.executeD1Http(sql, [
+        id, tid, departamentoId, nome, nome, cpf, cnhNumero, cnhNumero,
+        cnhCategoria, cnhCategoria, cnhValidade, rfidTag, rfidTag, telefone, tokenAcesso
+      ]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+
+    localDb.salvarMotorista(novo);
+    return novo;
+  }
+
+  public async buscarMotoristaPorToken(token: string): Promise<Motorista | null> {
+    const t = (token || '').trim();
+    if (!t) return null;
+
+    if (this.isConfigured) {
+      try {
+        const sql = `
+          SELECT m.*, d.nome AS departamento_nome
+          FROM motoristas m
+          LEFT JOIN unidades_departamentos d ON m.departamento_id = d.id
+          WHERE m.token_acesso = ? OR m.id = ?
+          LIMIT 1;
+        `;
+        const res = await this.executeD1Http<any>(sql, [t, t]);
+        if (res.success && res.results && res.results.length > 0) {
+          const r = res.results[0];
+          return {
+            id: r.id,
+            tenant_id: r.tenant_id,
+            departamento_id: r.departamento_id || null,
+            nome: r.nome || r.nome_completo || 'Sem Nome',
+            cpf: r.cpf || '',
+            cnh_numero: r.cnh_numero || r.cnh || '',
+            cnh_categoria: r.cnh_categoria || r.categoria_cnh || 'B',
+            cnh_validade: r.cnh_validade || '',
+            rfid_tag: r.rfid_tag || r.tag_rfid || '',
+            telefone: r.telefone || '',
+            token_acesso: r.token_acesso || t,
+            status: (r.status || (r.ativo ? 'ativo' : 'inativo')) as any,
+            criado_em: r.criado_em || new Date().toISOString()
+          };
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao buscar motorista por token no D1:', e);
+      }
+    }
+    return localDb.buscarMotoristaPorToken(t);
+  }
+
+  public async iniciarSessaoViatura(sessao: SessaoViatura): Promise<SessaoViatura> {
+    localDb.iniciarSessaoViatura(sessao);
+    if (this.isConfigured) {
+      try {
+        await this.executeD1Http(
+          `UPDATE sessoes_viatura SET status = 'encerrado', encerrado_em = datetime('now') WHERE (motorista_id = ? OR veiculo_id = ?) AND status = 'ativo';`,
+          [sessao.motorista_id, sessao.veiculo_id]
+        );
+        const sql = `
+          INSERT INTO sessoes_viatura (
+            id, tenant_id, veiculo_id, motorista_id, iniciado_em, status,
+            origem_nome, origem_lat, origem_lng, km_inicial, criado_em
+          ) VALUES (?, ?, ?, ?, ?, 'ativo', ?, ?, ?, ?, datetime('now'));
+        `;
+        await this.executeD1Http(sql, [
+          sessao.id, sessao.tenant_id, sessao.veiculo_id, sessao.motorista_id,
+          sessao.iniciado_em, sessao.origem_nome || null, sessao.origem_lat || null,
+          sessao.origem_lng || null, sessao.km_inicial || 0
+        ]);
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao iniciar sessão de viatura no D1:', e);
+      }
+    }
+    return sessao;
+  }
+
+  public async encerrarSessaoViatura(sessaoId: string | number, dadosFinais: Partial<SessaoViatura>): Promise<SessaoViatura | null> {
+    const encerrado = localDb.encerrarSessaoViatura(sessaoId, dadosFinais);
+    if (this.isConfigured) {
+      try {
+        const sql = `
+          UPDATE sessoes_viatura SET 
+            status = 'encerrado',
+            encerrado_em = ?,
+            destino_nome = ?,
+            destino_lat = ?,
+            destino_lng = ?,
+            km_final = ?,
+            distancia_km = ?,
+            duracao_minutos = ?,
+            consumo_medio_kml = ?,
+            velocidade_maxima = ?
+          WHERE id = ?;
+        `;
+        await this.executeD1Http(sql, [
+          dadosFinais.encerrado_em || new Date().toISOString(),
+          dadosFinais.destino_nome || null,
+          dadosFinais.destino_lat || null,
+          dadosFinais.destino_lng || null,
+          dadosFinais.km_final || null,
+          dadosFinais.distancia_km || null,
+          dadosFinais.duracao_minutos || null,
+          dadosFinais.consumo_medio_kml || null,
+          dadosFinais.velocidade_maxima || null,
+          sessaoId
+        ]);
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao encerrar sessão de viatura no D1:', e);
+      }
+    }
+    return encerrado;
+  }
+
+  public async getSessaoAtivaMotorista(motoristaId: string | number): Promise<SessaoViatura | null> {
+    if (this.isConfigured) {
+      try {
+        const sql = `SELECT * FROM sessoes_viatura WHERE motorista_id = ? AND status = 'ativo' ORDER BY iniciado_em DESC LIMIT 1;`;
+        const res = await this.executeD1Http<SessaoViatura>(sql, [motoristaId]);
+        if (res.success && res.results && res.results.length > 0) {
+          return res.results[0];
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao buscar sessão ativa no D1:', e);
+      }
+    }
+    return localDb.getSessaoAtivaMotorista(motoristaId);
+  }
+
+  public async getSessoesViatura(veiculoId?: string | number, motoristaId?: string | number): Promise<SessaoViatura[]> {
+    if (this.isConfigured) {
+      try {
+        let sql = 'SELECT * FROM sessoes_viatura WHERE 1=1';
+        const params: any[] = [];
+        if (veiculoId) {
+          sql += ' AND veiculo_id = ?';
+          params.push(veiculoId);
+        }
+        if (motoristaId) {
+          sql += ' AND motorista_id = ?';
+          params.push(motoristaId);
+        }
+        sql += ' ORDER BY iniciado_em DESC LIMIT 50;';
+        const res = await this.executeD1Http<SessaoViatura>(sql, params);
+        if (res.success && res.results) {
+          return res.results;
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao buscar sessões no D1:', e);
+      }
+    }
+    return localDb.getSessoesViatura(veiculoId, motoristaId);
+  }
+
+  public async editarMotorista(id: string | number, dados: Partial<Motorista>): Promise<boolean> {
+    if (this.isConfigured) {
+      const nome = (dados.nome || '').trim();
+      const cpf = (dados.cpf || '').trim();
+      const cnhNumero = (dados.cnh_numero || '').trim();
+      const cnhCategoria = dados.cnh_categoria || 'B';
+      const cnhValidade = dados.cnh_validade || '';
+      const rfidTag = (dados.rfid_tag || '').trim();
+      const telefone = (dados.telefone || '').trim();
+      const departamentoId = dados.departamento_id || null;
+
+      const sql = `
+        UPDATE motoristas SET 
+          nome = ?, nome_completo = ?, cpf = ?, cnh_numero = ?, cnh = ?,
+          cnh_categoria = ?, categoria_cnh = ?, cnh_validade = ?, rfid_tag = ?,
+          tag_rfid = ?, telefone = ?, departamento_id = ?
+        WHERE id = ?;
+      `;
+      const res = await this.executeD1Http(sql, [
+        nome, nome, cpf, cnhNumero, cnhNumero, cnhCategoria, cnhCategoria,
+        cnhValidade, rfidTag, rfidTag, telefone, departamentoId, id
+      ]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+    localDb.editarMotorista(id, dados);
+    return true;
+  }
+
+  public async excluirMotorista(id: string | number): Promise<boolean> {
+    if (this.isConfigured) {
+      const sql = `DELETE FROM motoristas WHERE id = ?;`;
+      const res = await this.executeD1Http(sql, [id]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+    localDb.excluirMotorista(id);
+    return true;
+  }
+
+  public async gerarHashSenha(senha: string): Promise<string> {
+    try {
+      if (typeof crypto !== 'undefined' && crypto.subtle) {
+        const encoder = new TextEncoder();
+        const data = encoder.encode(senha);
+        const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+        const hashArray = Array.from(new Uint8Array(hashBuffer));
+        return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch (e) {
+      console.warn('[D1ApiClient] Falha ao computar SHA-256:', e);
+    }
+    return senha;
+  }
+
+  public async getUsuarios(tenantId?: string | number): Promise<Usuario[]> {
+    const tid = tenantId || this.getTenantAtivoId();
+    if (!tid) return [];
+
+    if (this.isConfigured) {
+      try {
+        const sql = `
+          SELECT u.id, u.tenant_id, u.departamento_id, u.nome, u.email, u.perfil, u.ativo, u.criado_em, p.nome_perfil, d.nome AS secretaria_nome
+          FROM usuarios u
+          LEFT JOIN perfis_acesso p ON u.perfil = p.id OR u.perfil = p.nome_perfil
+          LEFT JOIN unidades_departamentos d ON u.departamento_id = d.id
+          WHERE u.tenant_id = ? AND u.perfil != 'superadmin'
+          ORDER BY u.nome ASC;
+        `;
+        const res = await this.executeD1Http<any>(sql, [tid]);
+        if (res.success && res.results) {
+          const usrs: Usuario[] = res.results.map((r: any) => ({
+            id: r.id,
+            tenant_id: r.tenant_id || tid,
+            perfil_id: r.perfil || 'perfil-master-01',
+            perfil: r.perfil || r.nome_perfil || 'Operador CCO',
+            nome_perfil: r.nome_perfil || r.perfil || 'Operador CCO',
+            departamento_id: r.departamento_id || null,
+            secretaria_nome: r.secretaria_nome || null,
+            nome: r.nome || 'Usuário',
+            email: r.email,
+            cargo: r.nome_perfil || r.perfil || 'Operador',
+            telefone: r.telefone || '',
+            status: Number(r.ativo) === 1 ? 'ativo' : 'inativo',
+            ativo: Number(r.ativo) === 1 ? 1 : 0,
+            criado_em: r.criado_em || new Date().toISOString()
+          }));
+          return usrs;
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao buscar usuarios no D1:', e);
+      }
+    }
+    return localDb.getUsuarios(tid);
+  }
+
+  public async salvarUsuario(usuarioData: {
+    id?: string | number;
+    tenant_id?: string | number;
+    departamento_id?: string | number | null;
+    nome: string;
+    email: string;
+    senha?: string;
+    senha_hash?: string;
+    perfil: string;
+    ativo?: number;
+    cargo?: string;
+    telefone?: string;
+  }): Promise<Usuario> {
+    const tid = usuarioData.tenant_id || this.getTenantAtivoId();
+    if (!tid) {
+      throw new Error('Falha de isolamento multi-tenant: tenant_id é obrigatório para cadastrar usuário.');
+    }
+    const id = usuarioData.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `usr-${Date.now()}`);
+    const nome = (usuarioData.nome || '').trim();
+    const email = (usuarioData.email || '').trim().toLowerCase();
+    const departamentoId = usuarioData.departamento_id || null;
+    const perfil = usuarioData.perfil || 'Operador CCO';
+    const ativo = usuarioData.ativo !== undefined ? usuarioData.ativo : 1;
+    
+    // Hash SHA-256 seguro da senha inicial
+    const senhaInicial = usuarioData.senha || usuarioData.senha_hash || '123456';
+    const senhaHash = await this.gerarHashSenha(senhaInicial);
+
+    if (this.isConfigured) {
+      const sql = `
+        INSERT INTO usuarios (id, tenant_id, departamento_id, nome, email, senha_hash, perfil, ativo, criado_em)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'));
+      `;
+      const res = await this.executeD1Http(sql, [
+        id,
+        tid,
+        departamentoId,
+        nome,
+        email,
+        senhaHash,
+        perfil,
+        ativo
+      ]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+
+    const novo = localDb.salvarUsuario({
+      id,
+      tenant_id: tid,
+      departamento_id: departamentoId,
+      nome,
+      email,
+      perfil,
+      perfil_id: perfil,
+      ativo,
+      status: ativo === 1 ? 'ativo' : 'inativo',
+      senha_hash: senhaHash
+    });
+    return novo;
+  }
+
+  public async editarUsuario(id: string | number, dados: {
+    nome?: string;
+    email?: string;
+    perfil?: string;
+    departamento_id?: string | number | null;
+    ativo?: number;
+    senha?: string;
+  }): Promise<boolean> {
+    const nome = dados.nome?.trim();
+    const email = dados.email?.trim().toLowerCase();
+    const departamentoId = dados.departamento_id !== undefined ? dados.departamento_id : null;
+    const perfil = dados.perfil;
+    const ativo = dados.ativo !== undefined ? dados.ativo : 1;
+
+    let senhaHash: string | undefined = undefined;
+    if (dados.senha && dados.senha.trim().length > 0) {
+      senhaHash = await this.gerarHashSenha(dados.senha.trim());
+    }
+
+    if (this.isConfigured) {
+      let sql: string;
+      let params: any[];
+
+      if (senhaHash) {
+        sql = `
+          UPDATE usuarios SET 
+            nome = ?, email = ?, perfil = ?, departamento_id = ?, ativo = ?, senha_hash = ?
+          WHERE id = ?;
+        `;
+        params = [nome, email, perfil, departamentoId, ativo, senhaHash, id];
+      } else {
+        sql = `
+          UPDATE usuarios SET 
+            nome = ?, email = ?, perfil = ?, departamento_id = ?, ativo = ?
+          WHERE id = ?;
+        `;
+        params = [nome, email, perfil, departamentoId, ativo, id];
+      }
+
+      const res = await this.executeD1Http(sql, params);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+
+    localDb.editarUsuario(id, {
+      ...(nome ? { nome } : {}),
+      ...(email ? { email } : {}),
+      ...(perfil ? { perfil, perfil_id: perfil } : {}),
+      departamento_id: departamentoId,
+      ativo,
+      status: ativo === 1 ? 'ativo' : 'inativo',
+      ...(senhaHash ? { senha_hash: senhaHash } : {})
+    });
+    return true;
+  }
+
+  public async excluirUsuario(id: string | number): Promise<boolean> {
+    if (this.isConfigured) {
+      const sql = `DELETE FROM usuarios WHERE id = ?;`;
+      const res = await this.executeD1Http(sql, [id]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+    localDb.excluirUsuario(id);
+    return true;
+  }
+
+  public async criarTenant(dados: { 
+    nome: string; 
+    razao_social?: string;
+    nome_fantasia?: string;
+    cnpj?: string; 
+    cnpj_cpf?: string;
+    email_contato?: string;
+    telefone?: string;
+    plano?: string;
+    tipo_conta: TipoContaTenant; 
+    limite_veiculos: number; 
+    usuario_gestor?: { nome: string; email: string; cargo?: string } 
+  }): Promise<Tenant> {
+    console.log('[D1 API] Criando tenant:', dados);
+
+    const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `tenant-${Date.now()}`;
+    const razaoSocial = dados.razao_social || dados.nome || 'Entidade';
+    const nomeFantasia = dados.nome_fantasia || dados.nome || razaoSocial;
+    const cnpjCpf = dados.cnpj_cpf || dados.cnpj || '';
+    const emailContato = dados.email_contato || dados.usuario_gestor?.email || `contato@${((dados.nome || nomeFantasia || 'empresa') + '').toLowerCase().replace(/[^a-z0-9]/g, '')}.com.br`;
+    const telefone = dados.telefone || '(11) 3244-0000';
+    const plano = dados.plano || (dados.tipo_conta === 'governo' ? 'Governo CCO' : dados.tipo_conta === 'empresa' ? 'Corporativo' : 'Individual');
+    const limiteVeiculos = Number(dados.limite_veiculos) || 20;
+    const tipoConta = dados.tipo_conta;
+
+    const sql = `
+      INSERT INTO tenants (
+        id, razao_social, nome_fantasia, cnpj_cpf, email_contato, telefone, plano, limite_veiculos, status, criado_em, atualizado_em, tipo_conta
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ativo', datetime('now'), datetime('now'), ?);
+    `;
+
+    const params = [
+      id,
+      razaoSocial,
+      nomeFantasia,
+      cnpjCpf,
+      emailContato,
+      telefone,
+      plano,
+      limiteVeiculos,
+      tipoConta
+    ];
+
+    const res = await this.executeD1Http(sql, params);
+
+    if (!res.success) {
+      console.error('[D1 API] Erro retornado pela Cloudflare D1 ao inserir tenant:', res.error);
+      throw new Error(`Cloudflare D1: ${res.error}`);
+    }
+
+    const novoTenant: Tenant = {
+      id,
+      nome: nomeFantasia,
+      razao_social: razaoSocial,
+      nome_fantasia: nomeFantasia,
+      cnpj: cnpjCpf,
+      slug: ((nomeFantasia || 'tenant') + '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
+      tipo_conta: tipoConta,
+      limite_veiculos: limiteVeiculos,
+      status: 'ativo',
+      criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
+    };
+
+    localDb.adicionarTenant(novoTenant);
+    return novoTenant;
+  }
+
+  public async editarTenant(id: string | number, dados: {
+    razao_social: string;
+    nome_fantasia: string;
+    cnpj_cpf: string;
+    email_contato: string;
+    telefone: string;
+    tipo_conta: TipoContaTenant;
+    plano: string;
+    limite_veiculos: number;
+    status: StatusEntidade;
+  }): Promise<Tenant> {
+    console.log('[D1 API] Atualizando tenant:', id, dados);
+
+    if (this.isConfigured) {
+      const sql = `
+        UPDATE tenants SET 
+          razao_social = ?,
+          nome_fantasia = ?,
+          cnpj_cpf = ?,
+          email_contato = ?,
+          telefone = ?,
+          tipo_conta = ?,
+          plano = ?,
+          limite_veiculos = ?,
+          status = ?,
+          atualizado_em = datetime('now')
+        WHERE id = ?;
+      `;
+      const params = [
+        dados.razao_social,
+        dados.nome_fantasia,
+        dados.cnpj_cpf,
+        dados.email_contato,
+        dados.telefone,
+        dados.tipo_conta,
+        dados.plano,
+        Number(dados.limite_veiculos) || 20,
+        dados.status,
+        id
+      ];
+
+      const res = await this.executeD1Http(sql, params);
+      if (!res.success) {
+        console.error('[D1 API] Erro ao atualizar tenant no D1:', res.error);
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+
+    const atualizado = localDb.editarTenant(id, {
+      razao_social: dados.razao_social,
+      nome_fantasia: dados.nome_fantasia,
+      nome: dados.nome_fantasia || dados.razao_social,
+      cnpj: dados.cnpj_cpf,
+      cnpj_cpf: dados.cnpj_cpf,
+      email_contato: dados.email_contato,
+      telefone: dados.telefone,
+      tipo_conta: dados.tipo_conta,
+      plano: dados.plano,
+      limite_veiculos: Number(dados.limite_veiculos) || 20,
+      status: dados.status
+    });
+
+    return atualizado || {
+      id,
+      nome: dados.nome_fantasia,
+      razao_social: dados.razao_social,
+      nome_fantasia: dados.nome_fantasia,
+      cnpj: dados.cnpj_cpf,
+      cnpj_cpf: dados.cnpj_cpf,
+      email_contato: dados.email_contato,
+      telefone: dados.telefone,
+      tipo_conta: dados.tipo_conta,
+      plano: dados.plano,
+      limite_veiculos: Number(dados.limite_veiculos) || 20,
+      status: dados.status,
+      slug: (dados.nome_fantasia || dados.razao_social).toLowerCase().replace(/[^a-z0-9]/g, '-'),
+      criado_em: new Date().toISOString()
+    };
+  }
+
+  public async excluirTenant(id: string | number): Promise<boolean> {
+    console.log('[D1 API] Excluindo tenant:', id);
+
+    if (String(id) === 'tenant-matriz-global' || String(id) === 'tenant-master') {
+      throw new Error('Operação bloqueada: não é permitido excluir o tenant matriz do Super Administrador.');
+    }
+
+    if (this.isConfigured) {
+      const sql = 'DELETE FROM tenants WHERE id = ?;';
+      const res = await this.executeD1Http(sql, [id]);
+      if (!res.success) {
+        console.error('[D1 API] Erro ao excluir tenant no D1:', res.error);
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+
+    localDb.excluirTenant(id);
+    return true;
+  }
+
+  public async getDispositivos(tenantId?: string | number): Promise<DispositivoRastreador[]> {
+    const tid = tenantId || this.getTenantAtivoId();
+    if (this.isConfigured) {
+      try {
+        const sql = 'SELECT * FROM dispositivos_rastreador WHERE tenant_id = ? ORDER BY criado_em DESC;';
+        const res = await this.executeD1Http<any>(sql, [tid]);
+        if (res.success) {
+          const disps: DispositivoRastreador[] = (res.results || []).map(r => ({
+            id: r.id,
+            tenant_id: r.tenant_id,
+            veiculo_id: r.veiculo_id,
+            imei: r.imei,
+            modelo_hardware: r.modelo_hardware || r.modelo_aparelho || 'Teltonika FMB920 4G',
+            numero_chip_sim: r.numero_chip_sim || r.numero_chip || '+5511999990000',
+            operadora: r.operadora || r.operadora_chip || 'Vivo M2M 4G LTE',
+            protocolo: (r.protocolo || r.protocolo_comunicacao || 'teltonika') as any,
+            porta_servidor: Number(r.porta_servidor) || 5027,
+            status_conexao: (r.status_conexao || r.status || 'online') as any,
+            ultima_comunicacao: r.ultima_comunicacao || 'Agora',
+            tipo_fonte: (r.tipo_fonte || 'obd2') as any,
+            device_uuid: r.device_uuid || undefined
+          }));
+          localDb.setDispositivos(disps, tid);
+          return disps;
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao carregar dispositivos do D1:', e);
+      }
+    }
+    return localDb.getDispositivos(tid);
+  }
+
+  public async excluirDispositivo(id: string | number): Promise<boolean> {
+    if (this.isConfigured) {
+      const sql = 'DELETE FROM dispositivos_rastreador WHERE id = ?;';
+      const res = await this.executeD1Http(sql, [id]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+    localDb.excluirDispositivo(id);
+    return true;
+  }
+
+  public async getHistorico(veiculoId?: string | number, tenantId?: string | number): Promise<HistoricoPosicao[]> {
+    const tid = tenantId || this.getTenantAtivoId();
+    if (this.isConfigured && veiculoId) {
+      try {
+        const sql = 'SELECT * FROM historico_posicoes WHERE veiculo_id = ? ORDER BY data_hora ASC;';
+        const res = await this.executeD1Http<any>(sql, [veiculoId]);
+        if (res.success && res.results) {
+          return res.results;
+        }
+      } catch (e) {
+        console.warn('Falha ao buscar histórico no D1:', e);
+      }
+    }
+    return localDb.getHistorico(veiculoId, tid);
+  }
+
+  /**
+   * Sincronização em lote de posições offline (GPS Mobile / OBD2) com Cloudflare D1
+   */
+  public async salvarLotePosicoes(pontos: PontoOfflineFila[]): Promise<boolean> {
+    if (!pontos || pontos.length === 0) return true;
+
+    console.log(`[D1 API] Sincronizando ${pontos.length} posições de rastreamento no D1...`);
+
+    const statements: Array<{ sql: string; params: any[] }> = [];
+
+    pontos.forEach(p => {
+      const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
+      const tipoCombustivel = v?.tipo_combustivel || 'flex';
+
+      const metricas = telemetriaService.calcularMetricas({
+        maf_gs: p.maf_gs,
+        velocidade_kmh: p.velocidade,
+        rpm: p.rpm ?? (p.velocidade > 0 ? 1800 : 700),
+        temperatura_motor: p.temperatura_motor ?? 88.0,
+        nivel_combustivel_pct: p.nivel_combustivel ?? v?.ultimo_nivel_combustivel ?? 68,
+        tensao_bateria_v: p.tensao_bateria ?? 14.1,
+        tipo_combustivel: tipoCombustivel,
+        ignicao: p.ignicao
+      });
+
+      // Serializa dados_extras_json no formato exato solicitado:
+      // {"km_l": 11.4, "consumo_lh": 1.2, "nivel_tanque_pct": 68, "tensao_v": 13.8}
+      const dadosExtrasJson = telemetriaService.serializarDadosExtras(metricas, {
+        fonte: p.fonte_dado,
+        precisao_gps: p.precisao,
+        capturado_em: p.capturado_em,
+        sincronizado_em: new Date().toISOString()
+      });
+
+      // 1. Inserir em historico_posicoes com rpm, temperatura_motor, tensao_bateria e dados_extras_json
+      statements.push({
+        sql: `INSERT OR REPLACE INTO historico_posicoes (
+          id, veiculo_id, dispositivo_id, latitude, longitude, velocidade, rumo, ignicao,
+          temperatura_motor, rpm, tensao_bateria, odometro, dados_extras_json, data_hora
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          p.id,
+          p.veiculo_id,
+          p.veiculo_id,
+          p.latitude,
+          p.longitude,
+          metricas.velocidade,
+          p.rumo || 0,
+          p.ignicao ? 1 : 0,
+          metricas.temperatura_motor,
+          metricas.rpm,
+          metricas.tensao_v,
+          0,
+          dadosExtrasJson,
+          p.capturado_em
+        ]
+      });
+
+      // 2. Atualizar em veiculos: ultimo_rpm, ultima_temperatura_motor, ultimo_nivel_combustivel, ultima_tensao_bateria
+      statements.push({
+        sql: `UPDATE veiculos 
+              SET ultimo_rpm = ?, ultima_temperatura_motor = ?, ultimo_nivel_combustivel = ?, ultima_tensao_bateria = ?,
+                  ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = ?,
+                  sincronizado_em = datetime('now')
+              WHERE id = ?`,
+        params: [
+          metricas.rpm,
+          metricas.temperatura_motor,
+          metricas.nivel_tanque_pct,
+          metricas.tensao_v,
+          p.latitude,
+          p.longitude,
+          metricas.velocidade,
+          p.rumo || 0,
+          p.ignicao ? 1 : 0,
+          p.veiculo_id
+        ]
+      });
+    });
+
+    if (this.isConfigured) {
+      try {
+        await this.batch(statements);
+      } catch (err) {
+        console.warn('[D1 API] Falha no batch HTTP de posições, operando com persistência local resiliente:', err);
+      }
+    }
+
+    // Atualiza estado local e posições ativas
+    pontos.forEach(p => {
+      localDb.adicionarPontoHistorico(p);
+    });
+
+    return true;
+  }
+
+  /**
+   * Compara a senha digitada com a senha/hash gravada no D1.
+   * Suporta texto plano ou hash SHA-256 (hexadecimal).
+   */
+  private async compararSenha(senhaDigitada: string, senhaHashOuTexto?: string): Promise<boolean> {
+    if (!senhaHashOuTexto) return false;
+
+    // 1. Comparação direta texto plano
+    if (senhaDigitada === senhaHashOuTexto) {
+      return true;
+    }
+
+    // 2. Comparação com hash SHA-256 (hexadecimal)
+    try {
+      if (typeof crypto !== 'undefined' && crypto.subtle) {
+        const encoder = new TextEncoder();
+        const data = encoder.encode(senhaDigitada);
+        const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+        const hashArray = Array.from(new Uint8Array(hashBuffer));
+        const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+        if (hashHex.toLowerCase() === senhaHashOuTexto.toLowerCase()) {
+          return true;
+        }
+      }
+    } catch (e) {
+      console.warn('[D1ApiClient] Falha ao computar SHA-256:', e);
+    }
+
+    return false;
+  }
+
+  /**
+   * Autenticação REAL e obrigatória no Cloudflare D1.
+   * NUNCA permite entrada se a API retornar erro (401, 403, 500) ou se a senha não coincidir.
+   */
+  public async autenticarUsuario(email: string, senhaDigitada: string): Promise<Usuario> {
+    const emailLimpo = email.trim().toLowerCase();
+
+    if (!emailLimpo || !senhaDigitada) {
+      throw new Error('Credenciais inválidas');
+    }
+
+    const sql = `
+      SELECT 
+        u.*, 
+        t.razao_social, 
+        t.nome_fantasia, 
+        t.tipo_conta,
+        t.status AS tenant_status
+      FROM usuarios u 
+      LEFT JOIN tenants t ON u.tenant_id = t.id 
+      WHERE u.email = ? AND u.ativo = 1
+      LIMIT 1;
+    `;
+
+    console.log('[D1 API] Autenticando usuário no Cloudflare D1:', emailLimpo);
+    const res = await this.executeD1Http<Usuario>(sql, [emailLimpo]);
+
+    // Validação estrita de status HTTP da Cloudflare D1
+    if (!res.success) {
+      if (res.status === 401) {
+        throw new Error('Erro 401: Token Cloudflare D1 não autorizado ou inválido. Verifique o arquivo .env');
+      }
+      if (res.status === 403) {
+        throw new Error('Erro 403: Acesso não autorizado na Cloudflare D1. Verifique as permissões do token no .env');
+      }
+      if (res.status && res.status >= 500) {
+        throw new Error(`Erro ${res.status}: Servidor Cloudflare D1 indisponível (${res.error})`);
+      }
+      throw new Error(`Cloudflare D1: ${res.error}`);
+    }
+
+    const usuarios = res.results || [];
+    if (usuarios.length === 0) {
+      throw new Error('Credenciais inválidas');
+    }
+
+    const usuario = usuarios[0];
+    const hashGravado = usuario.senha_hash || usuario.senha;
+
+    const senhaConfere = await this.compararSenha(senhaDigitada, hashGravado);
+    if (!senhaConfere) {
+      console.warn('[D1 API] Senha informada não coincide com a coluna senha_hash do Cloudflare D1.');
+      throw new Error('Credenciais inválidas');
+    }
+
+    const isSuper = Boolean(
+      usuario.is_superadmin === 1 ||
+      usuario.is_superadmin === true ||
+      usuario.perfil === 'superadmin' ||
+      usuario.perfil_id === 'perfil-master-01' ||
+      emailLimpo === 'mazenkaleq@gmail.com'
+    );
+
+    return {
+      ...usuario,
+      is_superadmin: isSuper ? 1 : 0,
+      perfil: isSuper ? 'superadmin' : (usuario.perfil || 'gestor'),
+      ativo: 1
+    };
+  }
+
+  /**
+   * Validação de persistência de sessão (F5) com Cloudflare D1.
+   * Se a requisição HTTP falhar (401, etc.), NÃO restaura sessão fantasma.
+   */
+  public async validarSessao(email: string): Promise<Usuario | null> {
+    const emailLimpo = email.trim().toLowerCase();
+    const sql = `
+      SELECT 
+        u.*, 
+        t.razao_social, 
+        t.nome_fantasia, 
+        t.tipo_conta,
+        t.status AS tenant_status
+      FROM usuarios u 
+      LEFT JOIN tenants t ON u.tenant_id = t.id 
+      WHERE u.email = ? AND u.ativo = 1
+      LIMIT 1;
+    `;
+
+    const res = await this.executeD1Http<Usuario>(sql, [emailLimpo]);
+    if (!res.success || !res.results || res.results.length === 0) {
+      return null;
+    }
+
+    const usuario = res.results[0];
+    const isSuper = Boolean(
+      usuario.is_superadmin === 1 ||
+      usuario.is_superadmin === true ||
+      usuario.perfil === 'superadmin' ||
+      usuario.perfil_id === 'perfil-master-01' ||
+      emailLimpo === 'mazenkaleq@gmail.com'
+    );
+
+    return {
+      ...usuario,
+      is_superadmin: isSuper ? 1 : 0,
+      perfil: isSuper ? 'superadmin' : (usuario.perfil || 'gestor'),
+      ativo: 1
+    };
+  }
+}
+
+export const d1Api = D1ApiClient.getInstance();

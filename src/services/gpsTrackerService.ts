@@ -1,0 +1,593 @@
+import { PontoOfflineFila, TipoFonteRastreamento } from '../types';
+import { d1Api } from './d1Api';
+import { obdBluetoothService } from './obdBluetoothService';
+import { telemetriaService } from './telemetriaService';
+
+export interface TrackerState {
+  isTracking: boolean;
+  isPaused: boolean;
+  pauseReason: 'bluetooth_desconectado' | 'inatividade_gps' | null;
+  veiculoId: string | number | null;
+  motoristaId: string | number | null;
+  motoristaNome: string | null;
+  deviceUuid: string | null;
+  fonteDado: 'celular' | 'obd_bluetooth';
+  bluetoothConnected: boolean;
+  bluetoothDeviceName: string | null;
+  isOnline: boolean;
+  queueLength: number;
+  syncInProgress: boolean;
+  lastPoint: PontoOfflineFila | null;
+  gpsError: string | null;
+}
+
+export interface StartTrackingOptions {
+  motoristaId?: string | number | null;
+  motoristaNome?: string | null;
+  deviceUuid?: string;
+  tipoFonte?: TipoFonteRastreamento;
+  nomeBluetooth?: string;
+}
+
+type TrackerListener = (state: TrackerState) => void;
+
+const QUEUE_STORAGE_KEY = 'frotas360_offline_queue';
+const DEVICE_UUID_STORAGE_KEY = 'frotas360_driver_device_uuid';
+
+/**
+ * Calcula a distância em metros entre duas coordenadas geográficas (Fórmula de Haversine)
+ */
+export function calcularDistanciaMetros(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371e3; // Raio da Terra em metros
+  const φ1 = (lat1 * Math.PI) / 180;
+  const φ2 = (lat2 * Math.PI) / 180;
+  const Δφ = ((lat2 - lat1) * Math.PI) / 180;
+  const Δλ = ((lon2 - lon1) * Math.PI) / 180;
+
+  const a = Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
+            Math.cos(φ1) * Math.cos(φ2) *
+            Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+  return R * c;
+}
+
+/**
+ * Obtém ou inicializa o identificador único e persistente da sessão do condutor/aparelho
+ */
+export function getOrCreateDeviceUuid(): string {
+  if (typeof window === 'undefined') return 'DEV-BROWSER-01';
+  let id = localStorage.getItem(DEVICE_UUID_STORAGE_KEY);
+  if (!id) {
+    id = `DEV-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    localStorage.setItem(DEVICE_UUID_STORAGE_KEY, id);
+  }
+  return id;
+}
+
+/**
+ * Serviço Singleton de Rastreamento GPS Mobile & Hardware Flexível
+ * - Suporta Rastreamento Celular (GPS) e OBD2 Bluetooth (ELM327)
+ * - Fila offline tolerante a falhas com sincronização automática com Cloudflare D1
+ * - Filtros de Segurança: Descarte de oscilações (drift < 4 km/h), auto-pause inatividade (10 min)
+ *   e auto-pause imediato na desconexão do Bluetooth (>5m a 8m de distância)
+ */
+class GpsTrackerService {
+  private static instance: GpsTrackerService;
+  private watchId: number | null = null;
+  private veiculoId: string | number | null = null;
+  private motoristaId: string | number | null = null;
+  private motoristaNome: string | null = null;
+  private deviceUuid: string = getOrCreateDeviceUuid();
+  private fonteDado: 'celular' | 'obd_bluetooth' = 'celular';
+  private bluetoothConnected: boolean = false;
+  private bluetoothDeviceName: string | null = null;
+
+  private isTracking: boolean = false;
+  private isPaused: boolean = false;
+  private pauseReason: 'bluetooth_desconectado' | 'inatividade_gps' | null = null;
+  private lastMovementTime: number = Date.now();
+  private lastMovementLat: number | null = null;
+  private lastMovementLng: number | null = null;
+
+  private syncInProgress: boolean = false;
+  private queue: PontoOfflineFila[] = [];
+  private lastPoint: PontoOfflineFila | null = null;
+  private gpsError: string | null = null;
+  private listeners: Set<TrackerListener> = new Set();
+  private onPositionUpdateCallback?: (ponto: PontoOfflineFila) => void;
+  private obdUnsubscribe?: () => void;
+
+  private constructor() {
+    this.queue = this.carregarFilaLocal();
+    this.setupNetworkListeners();
+    this.setupObdListeners();
+
+    if (typeof window !== 'undefined' && navigator.onLine && this.queue.length > 0) {
+      setTimeout(() => this.sincronizarFila(), 2000);
+    }
+  }
+
+  public static getInstance(): GpsTrackerService {
+    if (!GpsTrackerService.instance) {
+      GpsTrackerService.instance = new GpsTrackerService();
+    }
+    return GpsTrackerService.instance;
+  }
+
+  public setOnPositionUpdateCallback(cb: (ponto: PontoOfflineFila) => void): void {
+    this.onPositionUpdateCallback = cb;
+  }
+
+  private setupNetworkListeners(): void {
+    if (typeof window === 'undefined') return;
+
+    window.addEventListener('online', () => {
+      console.log('🌐 [GpsTrackerService] Conexão restabelecida. Disparando auto-sync...');
+      this.notify();
+      this.sincronizarFila();
+    });
+
+    window.addEventListener('offline', () => {
+      console.warn('⚠️ [GpsTrackerService] Dispositivo offline. Acumulando posições na fila...');
+      this.notify();
+    });
+  }
+
+  private setupObdListeners(): void {
+    this.obdUnsubscribe = obdBluetoothService.subscribe((telemetria) => {
+      if (this.fonteDado !== 'obd_bluetooth' || !this.isTracking) return;
+
+      if (telemetria.status === 'desconectado') {
+        if (this.bluetoothConnected || !this.isPaused) {
+          console.warn('🔌 [GpsTrackerService] Scanner OBD2 desconectado (>5-8m). Pausando envio de GPS (Viatura Parada).');
+          this.bluetoothConnected = false;
+          this.isPaused = true;
+          this.pauseReason = 'bluetooth_desconectado';
+          this.notify();
+        }
+      } else if (telemetria.status === 'conectado_bluetooth' || telemetria.status === 'emulado') {
+        if (!this.bluetoothConnected || this.isPaused) {
+          console.log('⚡ [GpsTrackerService] Sinal OBD2 reestabelecido. Retomando telemetria...');
+          this.bluetoothConnected = true;
+          this.bluetoothDeviceName = telemetria.dispositivoNome;
+          if (this.pauseReason === 'bluetooth_desconectado') {
+            this.isPaused = false;
+            this.pauseReason = null;
+          }
+          this.notify();
+        }
+      }
+    });
+  }
+
+  private carregarFilaLocal(): PontoOfflineFila[] {
+    try {
+      const raw = localStorage.getItem(QUEUE_STORAGE_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch (e) {
+      console.warn('[GpsTrackerService] Falha ao ler fila offline:', e);
+    }
+    return [];
+  }
+
+  private salvarFilaLocal(): void {
+    try {
+      localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(this.queue));
+    } catch (e) {
+      console.warn('[GpsTrackerService] Falha ao persistir fila offline:', e);
+    }
+  }
+
+  public subscribe(listener: TrackerListener): () => void {
+    this.listeners.add(listener);
+    listener(this.getState());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    const state = this.getState();
+    this.listeners.forEach(fn => fn(state));
+  }
+
+  public getState(): TrackerState {
+    return {
+      isTracking: this.isTracking,
+      isPaused: this.isPaused,
+      pauseReason: this.pauseReason,
+      veiculoId: this.veiculoId,
+      motoristaId: this.motoristaId,
+      motoristaNome: this.motoristaNome,
+      deviceUuid: this.deviceUuid,
+      fonteDado: this.fonteDado,
+      bluetoothConnected: this.bluetoothConnected,
+      bluetoothDeviceName: this.bluetoothDeviceName,
+      isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+      queueLength: this.queue.length,
+      syncInProgress: this.syncInProgress,
+      lastPoint: this.lastPoint,
+      gpsError: this.gpsError
+    };
+  }
+
+  /**
+   * Inicia o rastreamento contínuo (Assumir Viatura / Iniciar Turno)
+   * Suporta Celular GPS e OBD2 Bluetooth
+   */
+  public async startTracking(
+    veiculoId: string | number,
+    options?: StartTrackingOptions
+  ): Promise<{ success: boolean; error?: string }> {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      const err = 'Geolocalização não é suportada neste navegador ou dispositivo.';
+      this.gpsError = err;
+      this.notify();
+      return { success: false, error: err };
+    }
+
+    this.veiculoId = veiculoId;
+    this.motoristaId = options?.motoristaId || null;
+    this.motoristaNome = options?.motoristaNome || null;
+    this.deviceUuid = options?.deviceUuid || getOrCreateDeviceUuid();
+    this.gpsError = null;
+    this.isPaused = false;
+    this.pauseReason = null;
+    this.lastMovementTime = Date.now();
+    this.lastMovementLat = null;
+    this.lastMovementLng = null;
+
+    // Se a viatura utilizar OBD2 Bluetooth (ELM327)
+    if (options?.tipoFonte === 'obd_bluetooth') {
+      this.fonteDado = 'obd_bluetooth';
+      try {
+        const resBt = await obdBluetoothService.conectar(options.nomeBluetooth || 'OBDII');
+        this.bluetoothConnected = resBt.success;
+        this.bluetoothDeviceName = resBt.deviceName || 'OBD2 ELM327';
+      } catch (btErr: any) {
+        console.warn('[GpsTrackerService] Aviso na conexão OBD2 Bluetooth:', btErr);
+        this.bluetoothConnected = false;
+      }
+    } else {
+      this.fonteDado = 'celular';
+      this.bluetoothConnected = false;
+      this.bluetoothDeviceName = null;
+    }
+
+    return new Promise((resolve) => {
+      try {
+        this.watchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            this.handlePositionSuccess(pos);
+            if (!this.isTracking) {
+              this.isTracking = true;
+              this.notify();
+              resolve({ success: true });
+            }
+          },
+          (err) => {
+            this.handlePositionError(err);
+            if (!this.isTracking) {
+              resolve({ success: false, error: this.gpsError || 'Erro ao obter GPS' });
+            }
+          },
+          {
+            enableHighAccuracy: true,
+            maximumAge: 4000,
+            timeout: 10000
+          }
+        );
+      } catch (err: any) {
+        const msg = err?.message || 'Falha ao acessar serviço de GPS.';
+        this.gpsError = msg;
+        this.notify();
+        resolve({ success: false, error: msg });
+      }
+    });
+  }
+
+  /**
+   * Finaliza o turno e encerra captura de GPS e conexão Bluetooth
+   */
+  public stopTracking(): void {
+    if (this.watchId !== null && typeof navigator !== 'undefined') {
+      navigator.geolocation.clearWatch(this.watchId);
+      this.watchId = null;
+    }
+
+    if (this.fonteDado === 'obd_bluetooth') {
+      obdBluetoothService.desconectar();
+    }
+
+    this.isTracking = false;
+    this.isPaused = false;
+    this.pauseReason = null;
+    this.veiculoId = null;
+    this.motoristaId = null;
+    this.motoristaNome = null;
+    this.bluetoothConnected = false;
+    this.bluetoothDeviceName = null;
+    this.gpsError = null;
+    this.lastMovementLat = null;
+    this.lastMovementLng = null;
+    this.notify();
+    console.log('[GpsTrackerService] Turno de condução encerrado. Viatura liberada.');
+  }
+
+  private handlePositionSuccess(pos: GeolocationPosition): void {
+    if (!this.veiculoId) return;
+
+    // Filtro de Segurança 1: Se OBD2 Bluetooth desconectado, não emite pontos GPS (Viatura Parada no Local)
+    if (this.fonteDado === 'obd_bluetooth' && this.isPaused && this.pauseReason === 'bluetooth_desconectado') {
+      console.log('🛑 [GpsTrackerService] Envio de GPS suspenso: Scanner OBD2 desconectado (motorista distante).');
+      return;
+    }
+
+    const currentLat = pos.coords.latitude;
+    const currentLng = pos.coords.longitude;
+    const now = Date.now();
+    const rawSpeedKmH = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0;
+
+    let velocidadeKmH = rawSpeedKmH;
+
+    // Filtro de Segurança 2: Modalidade Celular Puro (GPS)
+    if (this.fonteDado === 'celular') {
+      // A. Descarte de oscilações (GPS drift): velocidades < 4 km/h são descartadas como passos internos
+      if (rawSpeedKmH < 4) {
+        velocidadeKmH = 0;
+      }
+
+      // B. Auto-pause por inatividade (parado no mesmo raio geográfico por mais de 10 minutos)
+      if (this.lastMovementLat !== null && this.lastMovementLng !== null) {
+        const distFromLastMove = calcularDistanciaMetros(this.lastMovementLat, this.lastMovementLng, currentLat, currentLng);
+        if (distFromLastMove >= 15 || velocidadeKmH >= 4) {
+          // Deslocamento real do veículo detectado (>15 metros ou >4 km/h)
+          this.lastMovementTime = now;
+          this.lastMovementLat = currentLat;
+          this.lastMovementLng = currentLng;
+          if (this.pauseReason === 'inatividade_gps') {
+            this.isPaused = false;
+            this.pauseReason = null;
+            console.log('🚗 [GpsTrackerService] Veículo retomou movimento. Auto-pause cancelado.');
+          }
+        } else {
+          // Permanece no mesmo raio geográfico
+          const tempoParadoMs = now - this.lastMovementTime;
+          if (tempoParadoMs >= 10 * 60 * 1000) { // 10 minutos
+            if (!this.isPaused) {
+              this.isPaused = true;
+              this.pauseReason = 'inatividade_gps';
+              this.notify();
+              console.warn('⏸️ [GpsTrackerService] Auto-pause por inatividade: 10 minutos no mesmo raio. Envio congelado.');
+            }
+            return; // Congela o envio de novas posições
+          }
+        }
+      } else {
+        this.lastMovementTime = now;
+        this.lastMovementLat = currentLat;
+        this.lastMovementLng = currentLng;
+      }
+    }
+
+    this.gpsError = null;
+    const capturadoEmIso = new Date(pos.timestamp || Date.now()).toISOString();
+    let rpm = velocidadeKmH > 0 ? 1850 : 720;
+    let tempMotor = 86.0;
+    let tensaoBateria = 14.1;
+
+    let mafGs: number | null = null;
+    let nivelCombustivel: number = 68;
+
+    // Se conectado ao OBD2 Bluetooth, aproveita a telemetria em tempo real da ECU
+    if (this.fonteDado === 'obd_bluetooth') {
+      const obd = obdBluetoothService.getTelemetria();
+      if (obd.rpm > 0) rpm = obd.rpm;
+      if (obd.temperaturaMotor > 0) tempMotor = obd.temperaturaMotor;
+      if (obd.tensaoBateria > 0) tensaoBateria = obd.tensaoBateria;
+      if (obd.velocidade > 0) velocidadeKmH = obd.velocidade;
+      if (obd.maf > 0) mafGs = obd.maf;
+      if (obd.nivelCombustivel > 0) nivelCombustivel = obd.nivelCombustivel;
+    }
+
+    const metricas = telemetriaService.calcularMetricas({
+      maf_gs: mafGs,
+      velocidade_kmh: velocidadeKmH,
+      rpm,
+      temperatura_motor: tempMotor,
+      nivel_combustivel_pct: nivelCombustivel,
+      tensao_bateria_v: tensaoBateria,
+      ignicao: velocidadeKmH > 0 || rpm > 500
+    });
+
+    const ponto: PontoOfflineFila = {
+      id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
+      veiculo_id: this.veiculoId,
+      motorista_id: this.motoristaId,
+      motorista_nome: this.motoristaNome,
+      device_uuid: this.deviceUuid,
+      latitude: pos.coords.latitude,
+      longitude: pos.coords.longitude,
+      velocidade: metricas.velocidade,
+      rumo: pos.coords.heading || 0,
+      precisao: Math.round(pos.coords.accuracy),
+      ignicao: velocidadeKmH > 0 ? 1 : 0,
+      temperatura_motor: metricas.temperatura_motor,
+      rpm: metricas.rpm,
+      tensao_bateria: metricas.tensao_v,
+      nivel_combustivel: metricas.nivel_tanque_pct,
+      maf_gs: mafGs || undefined,
+      consumo_lh: metricas.consumo_lh,
+      km_l: metricas.km_l,
+      capturado_em: capturadoEmIso,
+      fonte_dado: this.fonteDado
+    };
+
+    this.lastPoint = ponto;
+
+    // 1. Armazena na fila offline
+    this.queue.push(ponto);
+    this.salvarFilaLocal();
+
+    // 2. Dispara callback para atualização instantânea no CCO
+    if (this.onPositionUpdateCallback) {
+      this.onPositionUpdateCallback(ponto);
+    }
+
+    this.notify();
+
+    // 3. Se online, dispara sincronização com o Cloudflare D1
+    if (navigator.onLine) {
+      this.sincronizarFila();
+    }
+  }
+
+  /**
+   * Métodos auxiliares para simulação e validação dos filtros de segurança em testes
+   */
+  public simularDesconexaoBluetooth(desconectar: boolean): void {
+    if (this.fonteDado !== 'obd_bluetooth') return;
+    if (desconectar) {
+      this.bluetoothConnected = false;
+      this.isPaused = true;
+      this.pauseReason = 'bluetooth_desconectado';
+    } else {
+      this.bluetoothConnected = true;
+      this.isPaused = false;
+      this.pauseReason = null;
+    }
+    this.notify();
+  }
+
+  public simularInatividade(pausar: boolean): void {
+    if (pausar) {
+      this.isPaused = true;
+      this.pauseReason = 'inatividade_gps';
+    } else {
+      this.isPaused = false;
+      this.pauseReason = null;
+      this.lastMovementTime = Date.now();
+    }
+    this.notify();
+  }
+
+  private handlePositionError(err: GeolocationPositionError): void {
+    let msg = 'Erro ao obter localização GPS.';
+    switch (err.code) {
+      case err.PERMISSION_DENIED:
+        msg = 'Permissão de GPS necessária. Ative o acesso à localização.';
+        break;
+      case err.POSITION_UNAVAILABLE:
+        msg = 'Sinal de GPS indisponível no momento.';
+        break;
+      case err.TIMEOUT:
+        msg = 'Tempo limite excedido ao buscar coordenadas GPS.';
+        break;
+    }
+
+    this.gpsError = msg;
+    this.notify();
+    console.warn('[GpsTrackerService] Erro de geolocalização:', msg);
+  }
+
+  /**
+   * Sincronizador Automático (Auto-Sync) com Cloudflare D1
+   */
+  public async sincronizarFila(): Promise<void> {
+    if (this.syncInProgress || this.queue.length === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      return;
+    }
+
+    try {
+      this.syncInProgress = true;
+      this.notify();
+
+      const lote = this.queue.slice(0, 50);
+      const loteIds = new Set(lote.map(p => p.id));
+
+      const sucesso = await d1Api.salvarLotePosicoes(lote);
+
+      if (sucesso) {
+        this.queue = this.queue.filter(p => !loteIds.has(p.id));
+        this.salvarFilaLocal();
+      }
+    } catch (err) {
+      console.warn('[GpsTrackerService] Falha ao sincronizar lote com Cloudflare D1:', err);
+    } finally {
+      this.syncInProgress = false;
+      this.notify();
+
+      if (this.queue.length > 0 && navigator.onLine) {
+        setTimeout(() => this.sincronizarFila(), 1000);
+      }
+    }
+  }
+
+  /**
+   * Injeta coordenada de teste para validações operacionais
+   */
+  public injetarPontoTeste(veiculoId: string | number, latDelta = 0.001, lngDelta = 0.001): void {
+    const capturadoEmIso = new Date().toISOString();
+    const baseLat = -23.5505;
+    const baseLng = -46.6333;
+
+    let rpm = 1950;
+    let tempMotor = 88.0;
+    let tensaoBateria = 14.1;
+
+    if (this.fonteDado === 'obd_bluetooth') {
+      const obd = obdBluetoothService.getTelemetria();
+      if (obd.rpm > 0) rpm = obd.rpm;
+      if (obd.temperaturaMotor > 0) tempMotor = obd.temperaturaMotor;
+      if (obd.tensaoBateria > 0) tensaoBateria = obd.tensaoBateria;
+    }
+
+    const metricas = telemetriaService.calcularMetricas({
+      velocidade_kmh: 48,
+      rpm,
+      temperatura_motor: tempMotor,
+      nivel_combustivel_pct: 68,
+      tensao_bateria_v: tensaoBateria,
+      ignicao: 1
+    });
+
+    const ponto: PontoOfflineFila = {
+      id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-test-${Date.now()}`,
+      veiculo_id: veiculoId,
+      motorista_id: this.motoristaId,
+      motorista_nome: this.motoristaNome,
+      device_uuid: this.deviceUuid,
+      latitude: baseLat + latDelta,
+      longitude: baseLng + lngDelta,
+      velocidade: metricas.velocidade,
+      rumo: 120,
+      precisao: 6,
+      ignicao: 1,
+      temperatura_motor: metricas.temperatura_motor,
+      rpm: metricas.rpm,
+      tensao_bateria: metricas.tensao_v,
+      nivel_combustivel: metricas.nivel_tanque_pct,
+      consumo_lh: metricas.consumo_lh,
+      km_l: metricas.km_l,
+      capturado_em: capturadoEmIso,
+      fonte_dado: this.fonteDado
+    };
+
+    this.lastPoint = ponto;
+    this.queue.push(ponto);
+    this.salvarFilaLocal();
+
+    if (this.onPositionUpdateCallback) {
+      this.onPositionUpdateCallback(ponto);
+    }
+
+    this.notify();
+
+    if (navigator.onLine) {
+      this.sincronizarFila();
+    }
+  }
+}
+
+export const gpsTrackerService = GpsTrackerService.getInstance();

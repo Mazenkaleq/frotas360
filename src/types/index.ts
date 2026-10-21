@@ -1,0 +1,460 @@
+// ============================================================================
+// FROTAS 360 - INTERFACES TYPESCRIPT ESTRITAS PARA SCHEMA CLOUDFLARE D1
+// COM SUPORTE HIERÁRQUICO MULTI-PERFIL (PREFEITURAS / EMPRESAS / PARTICULAR)
+// ============================================================================
+
+export type StatusEntidade = 'ativo' | 'inativo' | 'suspenso';
+
+export type TipoContaTenant = 'particular' | 'empresa' | 'governo';
+
+export type StatusOperacionalVeiculo = 
+  | 'em_transito' 
+  | 'parado_ligado' 
+  | 'desligado' 
+  | 'em_manutencao' 
+  | 'sem_comunicacao';
+
+export type TipoFonteRastreamento = 'celular' | 'obd_bluetooth' | 'obd2' | 'hibrido';
+
+export type FonteDadoPosicao = 'celular' | 'obd_bluetooth' | 'obd2' | 'simulacao';
+
+export type ProtocoloRastreador = 
+  | 'gt06' 
+  | 'h02' 
+  | 'teltonika' 
+  | 'queclink' 
+  | 'suntech'
+  | 'pwa_gps';
+
+export type SeveridadeAlerta = 
+  | 'baixa' 
+  | 'media' 
+  | 'alta' 
+  | 'critica';
+
+export type TipoAlerta = 
+  | 'excesso_velocidade' 
+  | 'superaquecimento_motor' 
+  | 'bateria_baixa' 
+  | 'ignicao_indevida' 
+  | 'desconexao_rastreador' 
+  | 'violacao_cerca' 
+  | 'dtc_ecu_critico';
+
+export type ModuloChave = 
+  | 'painel_cco'
+  | 'veiculos'
+  | 'secretarias'
+  | 'motoristas'
+  | 'usuarios'
+  | 'tenants'
+  | 'dispositivos'
+  | 'rotas'
+  | 'alertas'
+  | 'parametrizacao'
+  | 'rbac'
+  // Compatibilidade legada com chaves antigas
+  | 'dashboard_cco'
+  | 'gestao_veiculos'
+  | 'dispositivos_obd2'
+  | 'historico_rotas'
+  | 'central_alertas'
+  | 'parametrizacao_visual'
+  | 'matriz_rbac';
+
+export type AcaoPermissao = 'pode_ver' | 'pode_criar' | 'pode_editar' | 'pode_excluir';
+
+// 1. Tabela: tenants
+export interface Tenant {
+  id: number | string;
+  nome: string;
+  razao_social?: string;
+  nome_fantasia?: string;
+  cnpj: string;
+  cnpj_cpf?: string;
+  email_contato?: string;
+  telefone?: string;
+  plano?: string;
+  slug: string;
+  tipo_conta: TipoContaTenant; // 'particular' | 'empresa' | 'governo'
+  limite_veiculos?: number;
+  status: StatusEntidade;
+  criado_em: string;
+  atualizado_em?: string;
+}
+
+// 2. Tabela Nova: unidades_departamentos (Secretarias / Departamentos / Filiais)
+export interface UnidadeDepartamento {
+  id: number | string;
+  tenant_id: number | string;
+  nome: string;
+  sigla: string;
+  responsavel_nome: string;
+  telefone: string;
+  criado_em: string;
+}
+
+// 3. Tabela: usuarios
+export interface Usuario {
+  id: number | string;
+  tenant_id: number | string;
+  perfil_id?: number | string;
+  departamento_id?: number | string | null; // null = acesso global; preenchido = restrito ao departamento
+  nome: string;
+  email: string;
+  cargo?: string;
+  telefone?: string;
+  status?: StatusEntidade;
+  ativo?: number | boolean;
+  is_superadmin?: number | boolean;
+  perfil?: string;
+  nome_perfil?: string;
+  secretaria_nome?: string;
+  razao_social?: string;
+  nome_fantasia?: string;
+  tipo_conta?: TipoContaTenant;
+  senha?: string;
+  senha_hash?: string;
+  ultimo_login?: string | null;
+  criado_em: string;
+}
+
+// 4. Tabela: motoristas
+export interface Motorista {
+  id: number | string;
+  tenant_id: number | string;
+  departamento_id?: number | string | null;
+  nome: string;
+  cpf: string;
+  cnh_numero: string;
+  cnh_categoria: string;
+  cnh_validade: string;
+  rfid_tag: string;
+  telefone: string;
+  token_acesso?: string | null; // Token de autenticação rápida PWA sem atrito
+  status: StatusEntidade;
+  ativo?: number;
+  foto_url?: string;
+  criado_em: string;
+  departamento?: UnidadeDepartamento;
+}
+
+// 5. Tabela: veiculos (com telemetria ECU em cache em tempo real e vínculos hierárquicos)
+export interface Veiculo {
+  id: number | string;
+  tenant_id: number | string;
+  dispositivo_id?: number | string | null;
+  motorista_id?: number | string | null;
+  departamento_id?: number | string | null; // FK para unidades_departamentos
+  numero_patrimonio?: string | null; // Tombamento público / Patrimônio
+  placa: string;
+  marca: string;
+  modelo: string;
+  ano: number;
+  cor: string;
+  chassi: string;
+  renavam: string;
+  tipo_combustivel: string;
+  odometro_km: number;
+  horimetro_horas: number;
+  status_operacional: StatusOperacionalVeiculo;
+  // Cache de telemetria volátil e ECU
+  ultima_latitude: number;
+  ultima_longitude: number;
+  ultima_velocidade: number; // km/h
+  ultimo_rumo: number; // 0 - 360 graus
+  ultima_ignicao: boolean | number; // 1 ligada, 0 desligada
+  ultima_temperatura_motor: number; // °C
+  ultimo_rpm: number; // rotações por minuto
+  ultima_tensao_bateria: number; // Volts (ex: 12.6V, 24.2V)
+  ultimo_nivel_combustivel?: number; // % (0 - 100)
+  ultimo_consumo_kml?: number; // km/L
+  ultimo_consumo_lh?: number; // L/h
+  ultima_atualizacao: string;
+  
+  // Rastreamento Híbrido, Bluetooth & Telemetria Flexível
+  fonte_dado?: FonteDadoPosicao; // 'celular' | 'obd_bluetooth' | 'obd2' | 'simulacao'
+  tipo_fonte_rastreamento?: TipoFonteRastreamento; // 'celular' | 'obd_bluetooth' | 'obd2' | 'hibrido'
+  precisao_gps?: number; // Metros
+  capturado_em?: string; // ISO 8601 original do sensor/GPS
+  sincronizado_em?: string; // ISO 8601 da gravação no D1
+  nome_bluetooth?: string | null; // Apelido ou nome Bluetooth do leitor ELM327 (ex: OBDII)
+  uso_compartilhado?: boolean | number; // 1 = compartilhado entre servidores / condutores, 0 = exclusivo
+  motorista_ativo_id?: string | number | null; // ID do condutor em turno
+  motorista_ativo_nome?: string | null; // Nome do condutor em turno
+  device_uuid_ativo?: string | null; // UUID do smartphone ativo no turno
+  turno_iniciado_em?: string | null; // Data/hora do início da condução
+  
+  // Relações resolvidas em tempo de execução
+  motorista?: Motorista;
+  dispositivo?: DispositivoRastreador;
+  departamento?: UnidadeDepartamento;
+}
+
+// 6. Tabela: dispositivos_rastreador
+export interface DispositivoRastreador {
+  id: number | string;
+  tenant_id: number | string;
+  veiculo_id?: number | string | null;
+  tipo_fonte?: TipoFonteRastreamento; // 'celular' | 'obd_bluetooth' | 'obd2' | 'hibrido'
+  device_uuid?: string; // Identificador único do aparelho celular (PWA)
+  nome_bluetooth?: string; // Nome Bluetooth do leitor ELM327
+  imei: string;
+  modelo_hardware?: string; // Ex: Teltonika FMB920, Suntech ST310U, Coban TK303G, PWA Mobile GPS, ELM327 Bluetooth
+  numero_chip_sim: string;
+  operadora: string;
+  protocolo: ProtocoloRastreador;
+  porta_servidor: number;
+  status_conexao: 'online' | 'offline' | 'em_espera';
+  ultima_comunicacao: string;
+}
+
+// 7. Tabela: historico_posicoes
+export interface HistoricoPosicao {
+  id: number | string;
+  veiculo_id: number | string;
+  dispositivo_id: number | string;
+  latitude: number;
+  longitude: number;
+  velocidade: number;
+  rumo: number;
+  ignicao: boolean | number;
+  temperatura_motor: number;
+  rpm: number;
+  tensao_bateria: number;
+  odometro: number;
+  fonte_dado?: FonteDadoPosicao;
+  precisao_gps?: number;
+  capturado_em?: string;
+  sincronizado_em?: string;
+  dados_extras_json: {
+    dtc_codes?: string[];
+    combustivel_nivel_percent?: number;
+    pressao_oleo_bar?: number;
+    posicao_acelerador_percent?: number;
+    temperatura_ar_admissao?: number;
+    pressao_coletor_kpa?: number;
+    carga_motor_percent?: number;
+    motorista_id?: number | string | null;
+    motorista_nome?: string | null;
+    device_uuid?: string;
+    fonte_dado?: FonteDadoPosicao;
+    [key: string]: any;
+  } | string;
+  data_hora: string;
+}
+
+// 7.1 Fila de Posições Offline (IndexedDB / LocalStorage)
+export interface PontoOfflineFila {
+  id: string;
+  veiculo_id: number | string;
+  tenant_id?: number | string;
+  motorista_id?: number | string | null;
+  motorista_nome?: string | null;
+  device_uuid?: string;
+  latitude: number;
+  longitude: number;
+  velocidade: number;
+  rumo?: number;
+  precisao?: number;
+  ignicao?: boolean | number;
+  temperatura_motor?: number;
+  rpm?: number;
+  tensao_bateria?: number;
+  nivel_combustivel?: number;
+  maf_gs?: number;
+  consumo_lh?: number;
+  km_l?: number;
+  capturado_em: string;
+  sincronizado_em?: string;
+  fonte_dado: 'celular' | 'obd_bluetooth' | 'obd2';
+  tentativas?: number;
+}
+
+// 7.2 Tabela: sessoes_viatura (Sessões ativas iniciadas via QR Code no PWA)
+export interface SessaoViatura {
+  id: string | number;
+  tenant_id: string | number;
+  veiculo_id: string | number;
+  motorista_id: string | number;
+  iniciado_em: string;
+  encerrado_em?: string | null;
+  status: 'ativo' | 'encerrado';
+  origem_nome?: string;
+  origem_lat?: number;
+  origem_lng?: number;
+  destino_nome?: string;
+  destino_lat?: number;
+  destino_lng?: number;
+  km_inicial?: number;
+  km_final?: number;
+  distancia_km?: number;
+  duracao_minutos?: number;
+  consumo_medio_kml?: number;
+  velocidade_maxima?: number;
+  criado_em?: string;
+}
+
+// 8. Tabela: eventos_alertas
+export interface EventoAlerta {
+  id: number | string;
+  tenant_id: number | string;
+  veiculo_id: number | string;
+  tipo_alerta: TipoAlerta;
+  severidade: SeveridadeAlerta;
+  titulo: string;
+  descricao: string;
+  valor_registrado: string;
+  valor_limite: string;
+  latitude: number;
+  longitude: number;
+  reconhecido: boolean | number;
+  reconhecido_por?: string | null;
+  data_reconhecimento?: string | null;
+  data_hora: string;
+  
+  // Relacionamento preenchido para UI
+  veiculo_placa?: string;
+  veiculo_modelo?: string;
+  numero_patrimonio?: string;
+  departamento_sigla?: string;
+}
+
+// 9. Tabela: parametrizacao_sistema (White-Label)
+export interface ParametrizacaoSistema {
+  id: number | string;
+  tenant_id: number | string;
+  nome_sistema: string;
+  logo_url: string;
+  favicon_url: string;
+  cor_primaria: string;
+  cor_secundaria: string;
+  cor_destaque: string;
+  modo_padrao_tema: 'dark' | 'light' | 'system';
+  atualizado_em: string;
+}
+
+// 10. Tabela: perfis_acesso
+export interface PerfilAcesso {
+  id: number | string;
+  tenant_id: number | string;
+  nome_perfil: string;
+  descricao: string;
+  is_superadmin: boolean | number;
+  ativo: boolean | number;
+  criado_em: string;
+  permissoes?: PerfilPermissaoModulo[];
+}
+
+// 11. Tabela: perfil_permissoes_modulos (Matriz RBAC)
+export interface PerfilPermissaoModulo {
+  id?: number | string;
+  tenant_id?: number | string;
+  perfil_id: number | string;
+  modulo_chave: ModuloChave;
+  modulo_nome: string;
+  pode_ver: boolean | number;
+  pode_criar: boolean | number;
+  pode_editar: boolean | number;
+  pode_excluir: boolean | number;
+  atualizado_em?: string;
+}
+
+// Metadados dos Módulos para o Grid RBAC
+export interface ModuloDefinicao {
+  chave: ModuloChave;
+  nome: string;
+  descricao: string;
+  icone: string;
+  isSuperAdminOnly?: boolean;
+}
+
+export const MODULOS_SISTEMA: ModuloDefinicao[] = [
+  {
+    chave: 'painel_cco',
+    nome: 'Painel CCO & Mapa em Tempo Real',
+    descricao: 'Monitoramento no mapa, modo telão e telemetria volátil',
+    icone: 'Activity'
+  },
+  {
+    chave: 'veiculos',
+    nome: 'Gestão de Viaturas & Patrimônio',
+    descricao: 'Cadastro de veículos, tombamento patrimonial e vínculos',
+    icone: 'Truck'
+  },
+  {
+    chave: 'secretarias',
+    nome: 'Secretarias Municipais & Órgãos',
+    descricao: 'Estrutura administrativa, órgãos alocados e secretários',
+    icone: 'Landmark'
+  },
+  {
+    chave: 'motoristas',
+    nome: 'Condutores & Motoristas de Frota',
+    descricao: 'Cadastro de motoristas de campo, CNH, CPF e tags RFID',
+    icone: 'UserCheck'
+  },
+  {
+    chave: 'usuarios',
+    nome: 'Usuários do Sistema & Acessos Operacionais',
+    descricao: 'Operadores de despacho, fiscais, e-mails de login e perfis RBAC',
+    icone: 'Users'
+  },
+  {
+    chave: 'tenants',
+    nome: 'Gestão de Tenants & Clientes SaaS',
+    descricao: 'Criação e edição de prefeituras, empresas privadas e limites de frota',
+    icone: 'Building2',
+    isSuperAdminOnly: true
+  },
+  {
+    chave: 'dispositivos',
+    nome: 'Rastreadores OBD2 4G / Bluetooth',
+    descricao: 'Gestão de hardwares 4G, protocolos de fábrica e operadoras',
+    icone: 'Cpu'
+  },
+  {
+    chave: 'rotas',
+    nome: 'Histórico de Trajetos & Telemetria',
+    descricao: 'Linha do tempo de trajetos, diagnósticos ECU e DTCs',
+    icone: 'History'
+  },
+  {
+    chave: 'alertas',
+    nome: 'Central de Alertas Críticos',
+    descricao: 'Ocorrências operacionais, avisos sonoros e reconhecimento',
+    icone: 'AlertTriangle'
+  },
+  {
+    chave: 'parametrizacao',
+    nome: 'Parametrização Visual White-Label',
+    descricao: 'Personalização White-Label, logotipo, favicon e temas',
+    icone: 'Palette'
+  },
+  {
+    chave: 'rbac',
+    nome: 'Matriz RBAC & Perfis de Acesso',
+    descricao: 'Controle de privilégios de acesso e matriz granular por perfil',
+    icone: 'ShieldCheck'
+  }
+];
+
+// Respostas da API Cloudflare D1
+export interface D1QueryResult<T = any> {
+  results: T[];
+  success: boolean;
+  meta: {
+    duration?: number;
+    rows_read?: number;
+    rows_written?: number;
+    changes?: number;
+    last_row_id?: number;
+  };
+}
+
+export interface D1ApiResponse<T = any> {
+  result: D1QueryResult<T>[];
+  success: boolean;
+  errors: Array<{ code: number; message: string }>;
+  messages: string[];
+}

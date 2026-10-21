@@ -1,0 +1,165 @@
+/**
+ * Motor de Cálculo de Telemetria Avançada: Consumo de Combustível & Saúde do Motor no CCO
+ * - Converte leituras dos PIDs do OBD2 (Bluetooth ELM327 e OBD2 4G) em métricas de consumo instantâneo
+ * - Suporta PIDs:
+ *   - 0110: MAF (Fluxo de Ar em g/s)
+ *   - 010D: Velocidade do Veículo (km/h)
+ *   - 010C: RPM do Motor
+ *   - 0105: Temperatura do Líquido de Arrefecimento (°C)
+ *   - 012F: Nível do Tanque de Combustível (%)
+ *   - ATRV / 0142: Tensão da Bateria (V)
+ */
+
+export interface TelemetriaPidsInput {
+  maf_gs?: number | null; // PID 0110 (g/s)
+  velocidade_kmh?: number | null; // PID 010D (km/h)
+  rpm?: number | null; // PID 010C (rpm)
+  temperatura_motor?: number | null; // PID 0105 (°C)
+  nivel_combustivel_pct?: number | null; // PID 012F (%)
+  tensao_bateria_v?: number | null; // ATRV / 0142 (V)
+  tipo_combustivel?: string | null; // 'gasolina' | 'etanol' | 'diesel' | 'flex'
+  ignicao?: boolean | number | null;
+}
+
+export interface MetricasConsumoECU {
+  consumo_lh: number; // Litros por hora (ex: 1.1)
+  km_l: number; // km/L (ex: 12.4, limitado entre 0 e 35)
+  texto_consumo: string; // "12.4 km/L" em trânsito ou "1.1 L/h - Parado Ligado"
+  nivel_tanque_pct: number; // Porcentagem do tanque (0 - 100%)
+  temperatura_motor: number; // °C
+  temperatura_status: 'normal' | 'alerta' | 'critico'; // Verde <=95°C | Amarelo 96-105°C | Vermelho >105°C
+  tensao_v: number; // Volts (ex: 14.1)
+  rpm: number;
+  velocidade: number;
+}
+
+// Parâmetros estequiométricos e densidade química por combustível
+const PROPRIEDADES_COMBUSTIVEL: Record<string, { razaoEstequiometrica: number; densidadeGPorL: number }> = {
+  gasolina: { razaoEstequiometrica: 14.7, densidadeGPorL: 745 },
+  etanol: { razaoEstequiometrica: 9.0, densidadeGPorL: 789 },
+  diesel: { razaoEstequiometrica: 14.5, densidadeGPorL: 835 },
+  flex: { razaoEstequiometrica: 13.2, densidadeGPorL: 760 }
+};
+
+class TelemetriaService {
+  private static instance: TelemetriaService;
+
+  private constructor() {}
+
+  public static getInstance(): TelemetriaService {
+    if (!TelemetriaService.instance) {
+      TelemetriaService.instance = new TelemetriaService();
+    }
+    return TelemetriaService.instance;
+  }
+
+  /**
+   * Normaliza o tipo de combustível cadastrado no veículo
+   */
+  public normalizarTipoCombustivel(tipo?: string | null): 'gasolina' | 'etanol' | 'diesel' | 'flex' {
+    if (!tipo) return 'flex';
+    const t = tipo.toLowerCase();
+    if (t.includes('diesel')) return 'diesel';
+    if (t.includes('etanol') || t.includes('álcool') || t.includes('alcool')) return 'etanol';
+    if (t.includes('gasolina')) return 'gasolina';
+    return 'flex';
+  }
+
+  /**
+   * Calcula as métricas de consumo e saúde do motor a partir dos PIDs do OBD2
+   */
+  public calcularMetricas(input: TelemetriaPidsInput): MetricasConsumoECU {
+    const velocidade = Math.max(0, Number(input.velocidade_kmh ?? 0));
+    const rpm = Math.max(0, Number(input.rpm ?? (velocidade > 0 ? 1800 : 700)));
+    const tempMotor = Number(input.temperatura_motor ?? 88.0);
+    const tensaoBateria = +(Number(input.tensao_bateria_v ?? 14.1)).toFixed(1);
+    const nivelTanque = Math.min(100, Math.max(0, Math.round(Number(input.nivel_combustivel_pct ?? 68))));
+    const ignicaoAtiva = input.ignicao === undefined || input.ignicao === null 
+      ? (velocidade > 0 || rpm > 400) 
+      : Boolean(input.ignicao);
+
+    // Identificação do tipo de combustível
+    const combustivelKey = this.normalizarTipoCombustivel(input.tipo_combustivel);
+    const { razaoEstequiometrica, densidadeGPorL } = PROPRIEDADES_COMBUSTIVEL[combustivelKey];
+
+    let consumoLH = 0;
+    let kmL = 0;
+    let textoConsumo = '0.0 L/h';
+
+    if (!ignicaoAtiva && velocidade < 1 && rpm < 300) {
+      // Motor desligado
+      consumoLH = 0.0;
+      kmL = 0.0;
+      textoConsumo = '0.0 L/h';
+    } else {
+      let mafGs = input.maf_gs ? Number(input.maf_gs) : null;
+
+      // Fallback para veículos sem sensor MAF (PID 0110): estimativa por RPM e carga
+      if (!mafGs || mafGs <= 0) {
+        if (velocidade < 2) {
+          // Parado ligado em marcha lenta: MAF estimado entre 2.0 e 3.2 g/s
+          mafGs = 2.0 + (rpm / 800) * 0.9;
+        } else {
+          // Em deslocamento: modelo Speed-Density empírico para motor 1.6L - 2.0L
+          const fatorCarga = 0.35 + Math.min(velocidade, 120) / 200;
+          mafGs = 2.4 + ((rpm * 1.6 * 0.75 * 1.184) / 120) * fatorCarga;
+        }
+      }
+
+      // Cálculo instantâneo: L/h = (MAF * 3600) / (Razão * Densidade)
+      const denominador = razaoEstequiometrica * densidadeGPorL;
+      consumoLH = +((mafGs * 3600) / denominador).toFixed(2);
+
+      // Tratamento para velocidade < 2 km/h vs >= 2 km/h
+      if (velocidade < 2) {
+        // Exibir métrica em Litros/Hora (ex: "1.1 L/h - Parado Ligado" ou "0.8 L/h")
+        const formattedLh = consumoLH.toFixed(1);
+        textoConsumo = `${formattedLh} L/h - Parado Ligado`;
+        kmL = 0.0;
+      } else {
+        // km/L = velocidade / L_por_hora (limitar visualmente entre 0 e 35 km/L)
+        const calcKml = consumoLH > 0 ? velocidade / consumoLH : 0;
+        kmL = +(Math.min(35, Math.max(0, calcKml))).toFixed(1);
+        textoConsumo = `${kmL.toFixed(1)} km/L`;
+      }
+    }
+
+    // Status da temperatura do motor:
+    // Verde: até 95°C | Amarelo: 96°C a 105°C | Vermelho piscante: > 105°C "Superaquecimento"
+    let temperaturaStatus: 'normal' | 'alerta' | 'critico' = 'normal';
+    if (tempMotor > 105) {
+      temperaturaStatus = 'critico';
+    } else if (tempMotor >= 96) {
+      temperaturaStatus = 'alerta';
+    }
+
+    return {
+      consumo_lh: consumoLH,
+      km_l: kmL,
+      texto_consumo: textoConsumo,
+      nivel_tanque_pct: nivelTanque,
+      temperatura_motor: +tempMotor.toFixed(1),
+      temperatura_status: temperaturaStatus,
+      tensao_v: tensaoBateria,
+      rpm: Math.round(rpm),
+      velocidade: Math.round(velocidade)
+    };
+  }
+
+  /**
+   * Helper para serialização de dados extras no formato exato solicitado:
+   * {"km_l": 11.4, "consumo_lh": 1.2, "nivel_tanque_pct": 68, "tensao_v": 13.8}
+   */
+  public serializarDadosExtras(metricas: MetricasConsumoECU, extras?: Record<string, any>): string {
+    const payload = {
+      km_l: metricas.km_l,
+      consumo_lh: metricas.consumo_lh,
+      nivel_tanque_pct: metricas.nivel_tanque_pct,
+      tensao_v: metricas.tensao_v,
+      ...(extras || {})
+    };
+    return JSON.stringify(payload);
+  }
+}
+
+export const telemetriaService = TelemetriaService.getInstance();
