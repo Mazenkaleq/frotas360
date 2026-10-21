@@ -60,14 +60,26 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
     badgeFonte = '🔌 OBD2 4G Nativo';
   }
 
-  // 2. Calcular tempo decorrido desde a última leitura
-  let minutosAtras = 0;
-  let ultimaColetaTexto = 'Recentemente';
+  // 2. Calcular tempo decorrido desde a última leitura (prioriza ultima_atualizacao do D1)
+  let minutosAtras = 999;
+  let ultimaColetaTexto = 'Desconhecido';
 
-  const timestampIso = veiculo.capturado_em || veiculo.sincronizado_em;
-  if (timestampIso) {
-    const diffMs = Date.now() - new Date(timestampIso).getTime();
-    if (!isNaN(diffMs) && diffMs >= 0) {
+  const rawTimestamp = veiculo.ultima_atualizacao || veiculo.sincronizado_em || veiculo.capturado_em;
+  if (rawTimestamp) {
+    let dateObj: Date | null = null;
+    if (typeof rawTimestamp === 'string') {
+      if (rawTimestamp.includes('-') && rawTimestamp.includes(':')) {
+        // Formato SQLite datetime('now') 'YYYY-MM-DD HH:MM:SS' em UTC ou ISO
+        const iso = rawTimestamp.includes('T') ? rawTimestamp : rawTimestamp.replace(' ', 'T') + (rawTimestamp.endsWith('Z') ? '' : 'Z');
+        dateObj = new Date(iso);
+      } else if (rawTimestamp.includes(':') && !rawTimestamp.includes('-')) {
+        const hoje = new Date();
+        const [h, m, s] = rawTimestamp.split(':').map(Number);
+        dateObj = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate(), h, m, s || 0);
+      }
+    }
+    if (dateObj && !isNaN(dateObj.getTime())) {
+      const diffMs = Math.max(0, Date.now() - dateObj.getTime());
       minutosAtras = Math.floor(diffMs / 60000);
       if (minutosAtras === 0) {
         ultimaColetaTexto = 'Agora';
@@ -77,13 +89,32 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
         const horas = Math.floor(minutosAtras / 60);
         ultimaColetaTexto = `Última coleta: há ${horas}h ${minutosAtras % 60}m`;
       }
+    } else {
+      ultimaColetaTexto = `Última coleta: ${rawTimestamp}`;
     }
-  } else if (veiculo.ultima_atualizacao) {
-    ultimaColetaTexto = `Última coleta: ${veiculo.ultima_atualizacao}`;
-    minutosAtras = 0;
   }
 
-  // 3. Regra de Ausência de Sinal (> 3 min)
+  const ignicaoLigada = veiculo.ultima_ignicao === 1 || veiculo.ultima_ignicao === true || String(veiculo.ultima_ignicao) === '1';
+
+  // 3. Regra Crítica CCO: se ultima_atualizacao for menor que 3 minutos e ultima_ignicao == 1,
+  // renderize o badge como 🟢 EM TRÂNSITO (ONLINE)
+  if (minutosAtras <= 3 && ignicaoLigada) {
+    return {
+      status: 'online',
+      label: 'EM TRÂNSITO (ONLINE)',
+      corTexto: 'text-emerald-400',
+      corBg: 'bg-emerald-500/15',
+      corBorda: 'border-emerald-500/40',
+      corPonto: 'bg-emerald-400',
+      ultimaColetaTexto: 'Sinal em tempo real',
+      minutosAtras,
+      fonte,
+      badgeFonte,
+      tipoRastreamento
+    };
+  }
+
+  // 4. Regra de Ausência de Sinal (> 3 min)
   if (minutosAtras > 3 || veiculo.status_operacional === 'sem_comunicacao') {
     return {
       status: 'sem_sinal',
@@ -100,10 +131,10 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
     };
   }
 
-  // 4. Regra de Sem Alimentação (Cinza)
+  // 5. Regra de Sem Alimentação / Desligado
   const tensao = Number(veiculo.ultima_tensao_bateria);
   const corteCorrente = tensao > 0 && tensao < 11.2;
-  const ignicaoDesligada = !veiculo.ultima_ignicao || veiculo.ultima_ignicao === 0 || veiculo.status_operacional === 'desligado';
+  const ignicaoDesligada = !ignicaoLigada || veiculo.status_operacional === 'desligado';
 
   if (fonte === 'obd2' && (corteCorrente || ignicaoDesligada)) {
     return {
@@ -121,7 +152,7 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
     };
   }
 
-  // 5. Online (Verde)
+  // 6. Online Geral
   return {
     status: 'online',
     label: 'Online',

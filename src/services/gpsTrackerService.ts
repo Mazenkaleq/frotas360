@@ -424,11 +424,13 @@ class GpsTrackerService {
       fonte_dado: this.fonteDado
     };
 
-    this.lastPoint = ponto;
+    const isDeslocamentoReal = (velocidadeKmH >= 3) && (pos.coords.accuracy < 25);
 
-    // 1. Armazena na fila offline
-    this.queue.push(ponto);
-    this.salvarFilaLocal();
+    // 1. Armazena na fila offline apenas se houver deslocamento real
+    if (isDeslocamentoReal) {
+      this.queue.push(ponto);
+      this.salvarFilaLocal();
+    }
 
     // 2. Dispara callback para atualização instantânea no CCO
     if (this.onPositionUpdateCallback) {

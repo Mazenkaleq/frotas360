@@ -17,7 +17,8 @@ import {
   LogOut,
   Bluetooth,
   Smartphone,
-  QrCode
+  QrCode,
+  Pencil
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { usePermission } from '../hooks/usePermission';
@@ -41,6 +42,7 @@ export const Veiculos: React.FC = () => {
 
   const [busca, setBusca] = useState('');
   const [modalAberto, setModalAberto] = useState(false);
+  const [veicEditando, setVeicEditando] = useState<Veiculo | null>(null);
   const [veicExcluindo, setVeicExcluindo] = useState<Veiculo | null>(null);
   const [veicQrCode, setVeicQrCode] = useState<Veiculo | null>(null);
   const [excluindo, setExcluindo] = useState(false);
@@ -445,6 +447,15 @@ export const Veiculos: React.FC = () => {
 
                   <div className="flex items-center gap-2">
                     <button
+                      onClick={() => setVeicEditando(v)}
+                      title="Editar Viatura"
+                      className="flex items-center gap-1 px-2.5 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 hover:text-amber-300 text-xs font-semibold rounded-lg border border-amber-500/30 transition-colors cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Editar</span>
+                    </button>
+
+                    <button
                       onClick={() => setVeicQrCode(v)}
                       title="Imprimir QR Code da Viatura"
                       className="flex items-center gap-1 px-2.5 py-1.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 hover:text-cyan-300 text-xs font-semibold rounded-lg border border-cyan-500/30 transition-colors cursor-pointer"
@@ -509,11 +520,23 @@ export const Veiculos: React.FC = () => {
         </div>
       )}
 
-      {/* Assistente Unificado de Veículos e Rastreadores */}
+      {/* Assistente Unificado de Veículos e Rastreadores (Cadastro & Edição) */}
       <CadastrarVeiculoModal
-        isOpen={modalAberto}
-        onClose={() => setModalAberto(false)}
-        onSuccess={handleSucessoCadastro}
+        isOpen={modalAberto || Boolean(veicEditando)}
+        veiculoParaEditar={veicEditando}
+        onClose={() => {
+          setModalAberto(false);
+          setVeicEditando(null);
+        }}
+        onSuccess={(v) => {
+          if (veicEditando) {
+            setMensagem(`Viatura ${v.placa} (${v.modelo}) atualizada com sucesso no Cloudflare D1!`);
+          } else {
+            handleSucessoCadastro(v);
+          }
+          setVeicEditando(null);
+          setTimeout(() => setMensagem(null), 5000);
+        }}
       />
 
       {/* Modal de Impressão do Adesivo QR Code da Viatura */}

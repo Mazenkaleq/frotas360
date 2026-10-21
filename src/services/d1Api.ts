@@ -918,8 +918,10 @@ class LocalD1Database {
       v.ultima_longitude = longitude;
       v.ultima_velocidade = velocidade;
       v.ultimo_rumo = rumo;
+      v.ultima_ignicao = 1;
+      v.status_operacional = velocidade > 2 ? 'em_transito' : 'parado_ligado';
       v.sincronizado_em = new Date().toISOString();
-      v.ultima_atualizacao = new Date().toLocaleTimeString('pt-BR');
+      v.ultima_atualizacao = new Date().toISOString();
       this.save('frotas360_veiculos_v2', this.veiculos);
     }
   }
@@ -1579,35 +1581,100 @@ export class D1ApiClient {
     return { veiculo: novoVeic, dispositivo: dispCriado };
   }
 
-  public async editarVeiculo(id: string | number, veiculoData: Partial<Veiculo>): Promise<boolean> {
+  public async editarVeiculo(
+    id: string | number, 
+    veiculoData: Partial<Veiculo>,
+    dispositivoData?: Partial<DispositivoRastreador>
+  ): Promise<boolean> {
+    const tid = veiculoData.tenant_id || this.getTenantAtivoId();
+    const placa = (veiculoData.placa || '').toUpperCase().trim();
+    const marca = (veiculoData.marca || '').trim();
+    const modelo = (veiculoData.modelo || '').trim();
+    const ano = Number(veiculoData.ano) || 2024;
+    const cor = (veiculoData.cor || 'Branco').trim();
+    const tipoCombustivel = veiculoData.tipo_combustivel || 'Diesel S10';
+    const numeroPatrimonio = veiculoData.numero_patrimonio ? veiculoData.numero_patrimonio.trim() : null;
+    const departamentoId = veiculoData.departamento_id || null;
+    const motoristaId = veiculoData.motorista_id || null;
+    const tipoFonte = veiculoData.tipo_fonte_rastreamento || 'celular';
+    const fonteDado = tipoFonte === 'obd_bluetooth' ? 'obd_bluetooth' : (tipoFonte === 'celular' ? 'celular' : 'obd2');
+    const dispositivoId = veiculoData.dispositivo_id || (tipoFonte === 'celular' ? 'celular' : null);
+
     if (this.isConfigured) {
       const sql = `
         UPDATE veiculos SET 
           placa = ?, marca = ?, modelo = ?, ano = ?, ano_fabricacao = ?, cor = ?,
           tipo_combustivel = ?, numero_patrimonio = ?, patrimonio_numero = ?,
-          departamento_id = ?, motorista_id = ?, motorista_padrao_id = ?
+          departamento_id = ?, motorista_id = ?, motorista_padrao_id = ?,
+          tipo_fonte_rastreamento = ?, fonte_dado = ?, dispositivo_id = COALESCE(?, dispositivo_id, 'celular'),
+          sincronizado_em = datetime('now')
         WHERE id = ?;
       `;
       const res = await this.executeD1Http(sql, [
-        (veiculoData.placa || '').toUpperCase().trim(),
-        (veiculoData.marca || '').trim(),
-        (veiculoData.modelo || '').trim(),
-        Number(veiculoData.ano) || 2024,
-        Number(veiculoData.ano) || 2024,
-        (veiculoData.cor || 'Branco').trim(),
-        veiculoData.tipo_combustivel || 'Diesel S10',
-        veiculoData.numero_patrimonio || null,
-        veiculoData.numero_patrimonio || null,
-        veiculoData.departamento_id || null,
-        veiculoData.motorista_id || null,
-        veiculoData.motorista_id || null,
+        placa,
+        marca,
+        modelo,
+        ano,
+        ano,
+        cor,
+        tipoCombustivel,
+        numeroPatrimonio,
+        numeroPatrimonio,
+        departamentoId,
+        motoristaId,
+        motoristaId,
+        tipoFonte,
+        fonteDado,
+        dispositivoId,
         id
       ]);
       if (!res.success) {
         throw new Error(`Cloudflare D1: ${res.error}`);
       }
+
+      // Se houver dados de hardware do dispositivo cadastrado/atualizado
+      if (dispositivoData && dispositivoData.imei && tid) {
+        const sqlDisp = `
+          INSERT INTO dispositivos_rastreador (
+            id, tenant_id, veiculo_id, imei, modelo_hardware, modelo_aparelho, operadora_chip, operadora, tipo_fonte,
+            status, status_conexao, protocolo, protocolo_comunicacao, porta_servidor, criado_em
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo', 'online', 'teltonika', 'teltonika', 5027, datetime('now'))
+          ON CONFLICT(id) DO UPDATE SET
+            imei = excluded.imei,
+            modelo_hardware = excluded.modelo_hardware,
+            operadora = excluded.operadora,
+            tipo_fonte = excluded.tipo_fonte;
+        `;
+        const dispId = dispositivoData.id || `disp-${id}`;
+        await this.executeD1Http(sqlDisp, [
+          dispId,
+          tid,
+          id,
+          dispositivoData.imei.trim(),
+          dispositivoData.modelo_hardware || 'Teltonika FMB920 4G',
+          dispositivoData.modelo_hardware || 'Teltonika FMB920 4G',
+          dispositivoData.operadora || 'Vivo M2M 4G LTE',
+          dispositivoData.operadora || 'Vivo M2M 4G LTE',
+          tipoFonte
+        ]);
+      }
     }
-    localDb.editarVeiculo(id, veiculoData);
+
+    localDb.editarVeiculo(id, {
+      ...veiculoData,
+      placa,
+      marca,
+      modelo,
+      ano,
+      cor,
+      tipo_combustivel: tipoCombustivel,
+      numero_patrimonio: numeroPatrimonio,
+      departamento_id: departamentoId,
+      motorista_id: motoristaId,
+      tipo_fonte_rastreamento: tipoFonte,
+      fonte_dado: fonteDado,
+      dispositivo_id: dispositivoId || 'celular'
+    });
     return true;
   }
 
@@ -2251,6 +2318,8 @@ export class D1ApiClient {
         const sql = `
           UPDATE veiculos
           SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?,
+              ultima_ignicao = 1,
+              ultima_atualizacao = datetime('now'),
               sincronizado_em = datetime('now')
           WHERE id = ?;
         `;
@@ -2774,69 +2843,56 @@ export class D1ApiClient {
       const odometroKm = Number(v?.odometro_km || 0);
       const dataHoraGps = p.capturado_em ? p.capturado_em.replace('T', ' ').substring(0, 19) : new Date().toISOString().replace('T', ' ').substring(0, 19);
 
-      // 1. Inserir em historico_posicoes com valores reais e colunas estritas do D1
+      // 1. Inserir em historico_posicoes APENAS se houver deslocamento real (velocidade >= 3 km/h e precisão < 25m)
+      const isDeslocamentoReal = (Number(p.velocidade || 0) >= 3) && (p.precisao === undefined || p.precisao === null || Number(p.precisao) < 25);
+
+      if (isDeslocamentoReal) {
+        statements.push({
+          sql: `INSERT INTO historico_posicoes (
+            tenant_id,
+            veiculo_id,
+            dispositivo_id,
+            latitude,
+            longitude,
+            velocidade,
+            rumo,
+            ignicao,
+            odometro_km,
+            data_hora_gps,
+            data_hora_servidor
+          ) VALUES (
+            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now')
+          );`,
+          params: [
+            tenantId,
+            String(p.veiculo_id),
+            dispositivoId,
+            Number(p.latitude),
+            Number(p.longitude),
+            Number(p.velocidade || 0),
+            Number(p.rumo || 0),
+            odometroKm
+          ]
+        });
+      }
+
+      // 2. Atualizar em veiculos: localização, velocidade e status operacional online
       statements.push({
-        sql: `INSERT INTO historico_posicoes (
-          tenant_id,
-          veiculo_id,
-          dispositivo_id,
-          latitude,
-          longitude,
-          velocidade,
-          rumo,
-          ignicao,
-          odometro_km,
-          data_hora_gps,
-          data_hora_servidor
-        ) VALUES (
-          ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now')
-        );`,
+        sql: `UPDATE veiculos 
+              SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = 1,
+                  status_operacional = CASE WHEN ? > 2 THEN 'em_transito' ELSE 'parado_ligado' END,
+                  ultima_atualizacao = datetime('now'),
+                  sincronizado_em = datetime('now')
+              WHERE id = ?;`,
         params: [
-          tenantId,
-          String(p.veiculo_id),
-          dispositivoId,
           Number(p.latitude),
           Number(p.longitude),
           Number(p.velocidade || 0),
           Number(p.rumo || 0),
-          odometroKm
+          Number(p.velocidade || 0),
+          String(p.veiculo_id)
         ]
       });
-
-      // 2. Atualizar em veiculos: Se celular, atualiza apenas localização e velocidade reais
-      if (isCelular) {
-        statements.push({
-          sql: `UPDATE veiculos 
-                SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = 1,
-                    status_operacional = CASE WHEN ? > 2 THEN 'em_transito' ELSE 'parado_ligado' END,
-                    sincronizado_em = datetime('now')
-                WHERE id = ?;`,
-          params: [
-            Number(p.latitude),
-            Number(p.longitude),
-            Number(p.velocidade || 0),
-            Number(p.rumo || 0),
-            Number(p.velocidade || 0),
-            String(p.veiculo_id)
-          ]
-        });
-      } else {
-        statements.push({
-          sql: `UPDATE veiculos 
-                SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = 1,
-                    status_operacional = CASE WHEN ? > 2 THEN 'em_transito' ELSE 'parado_ligado' END,
-                    sincronizado_em = datetime('now')
-                WHERE id = ?;`,
-          params: [
-            Number(p.latitude),
-            Number(p.longitude),
-            Number(p.velocidade || 0),
-            Number(p.rumo || 0),
-            Number(p.velocidade || 0),
-            String(p.veiculo_id)
-          ]
-        });
-      }
     });
 
     if (this.isConfigured) {
@@ -2847,9 +2903,12 @@ export class D1ApiClient {
       }
     }
 
-    // Atualiza estado local e posições ativas
+    // Atualiza estado local e posições ativas apenas para deslocamentos reais
     pontos.forEach(p => {
-      localDb.adicionarPontoHistorico(p);
+      const isDeslocamentoReal = (Number(p.velocidade || 0) >= 3) && (p.precisao === undefined || p.precisao === null || Number(p.precisao) < 25);
+      if (isDeslocamentoReal) {
+        localDb.adicionarPontoHistorico(p);
+      }
     });
 
     return true;
@@ -2884,9 +2943,9 @@ export class D1ApiClient {
     } = dados;
 
     const agoraIso = new Date().toISOString();
-    const dataHoraGps = agoraIso.replace('T', ' ').substring(0, 19);
     const pontoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
     const isCelular = origem === 'celular';
+    const isDeslocamentoReal = (Number(velocidade) >= 3) && (precisao === undefined || precisao === null || Number(precisao) < 25);
 
     const v = localDb.getVeiculos().find(veic => String(veic.id) === String(veiculo_id));
     const tenantId = v?.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv';
@@ -2928,6 +2987,7 @@ export class D1ApiClient {
           UPDATE veiculos
           SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = 1,
               status_operacional = CASE WHEN ? > 2 THEN 'em_transito' ELSE 'parado_ligado' END,
+              ultima_atualizacao = datetime('now'),
               sincronizado_em = datetime('now')
           WHERE id = ?;
         `;
@@ -2940,10 +3000,15 @@ export class D1ApiClient {
           String(veiculo_id)
         ];
 
-        await this.batch([
-          { sql: sqlHist, params: paramsHist },
-          { sql: sqlVeic, params: paramsVeic }
-        ]);
+        const batchStatements: Array<{ sql: string; params: any[] }> = [];
+
+        // Só grava na tabela historico_posicoes quando houver deslocamento real (velocidade >= 3 km/h e precisão < 25m)
+        if (isDeslocamentoReal) {
+          batchStatements.push({ sql: sqlHist, params: paramsHist });
+        }
+        batchStatements.push({ sql: sqlVeic, params: paramsVeic });
+
+        await this.batch(batchStatements);
       } catch (err) {
         console.warn('[D1 API] Erro ao gravar posição em tempo real no D1:', err);
       }
@@ -2951,22 +3016,25 @@ export class D1ApiClient {
 
     localDb.atualizarLocalizacaoVeiculo(veiculo_id, latitude, longitude, velocidade, rumo);
 
-    const ponto: PontoOfflineFila = {
-      id: pontoId,
-      veiculo_id,
-      motorista_id: motorista_id || null,
-      motorista_nome: motorista_nome || null,
-      latitude,
-      longitude,
-      velocidade,
-      rumo,
-      precisao,
-      ignicao: ignicao ? 1 : 0,
-      capturado_em: agoraIso,
-      fonte_dado: isCelular ? 'celular' : 'obd_bluetooth'
-    };
+    // Só adiciona ao histórico local se for deslocamento real
+    if (isDeslocamentoReal) {
+      const ponto: PontoOfflineFila = {
+        id: pontoId,
+        veiculo_id,
+        motorista_id: motorista_id || null,
+        motorista_nome: motorista_nome || null,
+        latitude,
+        longitude,
+        velocidade,
+        rumo,
+        precisao,
+        ignicao: ignicao ? 1 : 0,
+        capturado_em: agoraIso,
+        fonte_dado: isCelular ? 'celular' : 'obd_bluetooth'
+      };
 
-    localDb.adicionarPontoHistorico(ponto);
+      localDb.adicionarPontoHistorico(ponto);
+    }
     return true;
   }
 

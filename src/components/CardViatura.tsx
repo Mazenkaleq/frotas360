@@ -16,7 +16,8 @@ import {
   LogOut,
   Bluetooth,
   Smartphone,
-  AlertCircle
+  AlertCircle,
+  Pencil
 } from 'lucide-react';
 import { Veiculo } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
@@ -26,6 +27,7 @@ interface CardViaturaProps {
   veiculo: Veiculo;
   modoTelao?: boolean;
   onFechar?: () => void;
+  onEditar?: (veiculo: Veiculo) => void;
   onAssumirTurno?: (veiculoId: string | number) => void;
   onFinalizarTurno?: (veiculoId: string | number) => void;
   isEmConducao?: boolean;
@@ -41,6 +43,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
   veiculo,
   modoTelao = false,
   onFechar,
+  onEditar,
   onAssumirTurno,
   onFinalizarTurno,
   isEmConducao = false,
@@ -159,15 +162,27 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
         </div>
 
         <div className="flex flex-col items-end text-right">
-          {onFechar && (
-            <button
-              onClick={onFechar}
-              className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors mb-1 cursor-pointer"
-              title="Fechar painel da viatura"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          )}
+          <div className="flex items-center gap-1 mb-1">
+            {onEditar && (
+              <button
+                onClick={() => onEditar(veiculo)}
+                className="text-amber-400 hover:text-amber-300 p-1 rounded-lg hover:bg-amber-500/10 border border-amber-500/30 transition-colors cursor-pointer flex items-center gap-1 text-[10px] font-bold px-1.5"
+                title="Editar Viatura"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Editar</span>
+              </button>
+            )}
+            {onFechar && (
+              <button
+                onClick={onFechar}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+                title="Fechar painel da viatura"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
           <span className="text-[10px] font-mono text-slate-500">
             {statusInfo.ultimaColetaTexto}
           </span>

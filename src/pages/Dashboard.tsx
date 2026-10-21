@@ -34,6 +34,7 @@ import {
 import { useStore } from '../store/useStore';
 import { MapaCCO } from '../components/MapaCCO';
 import { CardViatura } from '../components/CardViatura';
+import { CadastrarVeiculoModal } from '../components/CadastrarVeiculoModal';
 import { d1Api } from '../services/d1Api';
 import { Veiculo, EventoAlerta } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
@@ -70,6 +71,7 @@ export const Dashboard: React.FC = () => {
   const [mensagemParticular, setMensagemParticular] = useState<string | null>(null);
   const [trackerState, setTrackerState] = useState<TrackerState>(() => gpsTrackerService.getState());
   const [gpsAviso, setGpsAviso] = useState<string | null>(null);
+  const [veicEditando, setVeicEditando] = useState<Veiculo | null>(null);
 
   const targetTid = tenantAtual?.id || tenantAtivoId;
   const tipoConta = tenantAtual?.tipo_conta || 'governo';
@@ -573,6 +575,7 @@ export const Dashboard: React.FC = () => {
             veiculo={veiculoAtivo}
             modoTelao={modoTelao}
             onFechar={() => selecionarVeiculo(null)}
+            onEditar={(v) => setVeicEditando(v)}
             onAssumirTurno={async (veicId) => {
               const res = await assumirViatura(veicId, usuarioAtual?.id, usuarioAtual?.nome || 'Condutor Autorizado');
               if (!res && trackerState.gpsError) {
@@ -747,6 +750,18 @@ export const Dashboard: React.FC = () => {
           </div>
         )}
       </div>
+
+      {veicEditando && (
+        <CadastrarVeiculoModal
+          isOpen={Boolean(veicEditando)}
+          veiculoParaEditar={veicEditando}
+          onClose={() => setVeicEditando(null)}
+          onSuccess={(v) => {
+            setVeicEditando(null);
+            selecionarVeiculo(v.id);
+          }}
+        />
+      )}
     </div>
   );
 };

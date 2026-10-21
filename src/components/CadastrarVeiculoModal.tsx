@@ -28,12 +28,14 @@ interface CadastrarVeiculoModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: (veiculo: Veiculo) => void;
+  veiculoParaEditar?: Veiculo | null;
 }
 
 export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
   isOpen,
   onClose,
-  onSuccess
+  onSuccess,
+  veiculoParaEditar
 }) => {
   const { tenantAtual, tenantAtivoId, inicializar } = useStore();
   const tipoConta = tenantAtual?.tipo_conta || 'governo';
@@ -72,6 +74,46 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const [sucesso, setSucesso] = useState<string | null>(null);
+
+  // Preenchimento automático ao editar veículo
+  useEffect(() => {
+    if (isOpen) {
+      if (veiculoParaEditar) {
+        setPlaca(veiculoParaEditar.placa || '');
+        setMarca(veiculoParaEditar.marca || '');
+        setModelo(veiculoParaEditar.modelo || '');
+        setAno(Number(veiculoParaEditar.ano) || 2024);
+        setCor(veiculoParaEditar.cor || 'Branco');
+        setTipoCombustivel(veiculoParaEditar.tipo_combustivel || 'Diesel S10');
+        setNumeroPatrimonio(veiculoParaEditar.numero_patrimonio || '');
+        setDepartamentoId(veiculoParaEditar.departamento_id ? String(veiculoParaEditar.departamento_id) : '');
+        setMotoristaId(veiculoParaEditar.motorista_id ? String(veiculoParaEditar.motorista_id) : '');
+        setTipoFonte((veiculoParaEditar.tipo_fonte_rastreamento as TipoFonteRastreamento) || 'celular');
+        setNomeBluetooth(veiculoParaEditar.nome_bluetooth || 'OBDII');
+        setUsoCompartilhado(veiculoParaEditar.uso_compartilhado === 1 || veiculoParaEditar.uso_compartilhado === true);
+        setImei(veiculoParaEditar.dispositivo?.imei || '');
+        setModeloHardware(veiculoParaEditar.dispositivo?.modelo_hardware || 'Teltonika FMB920 4G');
+        setOperadoraChip(veiculoParaEditar.dispositivo?.operadora || 'Vivo M2M 4G LTE');
+        setProtocolo((veiculoParaEditar.dispositivo?.protocolo as any) || 'teltonika');
+        setIncluirRastreador(true);
+      } else {
+        setPlaca('');
+        setMarca('');
+        setModelo('');
+        setAno(2024);
+        setCor('Branco');
+        setTipoCombustivel('Diesel S10');
+        setNumeroPatrimonio('');
+        setDepartamentoId('');
+        setMotoristaId('');
+        setTipoFonte('celular');
+        setNomeBluetooth('OBDII');
+        setUsoCompartilhado(true);
+        setImei('');
+        setIncluirRastreador(true);
+      }
+    }
+  }, [isOpen, veiculoParaEditar]);
 
   useEffect(() => {
     if (isOpen) {
@@ -157,6 +199,19 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         porta_servidor: (tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth') ? 443 : (protocolo === 'teltonika' ? 5027 : protocolo === 'gt06' ? 5023 : 5011)
       } : undefined;
 
+      if (veiculoParaEditar) {
+        await d1Api.editarVeiculo(veiculoParaEditar.id, veiculoPayload, dispositivoPayload);
+        await inicializar();
+        setSucesso(`Viatura ${veiculoPayload.placa} atualizada com sucesso no D1!`);
+        if (onSuccess) {
+          onSuccess({ ...veiculoParaEditar, ...veiculoPayload } as Veiculo);
+        }
+        setTimeout(() => {
+          onClose();
+        }, 1200);
+        return;
+      }
+
       const resultado = await d1Api.cadastrarVeiculoComRastreador(veiculoPayload, dispositivoPayload);
 
       // Se solicitado rastreamento imediato pelo smartphone atual
@@ -213,14 +268,18 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
             </div>
             <div>
               <h2 className="text-lg font-bold text-white tracking-tight">
-                {tipoConta === 'governo'
+                {veiculoParaEditar
+                  ? `Editar Viatura: ${veiculoParaEditar.placa}`
+                  : tipoConta === 'governo'
                   ? 'Assistente de Viatura Oficial & Rastreador 4G'
                   : tipoConta === 'particular'
                   ? 'Cadastrar Meu Veículo & Rastreador'
                   : 'Assistente Unificado de Veículo & Rastreador'}
               </h2>
               <p className="text-xs text-slate-400">
-                Cadastro integrado no Cloudflare D1 com vínculo direto de hardware OBD2 e condutor
+                {veiculoParaEditar
+                  ? 'Atualize os dados cadastrais, secretaria e modalidade de rastreamento no D1'
+                  : 'Cadastro integrado no Cloudflare D1 com vínculo direto de hardware OBD2 e condutor'}
               </p>
             </div>
           </div>
@@ -723,7 +782,13 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
               ) : (
                 <ShieldCheck className="w-4 h-4" />
               )}
-              <span>{salvando ? 'Gravando no Cloudflare D1...' : 'Gravar Cadastro Unificado'}</span>
+              <span>
+                {salvando 
+                  ? 'Gravando no Cloudflare D1...' 
+                  : veiculoParaEditar 
+                  ? 'Salvar Alterações no D1' 
+                  : 'Gravar Cadastro Unificado'}
+              </span>
             </button>
           </div>
         </form>

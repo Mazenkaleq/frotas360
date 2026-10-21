@@ -17,22 +17,24 @@ interface MapaCCOProps {
 
 // Cria ícone SVG vetorizado personalizado com rotação direcional (rumo 0-360°)
 function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSelecionado: boolean) {
-  // 🟢 Verde (Em Trânsito): Sessão ativa + velocidade > 2 km/h
+  const statusInfo = calcularStatusConexao(veiculo);
+
+  // 🟢 Verde (Em Trânsito / Online): última atualização <= 3 min e ignição ativa
   let corBorda = '#10b981';
   let corFundo = '#065f46';
   
-  // 🟡 Amarelo (Parado Ligado): Sessão ativa + velocidade <= 2 km/h
-  if (veiculo.status_operacional === 'parado_ligado') {
+  if (statusInfo.status === 'online') {
+    corBorda = '#10b981';
+    corFundo = '#065f46';
+  } else if (veiculo.status_operacional === 'parado_ligado') {
     corBorda = '#f59e0b';
     corFundo = '#78350f';
-  } 
-  // 🔴 Vermelho / Cinza (Desligado / Encerrado): Sessão encerrada no PWA ou sem comunicação recente (> 3 min)
-  else if (veiculo.status_operacional === 'desligado') {
-    corBorda = '#64748b'; // Cinza
-    corFundo = '#1e293b';
-  } else if (veiculo.status_operacional === 'sem_comunicacao') {
+  } else if (statusInfo.status === 'sem_sinal' || veiculo.status_operacional === 'sem_comunicacao') {
     corBorda = '#ef4444'; // Vermelho
     corFundo = '#7f1d1d';
+  } else {
+    corBorda = '#64748b'; // Cinza / Desligado
+    corFundo = '#1e293b';
   }
 
   if (temAlertaCritico) {
