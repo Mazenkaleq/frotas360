@@ -385,15 +385,16 @@ export const CondutorPWA: React.FC = () => {
     try {
       setIniciandoTurno(true);
 
-      // 1. Obtém coordenadas GPS iniciais para a Origem
-      let lat = -23.5505;
-      let lng = -46.6333;
+      // 1. Obtém coordenadas GPS reais do dispositivo (maximumAge: 0)
+      let lat = -15.5444; // Fallback se indisponível: Campo Verde / MT
+      let lng = -55.1678;
       try {
         const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
           if (navigator.geolocation) {
             navigator.geolocation.getCurrentPosition(resolve, reject, {
               enableHighAccuracy: true,
-              timeout: 6000
+              timeout: 10000,
+              maximumAge: 0
             });
           } else {
             reject(new Error('GPS indisponível'));
@@ -402,7 +403,7 @@ export const CondutorPWA: React.FC = () => {
         lat = pos.coords.latitude;
         lng = pos.coords.longitude;
       } catch (gpsErr) {
-        console.warn('[CondutorPWA] Coordenada padrão utilizada:', gpsErr);
+        console.warn('[CondutorPWA] Coordenada padrão MT utilizada (GPS pendente):', gpsErr);
       }
 
       // 2. Geocodificação reversa para registrar a Origem
@@ -428,8 +429,29 @@ export const CondutorPWA: React.FC = () => {
       await d1Api.iniciarSessaoViatura(novaSessao);
       await d1Api.assumirViatura(veiculo.id, motorista.id, motorista.nome, gpsTrackerService.getState().deviceUuid || 'PWA-CONDUTOR');
 
+      // Persiste latitude e longitude reais recebidas em veiculos e em historico_posicoes
+      await d1Api.atualizarLocalizacaoVeiculo(veiculo.id, lat, lng, 0, 0);
+      await d1Api.salvarLotePosicoes([{
+        id: `pt-init-${Date.now()}`,
+        veiculo_id: veiculo.id,
+        motorista_id: motorista.id,
+        motorista_nome: motorista.nome,
+        latitude: lat,
+        longitude: lng,
+        velocidade: 0,
+        rumo: 0,
+        ignicao: 1,
+        capturado_em: new Date().toISOString(),
+        fonte_dado: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular'
+      }]);
+
       setSessaoAtiva(novaSessao);
-      setVeiculoAtivo(veiculo);
+      setVeiculoAtivo({
+        ...veiculo,
+        ultima_latitude: lat,
+        ultima_longitude: lng,
+        status_operacional: 'parado_ligado'
+      });
 
       // 4. Inicia Rastreamento GPS do telemóvel e telemetria
       await gpsTrackerService.startTracking(veiculo.id, {
@@ -459,15 +481,16 @@ export const CondutorPWA: React.FC = () => {
     try {
       setEncerrando(true);
 
-      // 1. Obtém a coordenada de Destino
-      let latFinal = -23.5505;
-      let lngFinal = -46.6333;
+      // 1. Obtém a coordenada de Destino com GPS de alta precisão
+      let latFinal = veiculoAtivo.ultima_latitude || -15.5444;
+      let lngFinal = veiculoAtivo.ultima_longitude || -55.1678;
       try {
         const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
           if (navigator.geolocation) {
             navigator.geolocation.getCurrentPosition(resolve, reject, {
               enableHighAccuracy: true,
-              timeout: 6000
+              timeout: 10000,
+              maximumAge: 0
             });
           } else {
             reject(new Error('GPS indisponível'));
@@ -475,7 +498,9 @@ export const CondutorPWA: React.FC = () => {
         });
         latFinal = pos.coords.latitude;
         lngFinal = pos.coords.longitude;
-      } catch (e) {}
+      } catch (e) {
+        console.warn('[CondutorPWA] Falha ao obter posição final via GPS:', e);
+      }
 
       // 2. Geocodificação reversa do Destino
       const enderecoDestino = await obterEnderecoReverso(latFinal, lngFinal);

@@ -33,6 +33,8 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { MapaCCO } from '../components/MapaCCO';
+import { CardViatura } from '../components/CardViatura';
+import { d1Api } from '../services/d1Api';
 import { Veiculo, EventoAlerta } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { gpsTrackerService, TrackerState } from '../services/gpsTrackerService';
@@ -83,11 +85,92 @@ export const Dashboard: React.FC = () => {
     return unsub;
   }, []);
 
-  // Simulação viva de deslocamento a cada 3.8s
+  // 1. Atualização Automática no CCO (Live Polling a cada 4 segundos sem refresh manual)
+  useEffect(() => {
+    let cancelado = false;
+
+    const sincronizarStatusCCO = async () => {
+      try {
+        const tid = targetTid;
+        const [veiculosBanco, sessoesAtivas] = await Promise.all([
+          d1Api.getVeiculos(departamentoSelecionadoId, tid),
+          d1Api.getSessoesAtivas(tid)
+        ]);
+
+        if (cancelado || !veiculosBanco || veiculosBanco.length === 0) return;
+
+        const agora = Date.now();
+        const mapaSessoes = new Map<string, any>();
+        (sessoesAtivas || []).forEach(s => {
+          mapaSessoes.set(String(s.veiculo_id), s);
+        });
+
+        // Atualiza reativamente as cores dos botões, badges e marcadores do mapa:
+        // 🟢 Verde (Em Trânsito): Sessão ativa + velocidade > 2 km/h
+        // 🟡 Amarelo (Parado Ligado): Sessão ativa + velocidade <= 2 km/h
+        // 🔴 Vermelho / Cinza (Desligado / Encerrado): Sessão encerrada no PWA ou sem comunicação recente (> 3 minutos)
+        const veiculosAtualizados = veiculosBanco.map(v => {
+          const sessao = mapaSessoes.get(String(v.id));
+          const temSessao = Boolean(sessao || v.motorista_ativo_id);
+          const vel = Number(v.ultima_velocidade) || 0;
+
+          // Verifica última comunicação (> 3 minutos)
+          let semComunicacao = false;
+          const dataSinc = v.sincronizado_em || v.ultima_atualizacao;
+          if (dataSinc) {
+            const ms = new Date(dataSinc).getTime();
+            if (!isNaN(ms)) {
+              const diffMin = (agora - ms) / 60000;
+              if (diffMin > 3) {
+                semComunicacao = true;
+              }
+            }
+          }
+
+          let statusOperacional: 'em_transito' | 'parado_ligado' | 'desligado' | 'sem_comunicacao' = 'desligado';
+
+          if (semComunicacao) {
+            statusOperacional = 'sem_comunicacao'; // 🔴 Vermelho (> 3 minutos sem comunicação)
+          } else if (temSessao) {
+            if (vel > 2) {
+              statusOperacional = 'em_transito'; // 🟢 Verde (Em Trânsito)
+            } else {
+              statusOperacional = 'parado_ligado'; // 🟡 Amarelo (Parado Ligado)
+            }
+          } else {
+            statusOperacional = 'desligado'; // Cinza (Desligado / Encerrado)
+          }
+
+          return {
+            ...v,
+            motorista_ativo_id: sessao ? sessao.motorista_id : v.motorista_ativo_id,
+            motorista_ativo_nome: sessao ? (sessao.motorista_nome || v.motorista_ativo_nome) : v.motorista_ativo_nome,
+            turno_iniciado_em: sessao ? (sessao.iniciado_em || v.turno_iniciado_em) : v.turno_iniciado_em,
+            status_operacional: statusOperacional
+          };
+        });
+
+        useStore.setState({ veiculos: veiculosAtualizados });
+      } catch (err) {
+        console.warn('[Dashboard Live Polling] Falha silenciosa no ciclo CCO:', err);
+      }
+    };
+
+    // Live polling a cada 4 segundos
+    const intervalId = setInterval(sincronizarStatusCCO, 4000);
+    sincronizarStatusCCO();
+
+    return () => {
+      cancelado = true;
+      clearInterval(intervalId);
+    };
+  }, [targetTid, departamentoSelecionadoId]);
+
+  // Simulação viva de deslocamento para viaturas sem telemetria em tempo real ativa
   useEffect(() => {
     const timer = setInterval(() => {
       atualizarTelemetriaSimulada();
-    }, 3800);
+    }, 4500);
     return () => clearInterval(timer);
   }, []);
 
@@ -485,368 +568,29 @@ export const Dashboard: React.FC = () => {
           </div>
         )}
 
-        {veiculoAtivo && (() => {
-          const statusInfo = calcularStatusConexao(veiculoAtivo);
-          const isThisVehicleTracking = trackerState.isTracking && String(trackerState.veiculoId) === String(veiculoAtivo.id);
-          const telemetria = telemetriaService.calcularMetricas({
-            velocidade_kmh: veiculoAtivo.ultima_velocidade,
-            rpm: veiculoAtivo.ultimo_rpm,
-            temperatura_motor: veiculoAtivo.ultima_temperatura_motor,
-            nivel_combustivel_pct: veiculoAtivo.ultimo_nivel_combustivel,
-            tensao_bateria_v: veiculoAtivo.ultima_tensao_bateria,
-            tipo_combustivel: veiculoAtivo.tipo_combustivel,
-            ignicao: veiculoAtivo.ultima_ignicao
-          });
-
-          return (
-            <div
-              className={`absolute top-4 left-4 z-10 w-80 md:w-96 bg-slate-950/92 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-2xl p-4 transition-all duration-300 ${
-                modoTelao ? 'scale-110 origin-top-left border-sky-500/40 bg-slate-950/96' : ''
-              }`}
-            >
-              {/* Header do Card com Número de Patrimônio e Badges de Conexão */}
-              <div className="flex items-start justify-between pb-3 border-b border-slate-800">
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-mono text-lg font-black text-white tracking-wider">
-                      {veiculoAtivo.placa} - {veiculoAtivo.modelo}
-                    </span>
-                    <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase border ${
-                        veiculoAtivo.status_operacional === 'em_transito'
-                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                          : veiculoAtivo.status_operacional === 'parado_ligado'
-                          ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                          : 'bg-slate-800 text-slate-400 border-slate-700'
-                      }`}
-                    >
-                      {veiculoAtivo.status_operacional === 'em_transito' ? 'Em Trânsito' :
-                       veiculoAtivo.status_operacional === 'parado_ligado' ? 'Parado Ligado' : 'Desligado'}
-                    </span>
-                  </div>
-
-                  {/* Badges de Rastreamento Híbrido: Fonte & Status Real de Conexão */}
-                  <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                    {/* Badge da Fonte: 📱 Celular GPS | 🔵 OBD2 Bluetooth + Celular | 🔌 OBD2 4G Nativo */}
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30">
-                      {statusInfo.badgeFonte}
-                    </span>
-
-                    {/* Status de Conexão Real (Online Verde / Sem Sinal Amarelo / Sem Alimentação Cinza) */}
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border flex items-center gap-1 ${statusInfo.corBg} ${statusInfo.corTexto} ${statusInfo.corBorda}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${statusInfo.corPonto}`} />
-                      {statusInfo.label}
-                    </span>
-                  </div>
-
-                  {/* Exibição do Número de Patrimônio Público */}
-                  {veiculoAtivo.numero_patrimonio && (
-                    <div className="flex items-center gap-1.5 mt-1.5">
-                      <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 px-1.5 py-0.2 rounded border border-amber-500/20">
-                        🏛️ {veiculoAtivo.numero_patrimonio}
-                      </span>
-                      {veiculoAtivo.departamento && (
-                        <span className="text-[10px] font-bold text-sky-400 bg-sky-500/10 px-1.5 py-0.2 rounded border border-sky-500/20">
-                          {veiculoAtivo.departamento.sigla}
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  <div className="text-xs text-slate-400 mt-1">
-                    {veiculoAtivo.marca} ({veiculoAtivo.ano})
-                  </div>
-                </div>
-
-                <div className="flex flex-col items-end text-right">
-                  <span className="text-[10px] font-mono text-slate-500">
-                    {statusInfo.ultimaColetaTexto}
-                  </span>
-                  <span className="text-xs font-mono text-slate-300">
-                    {veiculoAtivo.ultima_atualizacao}
-                  </span>
-                  {veiculoAtivo.precisao_gps && (
-                    <span className="text-[9px] font-mono text-sky-400 bg-sky-950/60 px-1 rounded mt-0.5 border border-sky-800/40">
-                      ±{veiculoAtivo.precisao_gps}m precisão
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* Aviso Amigável de Permissão GPS se Rejeitada */}
-              {gpsAviso && (
-                <div className="mt-2 p-2.5 bg-amber-500/15 border border-amber-500/40 rounded-xl text-amber-300 text-[11px] flex items-center justify-between gap-2 animate-fadeIn">
-                  <div className="flex items-center gap-1.5">
-                    <AlertCircle className="w-4 h-4 flex-shrink-0 text-amber-400" />
-                    <span>Permissão de GPS necessária para rastreamento via celular. Ative a localização no navegador.</span>
-                  </div>
-                  <button
-                    onClick={() => setGpsAviso(null)}
-                    className="p-1 text-amber-400 hover:text-white rounded"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-
-              {/* Condutor Atual Ativo */}
-              <div className="flex items-center justify-between py-2 border-b border-slate-800/80 text-xs">
-                <div className="flex items-center gap-2 text-slate-300">
-                  <UserCheck className="w-4 h-4 text-sky-400" />
-                  <div>
-                    <span className="text-[10px] text-slate-400 block font-medium">Condutor Atual:</span>
-                    <span className="font-bold text-white flex items-center gap-1">
-                      {veiculoAtivo.motorista_ativo_nome ? (
-                        <>
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                          <span className="text-emerald-300">{veiculoAtivo.motorista_ativo_nome}</span>
-                        </>
-                      ) : (
-                        veiculoAtivo.motorista?.nome || 'Viatura Livre (Uso Compartilhado)'
-                      )}
-                    </span>
-                  </div>
-                </div>
-                {veiculoAtivo.motorista && (
-                  <span className="font-mono text-[11px] text-slate-500">
-                    CNH {veiculoAtivo.motorista.cnh_categoria || 'D'}
-                  </span>
-                )}
-              </div>
-
-              {/* SEÇÃO 1: Telemetria Automotiva Avançada (Consumo & Nível de Combustível) */}
-              <div className="grid grid-cols-2 gap-2.5 pt-3">
-                {/* ⛽ Consumo Instantâneo */}
-                <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
-                  <div className="flex items-center justify-between text-slate-400 text-[10px] mb-1">
-                    <span className="flex items-center gap-1 font-semibold uppercase text-cyan-400">
-                      <Fuel className="w-3.5 h-3.5" /> Consumo
-                    </span>
-                    <span className="font-mono text-[9px] text-slate-400 capitalize">
-                      {veiculoAtivo.tipo_combustivel || 'Flex'}
-                    </span>
-                  </div>
-                  <div className="mt-1">
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-bold font-mono bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
-                      ⛽ {telemetria.texto_consumo}
-                    </span>
-                  </div>
-                </div>
-
-                {/* 🛢️ Nível do Tanque */}
-                <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
-                  <div className="flex items-center justify-between text-slate-400 text-[10px] mb-1">
-                    <span className="flex items-center gap-1 font-semibold uppercase text-amber-400">
-                      <Droplet className="w-3.5 h-3.5" /> Nível Tanque
-                    </span>
-                    <span className="font-mono font-bold text-white text-[11px]">
-                      {telemetria.nivel_tanque_pct}%
-                    </span>
-                  </div>
-                  <div className="w-full bg-slate-800 rounded-full h-2 overflow-hidden mt-2 border border-slate-700/60">
-                    <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        telemetria.nivel_tanque_pct <= 15
-                          ? 'bg-red-500'
-                          : telemetria.nivel_tanque_pct <= 30
-                          ? 'bg-amber-400'
-                          : 'bg-emerald-400'
-                      }`}
-                      style={{ width: `${telemetria.nivel_tanque_pct}%` }}
-                    />
-                  </div>
-                  <div className="text-[9px] text-slate-500 mt-1 flex justify-between font-mono">
-                    <span>Tanque: {telemetria.nivel_tanque_pct}%</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* SEÇÃO 2: Sensores de Saúde do Motor & ECU */}
-              <div className="grid grid-cols-2 gap-2.5 pt-2.5">
-                {/* Velocidade Real */}
-                <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
-                  <div className="flex items-center justify-between text-slate-400 text-[10px] mb-1">
-                    <span className="flex items-center gap-1 font-semibold uppercase">
-                      <Gauge className="w-3.5 h-3.5 text-sky-400" /> Velocidade
-                    </span>
-                    <span className="font-mono text-[9px] text-slate-500">km/h</span>
-                  </div>
-                  <div className="text-xl font-black text-white font-mono">
-                    {veiculoAtivo.ultima_velocidade}{' '}
-                    <span className="text-xs font-normal text-slate-400">km/h</span>
-                  </div>
-                </div>
-
-                {/* 🌡️ Temperatura do Motor com Alerta de Cor */}
-                <div
-                  className={`p-2.5 rounded-xl border transition-all ${
-                    telemetria.temperatura_status === 'critico'
-                      ? 'bg-red-950/60 border-red-500/80 shadow-lg shadow-red-950/50 animate-pulse'
-                      : telemetria.temperatura_status === 'alerta'
-                      ? 'bg-amber-950/40 border-amber-500/50'
-                      : 'bg-slate-900/90 border-slate-800'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[10px] mb-1">
-                    <span className="flex items-center gap-1 font-semibold uppercase text-slate-400">
-                      <Thermometer
-                        className={`w-3.5 h-3.5 ${
-                          telemetria.temperatura_status === 'critico'
-                            ? 'text-red-400'
-                            : telemetria.temperatura_status === 'alerta'
-                            ? 'text-amber-400'
-                            : 'text-emerald-400'
-                        }`}
-                      />
-                      Temp. Motor
-                    </span>
-                    {telemetria.temperatura_status === 'critico' ? (
-                      <span className="text-[9px] font-black uppercase text-red-400 bg-red-900/60 px-1 rounded animate-pulse">
-                        Superaquecimento
-                      </span>
-                    ) : telemetria.temperatura_status === 'alerta' ? (
-                      <span className="text-[9px] font-bold uppercase text-amber-400 bg-amber-900/40 px-1 rounded">
-                        Atenção
-                      </span>
-                    ) : (
-                      <span className="text-[9px] font-bold uppercase text-emerald-400 bg-emerald-950/60 px-1 rounded">
-                        Normal
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    className={`text-xl font-black font-mono ${
-                      telemetria.temperatura_status === 'critico'
-                        ? 'text-red-400'
-                        : telemetria.temperatura_status === 'alerta'
-                        ? 'text-amber-400'
-                        : 'text-emerald-400'
-                    }`}
-                  >
-                    {telemetria.temperatura_motor}{' '}
-                    <span className="text-xs font-normal">°C</span>
-                  </div>
-                </div>
-
-                {/* 🔋 Bateria / Alternador */}
-                <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
-                  <div className="flex items-center justify-between text-slate-400 text-[10px] mb-1">
-                    <span className="flex items-center gap-1 font-semibold uppercase">
-                      <BatteryCharging className="w-3.5 h-3.5 text-amber-400" /> Bateria / Alternador
-                    </span>
-                    <span className="font-mono text-[9px] text-slate-500">Volts</span>
-                  </div>
-                  <div className="text-xl font-black text-white font-mono">
-                    {telemetria.tensao_v.toFixed(1)}{' '}
-                    <span className="text-xs font-normal text-slate-400">V</span>
-                  </div>
-                </div>
-
-                {/* Status da Ignição & RPM */}
-                <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
-                  <div className="flex items-center justify-between text-slate-400 text-[10px] mb-1">
-                    <span className="flex items-center gap-1 font-semibold uppercase">
-                      <Key className="w-3.5 h-3.5 text-purple-400" /> Ignição
-                    </span>
-                    <span className="font-mono text-[10px] text-slate-500">
-                      {telemetria.rpm} rpm
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 mt-0.5">
-                    <span
-                      className={`w-2.5 h-2.5 rounded-full ${
-                        veiculoAtivo.ultima_ignicao ? 'bg-emerald-400 shadow-sm shadow-emerald-400' : 'bg-slate-600'
-                      }`}
-                    />
-                    <span className="text-sm font-bold text-white uppercase">
-                      {veiculoAtivo.ultima_ignicao ? 'Ligada' : 'Desligada'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Rumo e Odômetro */}
-              <div className="flex items-center justify-between pt-3 mt-1 border-t border-slate-800/80 text-[11px] text-slate-400">
-                <span className="flex items-center gap-1">
-                  <Compass className="w-3.5 h-3.5 text-slate-500" />
-                  Rumo: <strong className="text-slate-200">{veiculoAtivo.ultimo_rumo}°</strong>
-                </span>
-                <span>
-                  Odômetro: <strong className="text-slate-200 font-mono">{veiculoAtivo.odometro_km.toLocaleString('pt-BR')} km</strong>
-                </span>
-              </div>
-
-              {/* Painel Operacional de Turno & Rastreamento */}
-              <div className="mt-3 pt-2.5 border-t border-slate-800/90 flex items-center justify-between gap-2">
-                {isThisVehicleTracking || String(veiculoEmConducaoId) === String(veiculoAtivo.id) ? (
-                  <div className="flex items-center justify-between w-full bg-emerald-950/40 p-2.5 rounded-xl border border-emerald-500/30">
-                    <div className="flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
-                      <div>
-                        <span className="text-[11px] font-bold text-emerald-300 block">
-                          {statusInfo.badgeFonte} Ativo
-                        </span>
-                        <span className="text-[9px] text-emerald-400/80">
-                          {veiculoAtivo.motorista_ativo_nome ? `Condutor: ${veiculoAtivo.motorista_ativo_nome}` : `Sessão: ${usuarioAtual?.nome || 'Ativa'}`}
-                          {trackerState.queueLength > 0 ? ` • Fila: ${trackerState.queueLength} ponto(s)` : ' • Sincronizado'}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      onClick={async () => {
-                        await finalizarTurno(veiculoAtivo.id);
-                      }}
-                      className="px-2.5 py-1.5 text-[10px] font-bold text-rose-300 hover:text-white bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 rounded-lg cursor-pointer flex items-center gap-1 transition-colors"
-                    >
-                      <LogOut className="w-3 h-3" />
-                      <span>Liberar Viatura</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between w-full bg-slate-900/60 p-2 rounded-xl border border-slate-800">
-                    <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                      {veiculoAtivo.tipo_fonte_rastreamento === 'obd_bluetooth' ? (
-                        <Bluetooth className="w-3.5 h-3.5 text-blue-400" />
-                      ) : (
-                        <Smartphone className="w-3.5 h-3.5 text-sky-400" />
-                      )}
-                      <span className="text-slate-300 font-medium">Turno / Condução:</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {veiculoAtivo.motorista_ativo_id ? (
-                        <span className="text-[10px] text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
-                          Em uso por {veiculoAtivo.motorista_ativo_nome}
-                        </span>
-                      ) : (
-                        <button
-                          onClick={async () => {
-                            const res = await assumirViatura(veiculoAtivo.id, usuarioAtual?.id, usuarioAtual?.nome || 'Condutor Autorizado');
-                            if (!res && trackerState.gpsError) {
-                              setGpsAviso(trackerState.gpsError);
-                            }
-                          }}
-                          className="px-2.5 py-1 text-[10px] font-bold text-sky-300 hover:text-white bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/30 rounded-lg transition-colors cursor-pointer flex items-center gap-1"
-                        >
-                          <Play className="w-3 h-3 fill-current" />
-                          <span>Assumir Viatura</span>
-                        </button>
-                      )}
-                      <button
-                        onClick={() => {
-                          gpsTrackerService.injetarPontoTeste(veiculoAtivo.id, (Math.random() - 0.5) * 0.002, (Math.random() - 0.5) * 0.002);
-                        }}
-                        title="Injeta coordenada teste no dispositivo para validação offline e sincronização D1"
-                        className="px-2 py-1 text-[10px] font-semibold text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700 cursor-pointer"
-                      >
-                        + Ponto
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })()}
+        {veiculoAtivo && (
+          <CardViatura
+            veiculo={veiculoAtivo}
+            modoTelao={modoTelao}
+            onFechar={() => selecionarVeiculo(null)}
+            onAssumirTurno={async (veicId) => {
+              const res = await assumirViatura(veicId, usuarioAtual?.id, usuarioAtual?.nome || 'Condutor Autorizado');
+              if (!res && trackerState.gpsError) {
+                setGpsAviso(trackerState.gpsError);
+              }
+            }}
+            onFinalizarTurno={finalizarTurno}
+            isEmConducao={trackerState.isTracking && String(trackerState.veiculoId) === String(veiculoAtivo.id)}
+            usuarioNome={usuarioAtual?.nome}
+            onInjetarPontoTeste={(veicId) => {
+              gpsTrackerService.injetarPontoTeste(veicId, (Math.random() - 0.5) * 0.002, (Math.random() - 0.5) * 0.002);
+            }}
+            gpsAviso={gpsAviso}
+            onFecharGpsAviso={() => setGpsAviso(null)}
+            queueLength={trackerState.queueLength}
+            className="absolute top-4 left-4 z-10"
+          />
+        )}
 
         {/* Lista Lateral de Frotas (Oculta no Modo Telão) */}
         {!modoTelao && (
@@ -920,10 +664,16 @@ export const Dashboard: React.FC = () => {
                       </div>
                       <div
                         className={`text-[10px] font-semibold ${
-                          v.ultima_temperatura_motor > 100 ? 'text-red-400' : 'text-slate-400'
+                          (v.tipo_fonte_rastreamento === 'celular' || (v as any).origem_rastreamento === 'celular')
+                            ? 'text-slate-500'
+                            : v.ultima_temperatura_motor > 100
+                            ? 'text-red-400'
+                            : 'text-slate-400'
                         }`}
                       >
-                        {v.ultima_temperatura_motor}°C
+                        {(v.tipo_fonte_rastreamento === 'celular' || (v as any).origem_rastreamento === 'celular')
+                          ? '--'
+                          : `${v.ultima_temperatura_motor}°C`}
                       </div>
                     </div>
                   </button>
@@ -985,7 +735,11 @@ export const Dashboard: React.FC = () => {
                   </div>
                   <div className="text-right">
                     <span className="text-sm font-mono font-bold text-white">{v.ultima_velocidade} km/h</span>
-                    <p className="text-xs text-slate-400">{v.ultima_temperatura_motor}°C</p>
+                    <p className="text-xs text-slate-400">
+                      {(v.tipo_fonte_rastreamento === 'celular' || (v as any).origem_rastreamento === 'celular')
+                        ? '--'
+                        : `${v.ultima_temperatura_motor}°C`}
+                    </p>
                   </div>
                 </button>
               );

@@ -14,9 +14,9 @@ export type StatusOperacionalVeiculo =
   | 'em_manutencao' 
   | 'sem_comunicacao';
 
-export type TipoFonteRastreamento = 'celular' | 'obd_bluetooth' | 'obd2' | 'hibrido';
+export type TipoFonteRastreamento = 'celular' | 'obd_bluetooth' | 'obd_4g' | 'obd2' | 'hibrido';
 
-export type FonteDadoPosicao = 'celular' | 'obd_bluetooth' | 'obd2' | 'simulacao';
+export type FonteDadoPosicao = 'celular' | 'obd_bluetooth' | 'obd_4g' | 'obd2' | 'simulacao';
 
 export type ProtocoloRastreador = 
   | 'gt06' 

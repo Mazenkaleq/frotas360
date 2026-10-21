@@ -15,15 +15,22 @@ interface MapaCCOProps {
 
 // Cria ícone SVG vetorizado personalizado com rotação direcional (rumo 0-360°)
 function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSelecionado: boolean) {
-  let corBorda = '#10b981'; // Em trânsito (verde)
+  // 🟢 Verde (Em Trânsito): Sessão ativa + velocidade > 2 km/h
+  let corBorda = '#10b981';
   let corFundo = '#065f46';
   
+  // 🟡 Amarelo (Parado Ligado): Sessão ativa + velocidade <= 2 km/h
   if (veiculo.status_operacional === 'parado_ligado') {
-    corBorda = '#f59e0b'; // Amarelo
+    corBorda = '#f59e0b';
     corFundo = '#78350f';
-  } else if (veiculo.status_operacional === 'desligado') {
-    corBorda = '#94a3b8'; // Cinza
+  } 
+  // 🔴 Vermelho / Cinza (Desligado / Encerrado): Sessão encerrada no PWA ou sem comunicação recente (> 3 min)
+  else if (veiculo.status_operacional === 'desligado') {
+    corBorda = '#64748b'; // Cinza
     corFundo = '#1e293b';
+  } else if (veiculo.status_operacional === 'sem_comunicacao') {
+    corBorda = '#ef4444'; // Vermelho
+    corFundo = '#7f1d1d';
   }
 
   if (temAlertaCritico) {
@@ -121,14 +128,47 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
   const markersGroupRef = useRef<L.LayerGroup | null>(null);
   const polylineGroupRef = useRef<L.LayerGroup | null>(null);
 
+  // Determina centro inicial inteligente sem forçar São Paulo se houver coordenadas válidas no banco
+  const obterCentroInicial = (): { center: [number, number]; zoom: number } => {
+    if (veiculoSelecionadoId) {
+      const vSel = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
+      const lat = Number(vSel?.ultima_latitude);
+      const lng = Number(vSel?.ultima_longitude);
+      if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
+        return { center: [lat, lng], zoom: 16 };
+      }
+    }
+
+    const veiculoComCoords = (veiculos || []).find(v => {
+      const lat = Number(v?.ultima_latitude);
+      const lng = Number(v?.ultima_longitude);
+      return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0) &&
+             !(lat < -23.4 && lat > -23.7 && lng < -46.4 && lng > -46.9);
+    }) || (veiculos || []).find(v => {
+      const lat = Number(v?.ultima_latitude);
+      const lng = Number(v?.ultima_longitude);
+      return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
+    });
+
+    if (veiculoComCoords) {
+      return {
+        center: [Number(veiculoComCoords.ultima_latitude), Number(veiculoComCoords.ultima_longitude)],
+        zoom: 14
+      };
+    }
+
+    // Padrão Campo Verde / MT (aprox. -15.5444, -55.1678)
+    return { center: [-15.5444, -55.1678], zoom: 14 };
+  };
+
   // Inicializa mapa Leaflet
   useEffect(() => {
     if (!mapContainerRef.current || mapInstanceRef.current) return;
 
-    // Coordenadas iniciais: Grande São Paulo (centro operacional da frota)
+    const config = obterCentroInicial();
     const map = L.map(mapContainerRef.current, {
-      center: [-23.4500, -46.7500],
-      zoom: 11,
+      center: config.center,
+      zoom: config.zoom,
       zoomControl: !modoTelao,
       attributionControl: true
     });
@@ -238,6 +278,14 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
       // Cor da barra de progresso do tanque de combustível
       const corTanque = telemetria.nivel_tanque_pct <= 15 ? '#ef4444' : telemetria.nivel_tanque_pct <= 30 ? '#f59e0b' : '#10b981';
 
+      const isExclusivoCelular = 
+        (veiculo.tipo_fonte_rastreamento === 'celular' || veiculo.fonte_dado === 'celular' || (veiculo as any).origem_rastreamento === 'celular') &&
+        veiculo.tipo_fonte_rastreamento !== 'obd_bluetooth' &&
+        veiculo.tipo_fonte_rastreamento !== 'obd_4g' &&
+        veiculo.tipo_fonte_rastreamento !== 'obd2';
+
+      const tooltipObd = 'Disponível com leitor OBD2 Bluetooth ou Rastreador 4G';
+
       const popupHtml = `
         <div style="font-family: 'Inter', sans-serif; min-width: 260px; padding: 4px;">
           <!-- Cabeçalho do Popup com Placa e Badges -->
@@ -266,51 +314,59 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
             ${veiculo.precisao_gps ? `<span style="color: #38bdf8;">± ${veiculo.precisao_gps}m precisão</span>` : ''}
           </div>
 
-          <!-- Seção de Telemetria Avançada: Consumo & Nível de Combustível -->
+          <!-- Seção de Telemetria: Consumo & Nível de Combustível -->
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px;">
             <div style="background: rgba(15, 23, 42, 0.7); padding: 5px 6px; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.2);">
               <span style="color: #38bdf8; font-size: 9px; font-weight: 700; text-transform: uppercase; display: block; margin-bottom: 2px;">
                 ⛽ Consumo
               </span>
-              <span style="font-family: monospace; font-size: 11px; font-weight: 700; color: #67e8f9;">
-                ${telemetria.texto_consumo}
+              <span style="font-family: monospace; font-size: 11px; font-weight: 700; color: ${isExclusivoCelular ? '#94a3b8' : '#67e8f9'};" title="${isExclusivoCelular ? tooltipObd : ''}">
+                ${isExclusivoCelular ? '-- (Requer OBD2)' : telemetria.texto_consumo}
               </span>
             </div>
 
             <div style="background: rgba(15, 23, 42, 0.7); padding: 5px 6px; border-radius: 6px; border: 1px solid rgba(245, 158, 11, 0.2);">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px;">
                 <span style="color: #f59e0b; font-size: 9px; font-weight: 700; text-transform: uppercase;">🛢️ Tanque</span>
-                <span style="color: #ffffff; font-size: 10px; font-weight: 700; font-family: monospace;">${telemetria.nivel_tanque_pct}%</span>
+                <span style="color: ${isExclusivoCelular ? '#94a3b8' : '#ffffff'}; font-size: 10px; font-weight: 700; font-family: monospace;" title="${isExclusivoCelular ? tooltipObd : ''}">
+                  ${isExclusivoCelular ? 'Requer OBD2' : `${telemetria.nivel_tanque_pct}%`}
+                </span>
               </div>
               <div style="width: 100%; height: 4px; background: #334155; border-radius: 9999px; overflow: hidden;">
-                <div style="width: ${telemetria.nivel_tanque_pct}%; height: 100%; background: ${corTanque}; border-radius: 9999px;"></div>
+                <div style="width: ${isExclusivoCelular ? 0 : telemetria.nivel_tanque_pct}%; height: 100%; background: ${corTanque}; border-radius: 9999px;"></div>
               </div>
             </div>
           </div>
 
-          <!-- Métricas de ECU & Saúde do Motor -->
+          <!-- Métricas de Velocidade, ECU & Saúde do Motor -->
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 11px;">
-            <div style="background: rgba(31, 41, 55, 0.6); padding: 5px 6px; border-radius: 6px;">
-              <span style="color: #94a3b8; font-size: 9px; display: block;">Velocidade:</span>
-              <strong style="color: #ffffff; font-size: 12px; font-family: monospace;">${veiculo.ultima_velocidade} km/h</strong>
+            <div style="background: rgba(31, 41, 55, 0.6); padding: 5px 6px; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.3);">
+              <span style="color: #38bdf8; font-size: 9px; display: block; font-weight: 700;">Velocidade GPS:</span>
+              <strong style="color: #ffffff; font-size: 13px; font-family: monospace;">${veiculo.ultima_velocidade} km/h</strong>
             </div>
 
-            <div style="background: rgba(31, 41, 55, 0.6); padding: 5px 6px; border-radius: 6px; border: 1px solid ${corTemp}30;">
+            <div style="background: rgba(31, 41, 55, 0.6); padding: 5px 6px; border-radius: 6px; border: 1px solid ${isExclusivoCelular ? '#475569' : corTemp + '30'};">
               <div style="display: flex; justify-content: space-between; align-items: center;">
                 <span style="color: #94a3b8; font-size: 9px;">Temp. Motor:</span>
-                <span style="font-size: 8px; font-weight: 700; color: ${corTemp}; background: ${bgTemp}; padding: 1px 4px; border-radius: 3px;">${labelTemp}</span>
+                ${isExclusivoCelular ? '' : `<span style="font-size: 8px; font-weight: 700; color: ${corTemp}; background: ${bgTemp}; padding: 1px 4px; border-radius: 3px;">${labelTemp}</span>`}
               </div>
-              <strong style="color: ${corTemp}; font-size: 12px; font-family: monospace;">${telemetria.temperatura_motor} °C</strong>
+              <strong style="color: ${isExclusivoCelular ? '#94a3b8' : corTemp}; font-size: 11px; font-family: monospace;" title="${isExclusivoCelular ? tooltipObd : ''}">
+                ${isExclusivoCelular ? '-- (Requer OBD2)' : `${telemetria.temperatura_motor} °C`}
+              </strong>
             </div>
 
             <div style="background: rgba(31, 41, 55, 0.6); padding: 5px 6px; border-radius: 6px;">
               <span style="color: #94a3b8; font-size: 9px; display: block;">Bateria / Alternador:</span>
-              <strong style="color: #ffffff; font-size: 12px; font-family: monospace;">${telemetria.tensao_v.toFixed(1)} V</strong>
+              <strong style="color: ${isExclusivoCelular ? '#94a3b8' : '#ffffff'}; font-size: 11px; font-family: monospace;" title="${isExclusivoCelular ? tooltipObd : ''}">
+                ${isExclusivoCelular ? '-- (Requer OBD2)' : `${telemetria.tensao_v.toFixed(1)} V`}
+              </strong>
             </div>
 
             <div style="background: rgba(31, 41, 55, 0.6); padding: 5px 6px; border-radius: 6px;">
-              <span style="color: #94a3b8; font-size: 9px; display: block;">RPM:</span>
-              <strong style="color: #ffffff; font-size: 12px; font-family: monospace;">${telemetria.rpm} rpm</strong>
+              <span style="color: #94a3b8; font-size: 9px; display: block;">Status / Turno:</span>
+              <strong style="color: ${veiculo.status_operacional === 'em_transito' ? '#34d399' : '#94a3b8'}; font-size: 11px;">
+                ${veiculo.status_operacional === 'em_transito' ? '🟢 Em Turno' : veiculo.status_operacional === 'parado_ligado' ? '🟡 Parado Ligado' : '🔴 Desligado'}
+              </strong>
             </div>
           </div>
 
@@ -331,19 +387,23 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
     });
   }, [veiculos, alertas, veiculoSelecionadoId]);
 
-  // Se um veículo for selecionado, centraliza suavemente nele
+  // Se uma viatura for selecionada, faz flyTo([lat, lng], 16) automaticamente
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !veiculoSelecionadoId) return;
 
-    const veiculo = veiculos.find(v => String(v.id) === String(veiculoSelecionadoId));
+    const veiculo = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
     if (veiculo) {
-      map.flyTo([veiculo.ultima_latitude, veiculo.ultima_longitude], Math.max(map.getZoom(), 13), {
-        animate: true,
-        duration: 1.2
-      });
+      const lat = Number(veiculo.ultima_latitude);
+      const lng = Number(veiculo.ultima_longitude);
+      if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
+        map.flyTo([lat, lng], 16, {
+          animate: true,
+          duration: 1.2
+        });
+      }
     }
-  }, [veiculoSelecionadoId]);
+  }, [veiculoSelecionadoId, veiculos]);
 
   return (
     <div className="relative w-full h-full min-h-[380px] rounded-2xl overflow-hidden border border-slate-800 shadow-2xl">

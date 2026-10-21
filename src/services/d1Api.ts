@@ -897,6 +897,19 @@ class LocalD1Database {
     return res;
   }
 
+  atualizarLocalizacaoVeiculo(veiculoId: string | number, latitude: number, longitude: number, velocidade = 0, rumo = 0): void {
+    const v = this.veiculos.find(ve => String(ve.id) === String(veiculoId));
+    if (v) {
+      v.ultima_latitude = latitude;
+      v.ultima_longitude = longitude;
+      v.ultima_velocidade = velocidade;
+      v.ultimo_rumo = rumo;
+      v.sincronizado_em = new Date().toISOString();
+      v.ultima_atualizacao = new Date().toLocaleTimeString('pt-BR');
+      this.save('frotas360_veiculos_v2', this.veiculos);
+    }
+  }
+
   getHistorico(veiculoId?: string | number, tenantId?: string | number): HistoricoPosicao[] {
     const tid = tenantId || this.tenant.id;
     if (veiculoId) {
@@ -2188,6 +2201,49 @@ export class D1ApiClient {
       }
     }
     return localDb.getSessoesViatura(veiculoId, motoristaId);
+  }
+
+  public async getSessoesAtivas(tenantId?: string | number): Promise<SessaoViatura[]> {
+    const tid = tenantId || this.getTenantAtivoId();
+    if (this.isConfigured) {
+      try {
+        const sql = tid 
+          ? `SELECT * FROM sessoes_viatura WHERE status = 'ativo' AND tenant_id = ? ORDER BY iniciado_em DESC;`
+          : `SELECT * FROM sessoes_viatura WHERE status = 'ativo' ORDER BY iniciado_em DESC;`;
+        const params = tid ? [tid] : [];
+        const res = await this.executeD1Http<SessaoViatura>(sql, params);
+        if (res.success && res.results) {
+          return res.results;
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao buscar sessões ativas no D1:', e);
+      }
+    }
+    return localDb.getSessoesViatura().filter(s => s.status === 'ativo' && (!tid || String(s.tenant_id) === String(tid)));
+  }
+
+  public async atualizarLocalizacaoVeiculo(
+    veiculoId: string | number,
+    latitude: number,
+    longitude: number,
+    velocidade = 0,
+    rumo = 0
+  ): Promise<boolean> {
+    if (this.isConfigured) {
+      try {
+        const sql = `
+          UPDATE veiculos
+          SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?,
+              sincronizado_em = datetime('now')
+          WHERE id = ?;
+        `;
+        await this.executeD1Http(sql, [latitude, longitude, velocidade, rumo, veiculoId]);
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao atualizar localização do veículo no D1:', e);
+      }
+    }
+    localDb.atualizarLocalizacaoVeiculo(veiculoId, latitude, longitude, velocidade, rumo);
+    return true;
   }
 
   public async editarMotorista(id: string | number, dados: Partial<Motorista>): Promise<boolean> {

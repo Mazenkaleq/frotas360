@@ -274,8 +274,8 @@ class GpsTrackerService {
           },
           {
             enableHighAccuracy: true,
-            maximumAge: 4000,
-            timeout: 10000
+            timeout: 10000,
+            maximumAge: 0
           }
         );
       } catch (err: any) {
