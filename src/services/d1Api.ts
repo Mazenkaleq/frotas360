@@ -607,7 +607,8 @@ class LocalD1Database {
         v.ultima_velocidade = p.velocidade;
         v.ultimo_rumo = p.rumo || 0;
         v.ultima_ignicao = p.ignicao ? 1 : 0;
-        v.status_operacional = p.velocidade > 2 ? 'em_transito' : (p.ignicao ? 'parado_ligado' : 'desligado');
+        const velMin = v.velocidade_minima_rastreio ?? 2.0;
+        v.status_operacional = p.velocidade >= velMin ? 'em_transito' : (p.ignicao ? 'parado_ligado' : 'desligado');
         v.fonte_dado = p.fonte_dado;
         v.precisao_gps = p.precisao;
         v.capturado_em = p.capturado_em;
@@ -920,7 +921,8 @@ class LocalD1Database {
       v.ultima_velocidade = velocidade;
       v.ultimo_rumo = rumo;
       v.ultima_ignicao = 1;
-      v.status_operacional = velocidade > 2 ? 'em_transito' : 'parado_ligado';
+      const velMin = v.velocidade_minima_rastreio ?? 2.0;
+      v.status_operacional = velocidade >= velMin ? 'em_transito' : 'parado_ligado';
       v.sincronizado_em = new Date().toISOString();
       v.ultima_atualizacao = new Date().toISOString();
       this.save('frotas360_veiculos_v2', this.veiculos);
@@ -1427,6 +1429,9 @@ export class D1ApiClient {
               motorista_ativo_nome: r.motorista_ativo_nome || null,
               device_uuid_ativo: r.device_uuid_ativo || null,
               turno_iniciado_em: r.turno_iniciado_em || null,
+              velocidade_minima_rastreio: r.velocidade_minima_rastreio != null 
+                ? Number(r.velocidade_minima_rastreio) 
+                : (Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${r.id}`) : null) || 3.0),
               departamento: dep,
               motorista: mot,
               dispositivo: disp
@@ -1571,8 +1576,13 @@ export class D1ApiClient {
       precisao_gps: tipoFonte === 'celular' ? 5 : 2,
       capturado_em: new Date().toISOString(),
       sincronizado_em: new Date().toISOString(),
-      ultima_atualizacao: 'Agora'
+      ultima_atualizacao: 'Agora',
+      velocidade_minima_rastreio: Number(veiculoData.velocidade_minima_rastreio) || 3.0
     };
+
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(`frotas360_vel_min_${veicId}`, String(veiculoData.velocidade_minima_rastreio || 3.0));
+    }
 
     localDb.salvarVeiculo(novoVeic);
     if (dispCriado) {
@@ -1662,6 +1672,10 @@ export class D1ApiClient {
       }
     }
 
+    const velMinFinal = veiculoData.velocidade_minima_rastreio !== undefined 
+      ? Number(veiculoData.velocidade_minima_rastreio) 
+      : (Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${id}`) : null) || 3.0);
+
     localDb.editarVeiculo(id, {
       ...veiculoData,
       placa,
@@ -1676,8 +1690,14 @@ export class D1ApiClient {
       tipo_fonte_rastreamento: tipoFonte,
       fonte_dado: fonteDado,
       dispositivo_id: dispositivoId || 'celular',
-      status: 'ativo'
+      status: 'ativo',
+      velocidade_minima_rastreio: velMinFinal
     });
+
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(`frotas360_vel_min_${id}`, String(velMinFinal));
+    }
+
     return true;
   }
 
@@ -2909,7 +2929,9 @@ export class D1ApiClient {
 
     // Atualiza estado local e posições ativas apenas para deslocamentos reais
     pontos.forEach(p => {
-      const isDeslocamentoReal = (Number(p.velocidade || 0) >= 3) && (p.precisao === undefined || p.precisao === null || Number(p.precisao) < 25);
+      const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
+      const velMin = v?.velocidade_minima_rastreio ?? 2.0;
+      const isDeslocamentoReal = (Number(p.velocidade || 0) >= velMin) && (p.precisao === undefined || p.precisao === null || Number(p.precisao) < 40);
       if (isDeslocamentoReal) {
         localDb.adicionarPontoHistorico(p);
       }
@@ -2932,6 +2954,8 @@ export class D1ApiClient {
     ignicao?: number | boolean;
     motorista_id?: string | number | null;
     motorista_nome?: string | null;
+    velocidade_minima?: number;
+    forcar_historico?: boolean;
   }): Promise<boolean> {
     const {
       veiculo_id,
@@ -2943,15 +2967,25 @@ export class D1ApiClient {
       precisao,
       ignicao = 1,
       motorista_id,
-      motorista_nome
+      motorista_nome,
+      velocidade_minima,
+      forcar_historico = false
     } = dados;
 
     const agoraIso = new Date().toISOString();
     const pontoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
     const isCelular = origem === 'celular';
-    const isDeslocamentoReal = (Number(velocidade) >= 3) && (precisao === undefined || precisao === null || Number(precisao) < 25);
 
     const v = localDb.getVeiculos().find(veic => String(veic.id) === String(veiculo_id));
+    const velMin = velocidade_minima 
+      ?? v?.velocidade_minima_rastreio 
+      ?? (Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${veiculo_id}`) : null) || 2.0);
+
+    const isDeslocamentoReal = forcar_historico || (
+      Number(velocidade) >= velMin && (precisao === undefined || precisao === null || Number(precisao) < 40)
+    );
+    const statusOp = isDeslocamentoReal ? 'em_transito' : 'parado_ligado';
+
     const tenantId = v?.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv';
     const dispositivoId = v?.dispositivo_id || 'celular';
     const odometroKm = Number(v?.odometro_km || 0);
@@ -2990,7 +3024,7 @@ export class D1ApiClient {
         const sqlVeic = `
           UPDATE veiculos
           SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = 1,
-              status_operacional = CASE WHEN ? > 2 THEN 'em_transito' ELSE 'parado_ligado' END,
+              status_operacional = ?,
               ultima_atualizacao = datetime('now'),
               sincronizado_em = datetime('now')
           WHERE id = ?;
@@ -3000,7 +3034,7 @@ export class D1ApiClient {
           longitude,
           velocidade,
           rumo,
-          velocidade,
+          statusOp,
           String(veiculo_id)
         ];
 

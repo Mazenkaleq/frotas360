@@ -27,6 +27,7 @@ export interface StartTrackingOptions {
   deviceUuid?: string;
   tipoFonte?: TipoFonteRastreamento;
   nomeBluetooth?: string;
+  velocidadeMinima?: number;
 }
 
 type TrackerListener = (state: TrackerState) => void;
@@ -89,6 +90,7 @@ class GpsTrackerService {
   private lastMovementTime: number = Date.now();
   private lastMovementLat: number | null = null;
   private lastMovementLng: number | null = null;
+  private velocidadeMinima: number = 2.0;
 
   private syncInProgress: boolean = false;
   private queue: PontoOfflineFila[] = [];
@@ -231,6 +233,7 @@ class GpsTrackerService {
     this.motoristaId = options?.motoristaId || null;
     this.motoristaNome = options?.motoristaNome || null;
     this.deviceUuid = options?.deviceUuid || getOrCreateDeviceUuid();
+    this.velocidadeMinima = options?.velocidadeMinima ?? 2.0;
     this.gpsError = null;
     this.isPaused = false;
     this.pauseReason = null;
@@ -406,7 +409,7 @@ class GpsTrackerService {
 
     this.lastPoint = ponto;
 
-    const isDeslocamentoReal = (velocidadeKmH >= 3) && (pos.coords.accuracy < 25);
+    const isDeslocamentoReal = (velocidadeKmH >= this.velocidadeMinima) && (pos.coords.accuracy < 40);
 
     // 1. Armazena na fila offline apenas se houver deslocamento real
     if (isDeslocamentoReal) {
@@ -432,7 +435,8 @@ class GpsTrackerService {
         origem: this.fonteDado,
         precisao: Math.round(pos.coords.accuracy),
         motorista_id: this.motoristaId,
-        motorista_nome: this.motoristaNome
+        motorista_nome: this.motoristaNome,
+        velocidade_minima: this.velocidadeMinima
       }).then(() => {
         // Ponto salvo com sucesso no banco, retira da fila offline
         this.queue = this.queue.filter(p => p.id !== ponto.id);

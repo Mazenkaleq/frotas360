@@ -23,7 +23,7 @@ import {
   UserCheck
 } from 'lucide-react';
 import { d1Api } from '../services/d1Api';
-import { gpsTrackerService, TrackerState } from '../services/gpsTrackerService';
+import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
 import { useStore } from '../store/useStore';
 import { Motorista, Veiculo, SessaoViatura } from '../types';
@@ -103,6 +103,7 @@ export const CondutorPWA: React.FC = () => {
   const [obdData, setObdData] = useState<ObdTelemetria>(obdBluetoothService.getTelemetria());
   const [velocidade, setVelocidade] = useState<number>(0);
   const watchIdRef = useRef<number | null>(null);
+  const ultimaPosicaoGravadaRef = useRef<{ lat: number; lng: number } | null>(null);
 
   // 1. Escuta do evento nativo beforeinstallprompt
   useEffect(() => {
@@ -252,28 +253,53 @@ export const CondutorPWA: React.FC = () => {
       return;
     }
 
-    console.log('[CondutorPWA] Ativando watchPosition contínuo para a viatura:', veiculoAtivo.placa);
+    const velMinimaConfig = veiculoAtivo.velocidade_minima_rastreio 
+      || Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${veiculoAtivo.id}`) : null) 
+      || 2.0;
+
+    console.log('[CondutorPWA] Ativando watchPosition contínuo para a viatura:', veiculoAtivo.placa, 'Velocidade Mínima de Corte:', velMinimaConfig);
 
     const watchId = navigator.geolocation.watchPosition(
       async (position) => {
         // 1. Sempre extrair e atualizar a velocidade na tela imediatamente:
         const rawSpeed = position.coords.speed; // metros por segundo
         const speedKmH = (rawSpeed !== null && !isNaN(rawSpeed) && rawSpeed > 0) 
-          ? Math.round(rawSpeed * 3.6) 
-          : 0;
+          ? Number((rawSpeed * 3.6).toFixed(1)) 
+          : 0.0;
 
         // Atualiza o estado da UI imediatamente (velocímetro na tela do celular)
         setVelocidade(speedKmH);
 
         const { latitude, longitude, heading, accuracy } = position.coords;
 
-        // Atualiza a viatura ativa na memória da tela para refletir velocidade e coordenadas
+        // Calcula deslocamento em metros em relação à última coordenada gravada
+        let deslocamentoMetros = 0;
+        if (ultimaPosicaoGravadaRef.current) {
+          deslocamentoMetros = calcularDistanciaMetros(
+            ultimaPosicaoGravadaRef.current.lat,
+            ultimaPosicaoGravadaRef.current.lng,
+            latitude,
+            longitude
+          );
+        } else {
+          deslocamentoMetros = 999; // Primeiro ponto do turno
+        }
+
+        const deveGravarHistorico = (speedKmH >= velMinimaConfig) || (deslocamentoMetros >= 10);
+        const statusOperacional = deveGravarHistorico ? 'em_transito' : 'parado_ligado';
+
+        if (deveGravarHistorico) {
+          ultimaPosicaoGravadaRef.current = { lat: latitude, lng: longitude };
+        }
+
+        // Atualiza a viatura ativa na memória da tela para refletir velocidade, coordenadas e status
         setVeiculoAtivo(prev => prev ? {
           ...prev,
           ultima_latitude: latitude,
           ultima_longitude: longitude,
           ultima_velocidade: speedKmH,
           ultimo_rumo: heading || 0,
+          status_operacional: statusOperacional,
           ultima_atualizacao: 'Agora'
         } : null);
 
@@ -288,7 +314,9 @@ export const CondutorPWA: React.FC = () => {
             origem: veiculoAtivo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
             precisao: Math.round(accuracy),
             motorista_id: motorista.id,
-            motorista_nome: motorista.nome
+            motorista_nome: motorista.nome,
+            velocidade_minima: velMinimaConfig,
+            forcar_historico: deveGravarHistorico
           });
         } catch (e) {
           console.warn('[CondutorPWA] Falha ao transmitir posição real para o CCO:', e);
@@ -581,6 +609,10 @@ export const CondutorPWA: React.FC = () => {
       await d1Api.iniciarSessaoViatura(novaSessao);
       await d1Api.assumirViatura(veiculo.id, motorista.id, motorista.nome, gpsTrackerService.getState().deviceUuid || 'PWA-CONDUTOR');
 
+      const velMinimaVeiculo = veiculo.velocidade_minima_rastreio 
+        || Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${veiculo.id}`) : null) 
+        || 2.0;
+
       // Persiste latitude e longitude reais imediatamente no D1
       await d1Api.enviarPosicaoReal({
         veiculo_id: veiculo.id,
@@ -590,7 +622,9 @@ export const CondutorPWA: React.FC = () => {
         rumo: heading,
         origem: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
         motorista_id: motorista.id,
-        motorista_nome: motorista.nome
+        motorista_nome: motorista.nome,
+        velocidade_minima: velMinimaVeiculo,
+        forcar_historico: true
       });
 
       setSessaoAtiva(novaSessao);
@@ -600,7 +634,7 @@ export const CondutorPWA: React.FC = () => {
         ultima_longitude: lng,
         ultima_velocidade: velKmH,
         ultimo_rumo: heading,
-        status_operacional: velKmH > 2 ? 'em_transito' : 'parado_ligado'
+        status_operacional: velKmH >= velMinimaVeiculo ? 'em_transito' : 'parado_ligado'
       });
 
       // 4. Inicia Rastreamento GPS contínuo por satélite do telemóvel e telemetria
@@ -608,7 +642,8 @@ export const CondutorPWA: React.FC = () => {
         motoristaId: motorista.id,
         motoristaNome: motorista.nome,
         tipoFonte: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
-        nomeBluetooth: veiculo.nome_bluetooth || 'OBDII'
+        nomeBluetooth: veiculo.nome_bluetooth || 'OBDII',
+        velocidadeMinima: velMinimaVeiculo
       });
 
       setSelecaoManualAberta(false);
@@ -966,10 +1001,17 @@ export const CondutorPWA: React.FC = () => {
                     <span className="font-mono text-2xl font-black text-white bg-slate-950 px-3 py-1 rounded-xl border border-slate-700 tracking-wider">
                       {veiculoAtivo?.placa || 'VIATURA'}
                     </span>
-                    <span className="text-[11px] font-bold px-2.5 py-1 rounded-full uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                      <span>Em Trânsito</span>
-                    </span>
+                    {veiculoAtivo?.status_operacional === 'parado_ligado' ? (
+                      <span className="text-[11px] font-bold px-2.5 py-1 rounded-full uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30 flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                        <span>Parado Ligado</span>
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-bold px-2.5 py-1 rounded-full uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                        <span>Em Trânsito</span>
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -1010,6 +1052,9 @@ export const CondutorPWA: React.FC = () => {
                     {velocidade}
                     <span className="text-xs font-normal text-slate-400 ml-1">km/h</span>
                   </div>
+                  <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">
+                    Corte Rota: {veiculoAtivo?.velocidade_minima_rastreio ?? 2.0} km/h
+                  </span>
                 </div>
 
                 {/* Consumo */}

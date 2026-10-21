@@ -65,6 +65,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
   const [modeloHardware, setModeloHardware] = useState('Teltonika FMB920 4G');
   const [operadoraChip, setOperadoraChip] = useState('Vivo M2M 4G LTE');
   const [protocolo, setProtocolo] = useState<ProtocoloRastreador>('teltonika');
+  const [velocidadeMinima, setVelocidadeMinima] = useState<number>(3.0);
 
   // Bloco 3: Vínculo do Motorista
   const [motoristaId, setMotoristaId] = useState('');
@@ -90,6 +91,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         setTipoFonte((veiculoParaEditar.tipo_fonte_rastreamento as TipoFonteRastreamento) || 'celular');
         setNomeBluetooth(veiculoParaEditar.nome_bluetooth || 'OBDII');
         setUsoCompartilhado(veiculoParaEditar.uso_compartilhado === 1 || veiculoParaEditar.uso_compartilhado === true);
+        setVelocidadeMinima(veiculoParaEditar.velocidade_minima_rastreio ?? 3.0);
         setImei(veiculoParaEditar.dispositivo?.imei || '');
         setModeloHardware(veiculoParaEditar.dispositivo?.modelo_hardware || 'Teltonika FMB920 4G');
         setOperadoraChip(veiculoParaEditar.dispositivo?.operadora || 'Vivo M2M 4G LTE');
@@ -108,6 +110,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         setTipoFonte('celular');
         setNomeBluetooth('OBDII');
         setUsoCompartilhado(true);
+        setVelocidadeMinima(3.0);
         setImei('');
         setIncluirRastreador(true);
       }
@@ -179,7 +182,8 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         ultima_tensao_bateria: 14.2,
         odometro_km: veiculoParaEditar?.odometro_km || 0,
         nome_bluetooth: tipoFonteFinal === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : null,
-        uso_compartilhado: usoCompartilhado ? 1 : 0
+        uso_compartilhado: usoCompartilhado ? 1 : 0,
+        velocidade_minima_rastreio: Number(velocidadeMinima) || 3.0
       };
 
       const dispositivoPayload: Partial<DispositivoRastreador> | undefined = incluirRastreador ? {
@@ -699,6 +703,67 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
                     )}
                   </div>
                 )}
+
+                {/* Parâmetro Dinâmico de Velocidade Mínima para Registro de Rota */}
+                <div className="p-4 bg-slate-900/90 border border-slate-700/80 rounded-2xl space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-[11px] font-semibold text-slate-200 uppercase">
+                      Velocidade Mínima para Registro de Rota (km/h) *
+                    </label>
+                    <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                      {velocidadeMinima.toFixed(1)} km/h
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.5"
+                      max="50.0"
+                      value={velocidadeMinima}
+                      onChange={e => setVelocidadeMinima(Number(e.target.value) || 3.0)}
+                      className="w-32 px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs font-mono font-bold text-white focus:outline-none focus:border-cyan-400"
+                    />
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setVelocidadeMinima(1.5)}
+                        className={`px-2.5 py-1 text-[11px] rounded-lg border transition cursor-pointer ${
+                          velocidadeMinima === 1.5
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 font-bold'
+                            : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        🚶 Teste a Pé (1.5 km/h)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVelocidadeMinima(3.0)}
+                        className={`px-2.5 py-1 text-[11px] rounded-lg border transition cursor-pointer ${
+                          velocidadeMinima === 3.0
+                            ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 font-bold'
+                            : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        ⚡ Padrão (3.0 km/h)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVelocidadeMinima(5.0)}
+                        className={`px-2.5 py-1 text-[11px] rounded-lg border transition cursor-pointer ${
+                          velocidadeMinima === 5.0
+                            ? 'bg-blue-500/20 text-blue-300 border-blue-500/50 font-bold'
+                            : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                        }`}
+                      >
+                        🚗 Veículo (5.0 km/h)
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Valores baixos (ex: 1.0 a 2.0 km/h) permitem testes a pé. Para operação real de veículos, utilize entre 4.0 e 8.0 km/h para filtrar oscilações do GPS.
+                  </p>
+                </div>
               </div>
             )}
           </div>
