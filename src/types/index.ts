@@ -168,9 +168,9 @@ export interface Veiculo {
   ultima_velocidade: number; // km/h
   ultimo_rumo: number; // 0 - 360 graus
   ultima_ignicao: boolean | number; // 1 ligada, 0 desligada
-  ultima_temperatura_motor: number; // °C
-  ultimo_rpm: number; // rotações por minuto
-  ultima_tensao_bateria: number; // Volts (ex: 12.6V, 24.2V)
+  ultima_temperatura_motor?: number; // °C
+  ultimo_rpm?: number; // rotações por minuto
+  ultima_tensao_bateria?: number; // Volts (ex: 12.6V, 24.2V)
   ultimo_nivel_combustivel?: number; // % (0 - 100)
   ultimo_consumo_kml?: number; // km/L
   ultimo_consumo_lh?: number; // L/h
@@ -223,9 +223,9 @@ export interface HistoricoPosicao {
   velocidade: number;
   rumo: number;
   ignicao: boolean | number;
-  temperatura_motor: number;
-  rpm: number;
-  tensao_bateria: number;
+  temperatura_motor?: number;
+  rpm?: number;
+  tensao_bateria?: number;
   odometro: number;
   fonte_dado?: FonteDadoPosicao;
   precisao_gps?: number;

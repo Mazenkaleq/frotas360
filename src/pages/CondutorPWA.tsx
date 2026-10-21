@@ -30,30 +30,33 @@ import { Motorista, Veiculo, SessaoViatura } from '../types';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
-// Geocodificação reversa para registrar a Origem e Destino reais
+// Geocodificação reversa real consultando Nominatim / OpenStreetMap
 async function obterEnderecoReverso(lat: number, lng: number): Promise<string> {
+  if (!lat || !lng || isNaN(lat) || isNaN(lng)) {
+    return 'Localização GPS Indefinida';
+  }
   try {
     const res = await fetch(
       `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
-      { headers: { 'Accept-Language': 'pt-BR,pt;q=0.9' } }
+      { headers: { 'Accept-Language': 'pt-BR,pt;q=0.9', 'User-Agent': 'Frotas360-PWA/1.0' } }
     );
     if (res.ok) {
       const data = await res.json();
       if (data && data.address) {
         const a = data.address;
-        const rua = a.road || a.street || a.suburb || '';
+        const rua = a.road || a.street || a.pedestrian || a.suburb || '';
         const num = a.house_number ? `, ${a.house_number}` : '';
         const bairro = a.suburb || a.neighbourhood || a.city_district || a.city || '';
-        if (rua) return `${rua}${num} - ${bairro}`;
+        if (rua) return `${rua}${num}${bairro ? ` - ${bairro}` : ''}`;
       }
       if (data && data.display_name) {
         return data.display_name.split(',').slice(0, 3).join(',');
       }
     }
   } catch (e) {
-    console.warn('[CondutorPWA] Geocodificação reversa offline, usando fallback:', e);
+    console.warn('[CondutorPWA] Geocodificação reversa indisponível, exibindo coordenadas:', e);
   }
-  return `Ponto Operacional (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+  return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
 }
 
 export const CondutorPWA: React.FC = () => {
@@ -385,28 +388,34 @@ export const CondutorPWA: React.FC = () => {
     try {
       setIniciandoTurno(true);
 
-      // 1. Obtém coordenadas GPS reais do dispositivo (maximumAge: 0)
-      let lat = -15.5444; // Fallback se indisponível: Campo Verde / MT
-      let lng = -55.1678;
+      // 1. Obtém coordenadas GPS reais por satélite do dispositivo (maximumAge: 0, enableHighAccuracy: true)
+      let lat: number;
+      let lng: number;
+      let velKmH = 0;
+      let heading = 0;
+
       try {
         const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-          if (navigator.geolocation) {
+          if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
             navigator.geolocation.getCurrentPosition(resolve, reject, {
               enableHighAccuracy: true,
-              timeout: 10000,
+              timeout: 12000,
               maximumAge: 0
             });
           } else {
-            reject(new Error('GPS indisponível'));
+            reject(new Error('Geolocalização não é suportada neste aparelho.'));
           }
         });
         lat = pos.coords.latitude;
         lng = pos.coords.longitude;
-      } catch (gpsErr) {
-        console.warn('[CondutorPWA] Coordenada padrão MT utilizada (GPS pendente):', gpsErr);
+        velKmH = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0;
+        heading = pos.coords.heading || 0;
+      } catch (gpsErr: any) {
+        console.error('[CondutorPWA] Falha ao capturar satélite GPS real:', gpsErr);
+        throw new Error('Acesso ao GPS real é obrigatório para iniciar o turno. Por favor, ative a localização do dispositivo e autorize o acesso no navegador.');
       }
 
-      // 2. Geocodificação reversa para registrar a Origem
+      // 2. Geocodificação reversa real consultando Nominatim com as coordenadas reais
       const enderecoOrigem = await obterEnderecoReverso(lat, lng);
       setOrigemTexto(enderecoOrigem);
 
@@ -429,31 +438,29 @@ export const CondutorPWA: React.FC = () => {
       await d1Api.iniciarSessaoViatura(novaSessao);
       await d1Api.assumirViatura(veiculo.id, motorista.id, motorista.nome, gpsTrackerService.getState().deviceUuid || 'PWA-CONDUTOR');
 
-      // Persiste latitude e longitude reais recebidas em veiculos e em historico_posicoes
-      await d1Api.atualizarLocalizacaoVeiculo(veiculo.id, lat, lng, 0, 0);
-      await d1Api.salvarLotePosicoes([{
-        id: `pt-init-${Date.now()}`,
+      // Persiste latitude e longitude reais imediatamente no D1
+      await d1Api.enviarPosicaoReal({
         veiculo_id: veiculo.id,
-        motorista_id: motorista.id,
-        motorista_nome: motorista.nome,
         latitude: lat,
         longitude: lng,
-        velocidade: 0,
-        rumo: 0,
-        ignicao: 1,
-        capturado_em: new Date().toISOString(),
-        fonte_dado: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular'
-      }]);
+        velocidade: velKmH,
+        rumo: heading,
+        origem: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
+        motorista_id: motorista.id,
+        motorista_nome: motorista.nome
+      });
 
       setSessaoAtiva(novaSessao);
       setVeiculoAtivo({
         ...veiculo,
         ultima_latitude: lat,
         ultima_longitude: lng,
-        status_operacional: 'parado_ligado'
+        ultima_velocidade: velKmH,
+        ultimo_rumo: heading,
+        status_operacional: velKmH > 2 ? 'em_transito' : 'parado_ligado'
       });
 
-      // 4. Inicia Rastreamento GPS do telemóvel e telemetria
+      // 4. Inicia Rastreamento GPS contínuo por satélite do telemóvel e telemetria
       await gpsTrackerService.startTracking(veiculo.id, {
         motoristaId: motorista.id,
         motoristaNome: motorista.nome,
@@ -481,9 +488,9 @@ export const CondutorPWA: React.FC = () => {
     try {
       setEncerrando(true);
 
-      // 1. Obtém a coordenada de Destino com GPS de alta precisão
-      let latFinal = veiculoAtivo.ultima_latitude || -15.5444;
-      let lngFinal = veiculoAtivo.ultima_longitude || -55.1678;
+      // 1. Obtém a coordenada real de Destino com GPS de alta precisão
+      let latFinal = veiculoAtivo.ultima_latitude || 0;
+      let lngFinal = veiculoAtivo.ultima_longitude || 0;
       try {
         const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
           if (navigator.geolocation) {
@@ -499,10 +506,10 @@ export const CondutorPWA: React.FC = () => {
         latFinal = pos.coords.latitude;
         lngFinal = pos.coords.longitude;
       } catch (e) {
-        console.warn('[CondutorPWA] Falha ao obter posição final via GPS:', e);
+        console.warn('[CondutorPWA] Mantendo última posição GPS conhecida:', e);
       }
 
-      // 2. Geocodificação reversa do Destino
+      // 2. Geocodificação reversa real do Destino
       const enderecoDestino = await obterEnderecoReverso(latFinal, lngFinal);
 
       // 3. Atualiza sessoes_viatura (finalizado_em: datetime('now'), status: 'finalizado')
@@ -857,32 +864,61 @@ export const CondutorPWA: React.FC = () => {
                 </div>
 
                 {/* Consumo */}
-                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center flex flex-col justify-between">
                   <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
                     <Fuel className="w-3 h-3 text-emerald-400" /> Consumo
                   </span>
                   <div className="font-mono text-2xl font-black text-emerald-400 mt-0.5">
-                    {trackerState.lastPoint?.km_l ?? 11.4}
-                    <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                    {trackerState.fonteDado === 'celular' ? (
+                      <span className="text-slate-500 text-xl font-bold">--</span>
+                    ) : (
+                      <>
+                        {trackerState.lastPoint?.km_l ?? '--'}
+                        <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                      </>
+                    )}
                   </div>
+                  {trackerState.fonteDado === 'celular' && (
+                    <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
+                      Requer OBD2
+                    </span>
+                  )}
                 </div>
 
                 {/* RPM */}
-                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center">
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center flex flex-col justify-between">
                   <span className="text-[10px] font-bold text-slate-500 uppercase block">Giro Motor (RPM)</span>
                   <div className="font-mono text-lg font-bold text-white mt-0.5">
-                    {obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm ?? 750)}
+                    {trackerState.fonteDado === 'celular' ? (
+                      <span className="text-slate-500 font-bold">--</span>
+                    ) : (
+                      obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm ?? '--')
+                    )}
                   </div>
+                  {trackerState.fonteDado === 'celular' && (
+                    <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
+                      Requer OBD2
+                    </span>
+                  )}
                 </div>
 
                 {/* Bateria / Alternador */}
-                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center">
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center flex flex-col justify-between">
                   <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
                     <Battery className="w-3 h-3 text-amber-400" /> Bateria
                   </span>
                   <div className="font-mono text-lg font-bold text-cyan-400 mt-0.5">
-                    {obdData.tensaoBateria > 0 ? obdData.tensaoBateria : (trackerState.lastPoint?.tensao_bateria ?? 14.2)} V
+                    {trackerState.fonteDado === 'celular' ? (
+                      <span className="text-slate-500 font-bold">--</span>
+                    ) : (
+                      obdData.tensaoBateria > 0 ? `${obdData.tensaoBateria} V` : (trackerState.lastPoint?.tensao_bateria ? `${trackerState.lastPoint.tensao_bateria} V` : '--')
+                    )}
                   </div>
+                  {trackerState.fonteDado === 'celular' && (
+                    <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
+                      Requer OBD2
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

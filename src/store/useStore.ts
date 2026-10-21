@@ -656,7 +656,8 @@ export const useStore = create<AppState>((set, get) => ({
         const novoRpm = Math.round(1100 + (novaVel * 14) + (Math.random() * 40));
         
         let tempDelta = (Math.random() - 0.5) * 0.3;
-        let novaTemp = +(v.ultima_temperatura_motor + tempDelta).toFixed(1);
+        const baseTemp = v.ultima_temperatura_motor ?? 88.0;
+        let novaTemp = +(baseTemp + tempDelta).toFixed(1);
         if (v.id === 'veic-02') {
           novaTemp = Math.max(103.5, Math.min(106.8, novaTemp));
         } else {

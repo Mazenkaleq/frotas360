@@ -373,12 +373,12 @@ class GpsTrackerService {
 
     this.gpsError = null;
     const capturadoEmIso = new Date(pos.timestamp || Date.now()).toISOString();
-    let rpm = velocidadeKmH > 0 ? 1850 : 720;
-    let tempMotor = 86.0;
-    let tensaoBateria = 14.1;
 
-    let mafGs: number | null = null;
-    let nivelCombustivel: number = 68;
+    let rpm: number | undefined = undefined;
+    let tempMotor: number | undefined = undefined;
+    let tensaoBateria: number | undefined = undefined;
+    let mafGs: number | undefined = undefined;
+    let nivelCombustivel: number | undefined = undefined;
 
     // Se conectado ao OBD2 Bluetooth, aproveita a telemetria em tempo real da ECU
     if (this.fonteDado === 'obd_bluetooth') {
@@ -391,15 +391,15 @@ class GpsTrackerService {
       if (obd.nivelCombustivel > 0) nivelCombustivel = obd.nivelCombustivel;
     }
 
-    const metricas = telemetriaService.calcularMetricas({
+    const metricas = this.fonteDado === 'obd_bluetooth' ? telemetriaService.calcularMetricas({
       maf_gs: mafGs,
       velocidade_kmh: velocidadeKmH,
-      rpm,
-      temperatura_motor: tempMotor,
-      nivel_combustivel_pct: nivelCombustivel,
-      tensao_bateria_v: tensaoBateria,
-      ignicao: velocidadeKmH > 0 || rpm > 500
-    });
+      rpm: rpm ?? 0,
+      temperatura_motor: tempMotor ?? 85,
+      nivel_combustivel_pct: nivelCombustivel ?? 68,
+      tensao_bateria_v: tensaoBateria ?? 14.1,
+      ignicao: velocidadeKmH > 0 || (rpm ?? 0) > 500
+    }) : null;
 
     const ponto: PontoOfflineFila = {
       id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
@@ -409,17 +409,17 @@ class GpsTrackerService {
       device_uuid: this.deviceUuid,
       latitude: pos.coords.latitude,
       longitude: pos.coords.longitude,
-      velocidade: metricas.velocidade,
+      velocidade: velocidadeKmH,
       rumo: pos.coords.heading || 0,
       precisao: Math.round(pos.coords.accuracy),
-      ignicao: velocidadeKmH > 0 ? 1 : 0,
-      temperatura_motor: metricas.temperatura_motor,
-      rpm: metricas.rpm,
-      tensao_bateria: metricas.tensao_v,
-      nivel_combustivel: metricas.nivel_tanque_pct,
-      maf_gs: mafGs || undefined,
-      consumo_lh: metricas.consumo_lh,
-      km_l: metricas.km_l,
+      ignicao: 1,
+      temperatura_motor: tempMotor,
+      rpm: rpm,
+      tensao_bateria: tensaoBateria,
+      nivel_combustivel: nivelCombustivel,
+      maf_gs: mafGs,
+      consumo_lh: metricas?.consumo_lh,
+      km_l: metricas?.km_l,
       capturado_em: capturadoEmIso,
       fonte_dado: this.fonteDado
     };
@@ -437,9 +437,29 @@ class GpsTrackerService {
 
     this.notify();
 
-    // 3. Se online, dispara sincronização com o Cloudflare D1
-    if (navigator.onLine) {
-      this.sincronizarFila();
+    // 3. Se online, envia imediatamente para o Cloudflare D1 via enviarPosicaoReal
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      d1Api.enviarPosicaoReal({
+        veiculo_id: this.veiculoId,
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        velocidade: velocidadeKmH,
+        rumo: pos.coords.heading || 0,
+        origem: this.fonteDado,
+        precisao: Math.round(pos.coords.accuracy),
+        motorista_id: this.motoristaId,
+        motorista_nome: this.motoristaNome
+      }).then(() => {
+        // Ponto salvo com sucesso no banco, retira da fila offline
+        this.queue = this.queue.filter(p => p.id !== ponto.id);
+        this.salvarFilaLocal();
+      }).catch(err => {
+        console.warn('[GpsTrackerService] Envio em tempo real falhou, mantendo na fila offline:', err);
+      });
+
+      if (this.queue.length > 1 && !this.syncInProgress) {
+        this.sincronizarFila();
+      }
     }
   }
 
@@ -529,8 +549,8 @@ class GpsTrackerService {
    */
   public injetarPontoTeste(veiculoId: string | number, latDelta = 0.001, lngDelta = 0.001): void {
     const capturadoEmIso = new Date().toISOString();
-    const baseLat = -23.5505;
-    const baseLng = -46.6333;
+    const baseLat = this.lastPoint?.latitude || 0;
+    const baseLng = this.lastPoint?.longitude || 0;
 
     let rpm = 1950;
     let tempMotor = 88.0;

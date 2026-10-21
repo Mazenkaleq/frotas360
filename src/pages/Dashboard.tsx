@@ -664,14 +664,14 @@ export const Dashboard: React.FC = () => {
                       </div>
                       <div
                         className={`text-[10px] font-semibold ${
-                          (v.tipo_fonte_rastreamento === 'celular' || (v as any).origem_rastreamento === 'celular')
+                          (v.tipo_fonte_rastreamento === 'celular' || (v as any).origem_rastreamento === 'celular' || v.ultima_temperatura_motor == null)
                             ? 'text-slate-500'
-                            : v.ultima_temperatura_motor > 100
+                            : (v.ultima_temperatura_motor ?? 0) > 100
                             ? 'text-red-400'
                             : 'text-slate-400'
                         }`}
                       >
-                        {(v.tipo_fonte_rastreamento === 'celular' || (v as any).origem_rastreamento === 'celular')
+                        {(v.tipo_fonte_rastreamento === 'celular' || (v as any).origem_rastreamento === 'celular' || v.ultima_temperatura_motor == null)
                           ? '--'
                           : `${v.ultima_temperatura_motor}°C`}
                       </div>

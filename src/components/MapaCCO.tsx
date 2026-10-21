@@ -3,6 +3,8 @@ import L from 'leaflet';
 import { Veiculo, EventoAlerta } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
+import { d1Api } from '../services/d1Api';
+import { Crosshair } from 'lucide-react';
 
 interface MapaCCOProps {
   veiculos: Veiculo[];
@@ -128,37 +130,57 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
   const markersGroupRef = useRef<L.LayerGroup | null>(null);
   const polylineGroupRef = useRef<L.LayerGroup | null>(null);
 
-  // Determina centro inicial inteligente sem forçar São Paulo se houver coordenadas válidas no banco
+  // Referências para controle de auto-enquadramento de frota multi-tenant
+  const ultimoTenantOuFrotaRef = useRef<string>('');
+  const jaEnquadrouFrotaRef = useRef<boolean>(false);
+
+  // 3. Fallback Resiliente para Frota Nova: Centro geográfico do Brasil (sem mock de cidades)
   const obterCentroInicial = (): { center: [number, number]; zoom: number } => {
     if (veiculoSelecionadoId) {
       const vSel = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
       const lat = Number(vSel?.ultima_latitude);
       const lng = Number(vSel?.ultima_longitude);
       if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
-        return { center: [lat, lng], zoom: 16 };
+        return { center: [lat, lng], zoom: 17 };
       }
     }
 
-    const veiculoComCoords = (veiculos || []).find(v => {
-      const lat = Number(v?.ultima_latitude);
-      const lng = Number(v?.ultima_longitude);
-      return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0) &&
-             !(lat < -23.4 && lat > -23.7 && lng < -46.4 && lng > -46.9);
-    }) || (veiculos || []).find(v => {
+    const viaturasComGps = (veiculos || []).filter(v => {
       const lat = Number(v?.ultima_latitude);
       const lng = Number(v?.ultima_longitude);
       return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
     });
 
-    if (veiculoComCoords) {
+    if (viaturasComGps.length > 0) {
       return {
-        center: [Number(veiculoComCoords.ultima_latitude), Number(veiculoComCoords.ultima_longitude)],
+        center: [Number(viaturasComGps[0].ultima_latitude), Number(viaturasComGps[0].ultima_longitude)],
         zoom: 14
       };
     }
 
-    // Padrão Campo Verde / MT (aprox. -15.5444, -55.1678)
-    return { center: [-15.5444, -55.1678], zoom: 14 };
+    // Fallback panorâmico nacional do Brasil para frota nova sem transmissões
+    return { center: [-14.235, -51.925], zoom: 4 };
+  };
+
+  // 1. Auto-Enquadramento Dinâmico com Leaflet (fitBounds)
+  const autoEnquadrarFrota = () => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    const viaturasComGps = (veiculos || []).filter(v => {
+      const lat = Number(v?.ultima_latitude);
+      const lng = Number(v?.ultima_longitude);
+      return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
+    });
+
+    if (viaturasComGps.length > 0) {
+      jaEnquadrouFrotaRef.current = true;
+      const bounds = L.latLngBounds(viaturasComGps.map(v => [Number(v.ultima_latitude), Number(v.ultima_longitude)]));
+      map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
+    } else {
+      jaEnquadrouFrotaRef.current = false;
+      map.setView([-14.235, -51.925], 4);
+    }
   };
 
   // Inicializa mapa Leaflet
@@ -177,11 +199,50 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
     markersGroupRef.current = L.layerGroup().addTo(map);
     polylineGroupRef.current = L.layerGroup().addTo(map);
 
+    // Auto-enquadramento inicial com fitBounds se houver viaturas e nenhuma selecionada
+    if (!veiculoSelecionadoId) {
+      const viaturasComGps = (veiculos || []).filter(v => {
+        const lat = Number(v?.ultima_latitude);
+        const lng = Number(v?.ultima_longitude);
+        return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
+      });
+
+      if (viaturasComGps.length > 0) {
+        jaEnquadrouFrotaRef.current = true;
+        const bounds = L.latLngBounds(viaturasComGps.map(v => [Number(v.ultima_latitude), Number(v.ultima_longitude)]));
+        map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
+      }
+    }
+
     return () => {
       map.remove();
       mapInstanceRef.current = null;
     };
   }, []);
+
+  // Monitora alterações na frota para auto-enquadrar dinamicamente (troca de tenant / novas transmissões)
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    // Se o usuário selecionou uma viatura, mantém o foco individual
+    if (veiculoSelecionadoId) return;
+
+    const viaturasComGps = (veiculos || []).filter(v => {
+      const lat = Number(v?.ultima_latitude);
+      const lng = Number(v?.ultima_longitude);
+      return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
+    });
+
+    const chaveFrota = (veiculos || []).map(v => v.id).sort().join(',');
+    const mudouFrota = chaveFrota !== ultimoTenantOuFrotaRef.current;
+    const primeiraTransmissao = viaturasComGps.length > 0 && !jaEnquadrouFrotaRef.current;
+
+    if (mudouFrota || primeiraTransmissao) {
+      ultimoTenantOuFrotaRef.current = chaveFrota;
+      autoEnquadrarFrota();
+    }
+  }, [veiculos, veiculoSelecionadoId]);
 
   // Altera a camada de mapa (Dark / Satellite / Streets)
   useEffect(() => {
@@ -387,7 +448,107 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
     });
   }, [veiculos, alertas, veiculoSelecionadoId]);
 
-  // Se uma viatura for selecionada, faz flyTo([lat, lng], 16) automaticamente
+  // Traçado da rota em tempo real e foco na viatura selecionada
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const polyGroup = polylineGroupRef.current;
+    if (!map || !polyGroup) return;
+
+    if (!veiculoSelecionadoId) {
+      polyGroup.clearLayers();
+      return;
+    }
+
+    // 2. Foco Automático ao Selecionar Viatura com animação fluida (flyTo zoom 17)
+    const viatura = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
+    if (viatura) {
+      const lat = Number(viatura.ultima_latitude);
+      const lng = Number(viatura.ultima_longitude);
+      if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
+        map.flyTo([lat, lng], 17, { animate: true });
+      }
+    }
+
+    // 2. Carrega o histórico recente de coordenadas da viatura em historico_posicoes e traça o trajeto
+    const carregarETraçarRota = async () => {
+      if (!veiculoSelecionadoId || !polylineGroupRef.current) return;
+      try {
+        const historico = await d1Api.getHistorico(veiculoSelecionadoId);
+        const coordenadas: [number, number][] = [];
+
+        if (Array.isArray(historico)) {
+          historico.forEach(p => {
+            const lat = Number(p.latitude);
+            const lng = Number(p.longitude);
+            if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
+              coordenadas.push([lat, lng]);
+            }
+          });
+        }
+
+        // Garante a inclusão do ponto atual do veículo se for válido
+        const vAtual = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
+        if (vAtual) {
+          const latAtual = Number(vAtual.ultima_latitude);
+          const lngAtual = Number(vAtual.ultima_longitude);
+          if (!isNaN(latAtual) && !isNaN(lngAtual) && (latAtual !== 0 || lngAtual !== 0)) {
+            const ultimo = coordenadas[coordenadas.length - 1];
+            if (!ultimo || ultimo[0] !== latAtual || ultimo[1] !== lngAtual) {
+              coordenadas.push([latAtual, lngAtual]);
+            }
+          }
+        }
+
+        polylineGroupRef.current.clearLayers();
+
+        if (coordenadas.length >= 2) {
+          // Glow sutil sob o trajeto
+          L.polyline(coordenadas, {
+            color: '#38bdf8',
+            weight: 7,
+            opacity: 0.35,
+            lineCap: 'round',
+            lineJoin: 'round'
+          }).addTo(polylineGroupRef.current);
+
+          // Linha oficial da rota percorrida no mapa (L.polyline(coordenadas, { color: '#0284c7', weight: 4 }))
+          L.polyline(coordenadas, {
+            color: '#0284c7',
+            weight: 4,
+            opacity: 0.95,
+            lineCap: 'round',
+            lineJoin: 'round'
+          }).addTo(polylineGroupRef.current);
+
+          // Marcador de ponto de partida
+          const origemCoord = coordenadas[0];
+          L.circleMarker(origemCoord, {
+            radius: 5,
+            color: '#10b981',
+            fillColor: '#10b981',
+            fillOpacity: 1,
+            weight: 2
+          }).bindTooltip('Início do Percurso', { permanent: false, direction: 'top' })
+            .addTo(polylineGroupRef.current);
+        }
+      } catch (err) {
+        console.warn('[MapaCCO] Erro ao carregar trajeto da viatura:', err);
+      }
+    };
+
+    carregarETraçarRota();
+
+    // 3. Mantém atualização automática a cada 4 segundos (3 a 5s)
+    const intervalId = setInterval(() => {
+      carregarETraçarRota();
+    }, 4000);
+
+    return () => {
+      clearInterval(intervalId);
+    };
+  }, [veiculoSelecionadoId]);
+
+  // Acompanhamento suave da movimentação do veículo selecionado quando as coordenadas mudarem
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !veiculoSelecionadoId) return;
@@ -397,17 +558,30 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
       const lat = Number(veiculo.ultima_latitude);
       const lng = Number(veiculo.ultima_longitude);
       if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
-        map.flyTo([lat, lng], 16, {
-          animate: true,
-          duration: 1.2
-        });
+        map.panTo([lat, lng], { animate: true, duration: 1.0 });
       }
     }
-  }, [veiculoSelecionadoId, veiculos]);
+  }, [veiculos, veiculoSelecionadoId]);
 
   return (
     <div className="relative w-full h-full min-h-[380px] rounded-2xl overflow-hidden border border-slate-800 shadow-2xl">
       <div ref={mapContainerRef} className="w-full h-full z-0" />
+
+      {/* Botão de Enquadramento Automático da Frota (fitBounds) */}
+      <button
+        type="button"
+        onClick={() => {
+          if (veiculoSelecionadoId) {
+            onSelecionarVeiculo(null as any);
+          }
+          autoEnquadrarFrota();
+        }}
+        title="Auto-enquadrar toda a frota no mapa (fitBounds)"
+        className="absolute top-3 right-3 z-[1000] bg-slate-900/90 hover:bg-slate-800 text-sky-400 hover:text-white px-3 py-1.5 rounded-xl border border-slate-700/80 shadow-lg text-xs font-semibold flex items-center gap-1.5 backdrop-blur transition active:scale-95 cursor-pointer"
+      >
+        <Crosshair className="w-3.5 h-3.5" />
+        <span>Enquadrar Frota</span>
+      </button>
     </div>
   );
 };

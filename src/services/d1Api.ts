@@ -531,8 +531,10 @@ class LocalD1Database {
     const v = this.veiculos.find(veic => String(veic.id) === String(p.veiculo_id));
     const tipoCombustivel = v?.tipo_combustivel || 'flex';
 
-    // Calcula métricas de consumo e saúde da ECU com regras estequiométricas do OBD2
-    const metricas = telemetriaService.calcularMetricas({
+    const isCelular = p.fonte_dado === 'celular';
+
+    // Calcula métricas de consumo e saúde da ECU com regras estequiométricas do OBD2 (apenas se OBD)
+    const metricas = !isCelular ? telemetriaService.calcularMetricas({
       maf_gs: p.maf_gs,
       velocidade_kmh: p.velocidade,
       rpm: p.rpm ?? (p.velocidade > 0 ? 1800 : 700),
@@ -541,22 +543,32 @@ class LocalD1Database {
       tensao_bateria_v: p.tensao_bateria ?? 14.1,
       tipo_combustivel: tipoCombustivel,
       ignicao: p.ignicao
-    });
+    }) : null;
 
-    // Formato serializado solicitado: {"km_l": 11.4, "consumo_lh": 1.2, "nivel_tanque_pct": 68, "tensao_v": 13.8}
-    const dadosExtras = {
-      km_l: metricas.km_l,
-      consumo_lh: metricas.consumo_lh,
-      nivel_tanque_pct: metricas.nivel_tanque_pct,
-      tensao_v: metricas.tensao_v,
-      fonte: p.fonte_dado,
-      fonte_dado: p.fonte_dado,
-      motorista_id: p.motorista_id || null,
-      motorista_nome: p.motorista_nome || null,
-      device_uuid: p.device_uuid || undefined,
-      precisao_gps: p.precisao,
-      capturado_em: p.capturado_em
-    };
+    // Formato serializado solicitado
+    const dadosExtras = isCelular
+      ? {
+          fonte: 'celular',
+          fonte_dado: 'celular' as FonteDadoPosicao,
+          motorista_id: p.motorista_id || null,
+          motorista_nome: p.motorista_nome || null,
+          device_uuid: p.device_uuid || undefined,
+          precisao_gps: p.precisao,
+          capturado_em: p.capturado_em
+        }
+      : {
+          km_l: metricas?.km_l,
+          consumo_lh: metricas?.consumo_lh,
+          nivel_tanque_pct: metricas?.nivel_tanque_pct,
+          tensao_v: metricas?.tensao_v,
+          fonte: p.fonte_dado,
+          fonte_dado: (p.fonte_dado || 'celular') as FonteDadoPosicao,
+          motorista_id: p.motorista_id || null,
+          motorista_nome: p.motorista_nome || null,
+          device_uuid: p.device_uuid || undefined,
+          precisao_gps: p.precisao,
+          capturado_em: p.capturado_em
+        };
 
     const novoPonto: HistoricoPosicao = {
       id: p.id,
@@ -564,18 +576,18 @@ class LocalD1Database {
       dispositivo_id: p.veiculo_id,
       latitude: p.latitude,
       longitude: p.longitude,
-      velocidade: metricas.velocidade,
+      velocidade: p.velocidade,
       rumo: p.rumo || 0,
       ignicao: p.ignicao ? 1 : 0,
-      temperatura_motor: metricas.temperatura_motor,
-      rpm: metricas.rpm,
-      tensao_bateria: metricas.tensao_v,
+      temperatura_motor: isCelular ? undefined : metricas?.temperatura_motor,
+      rpm: isCelular ? undefined : metricas?.rpm,
+      tensao_bateria: isCelular ? undefined : metricas?.tensao_v,
       odometro: 0,
-      fonte_dado: p.fonte_dado,
+      fonte_dado: p.fonte_dado as FonteDadoPosicao,
       precisao_gps: p.precisao,
       capturado_em: p.capturado_em,
       sincronizado_em: new Date().toISOString(),
-      dados_extras_json: dadosExtras,
+      dados_extras_json: dadosExtras as any,
       data_hora: p.capturado_em
     };
 
@@ -592,10 +604,10 @@ class LocalD1Database {
       if (pontoTime >= veicTime) {
         v.ultima_latitude = p.latitude;
         v.ultima_longitude = p.longitude;
-        v.ultima_velocidade = metricas.velocidade;
+        v.ultima_velocidade = p.velocidade;
         v.ultimo_rumo = p.rumo || 0;
         v.ultima_ignicao = p.ignicao ? 1 : 0;
-        v.status_operacional = metricas.velocidade > 3 ? 'em_transito' : (p.ignicao ? 'parado_ligado' : 'desligado');
+        v.status_operacional = p.velocidade > 2 ? 'em_transito' : (p.ignicao ? 'parado_ligado' : 'desligado');
         v.fonte_dado = p.fonte_dado;
         v.precisao_gps = p.precisao;
         v.capturado_em = p.capturado_em;
@@ -605,13 +617,15 @@ class LocalD1Database {
         v.sincronizado_em = new Date().toISOString();
         v.ultima_atualizacao = new Date(p.capturado_em).toLocaleTimeString('pt-BR');
 
-        // Atualiza campos de telemetria ECU & Consumo na tabela veiculos
-        v.ultimo_rpm = metricas.rpm;
-        v.ultima_temperatura_motor = metricas.temperatura_motor;
-        v.ultimo_nivel_combustivel = metricas.nivel_tanque_pct;
-        v.ultima_tensao_bateria = metricas.tensao_v;
-        v.ultimo_consumo_kml = metricas.km_l;
-        v.ultimo_consumo_lh = metricas.consumo_lh;
+        // Atualiza campos de telemetria ECU & Consumo na tabela veiculos APENAS se for OBD
+        if (!isCelular && metricas) {
+          v.ultimo_rpm = metricas.rpm;
+          v.ultima_temperatura_motor = metricas.temperatura_motor;
+          v.ultimo_nivel_combustivel = metricas.nivel_tanque_pct;
+          v.ultima_tensao_bateria = metricas.tensao_v;
+          v.ultimo_consumo_kml = metricas.km_l;
+          v.ultimo_consumo_lh = metricas.consumo_lh;
+        }
 
         this.save('frotas360_veiculos_v2', this.veiculos);
       }
@@ -743,15 +757,15 @@ class LocalD1Database {
       tipo_combustivel: veiculoData.tipo_combustivel || 'Diesel S10',
       odometro_km: veiculoData.odometro_km || 0,
       horimetro_horas: 0,
-      status_operacional: 'parado_ligado',
-      ultima_latitude: -23.5505 + (Math.random() - 0.5) * 0.04,
-      ultima_longitude: -46.6333 + (Math.random() - 0.5) * 0.04,
-      ultima_velocidade: 0,
-      ultimo_rumo: 0,
-      ultima_ignicao: 1,
-      ultima_temperatura_motor: 85.0,
-      ultimo_rpm: 700,
-      ultima_tensao_bateria: 14.2,
+      status_operacional: 'desligado',
+      ultima_latitude: veiculoData.ultima_latitude || 0,
+      ultima_longitude: veiculoData.ultima_longitude || 0,
+      ultima_velocidade: veiculoData.ultima_velocidade || 0,
+      ultimo_rumo: veiculoData.ultimo_rumo || 0,
+      ultima_ignicao: veiculoData.ultima_ignicao ? 1 : 0,
+      ultima_temperatura_motor: tipoFonte === 'celular' ? undefined : (veiculoData.ultima_temperatura_motor || 85.0),
+      ultimo_rpm: tipoFonte === 'celular' ? undefined : (veiculoData.ultimo_rpm || 700),
+      ultima_tensao_bateria: tipoFonte === 'celular' ? undefined : (veiculoData.ultima_tensao_bateria || 14.2),
       tipo_fonte_rastreamento: tipoFonte,
       fonte_dado: veiculoData.fonte_dado || (tipoFonte === 'celular' ? 'celular' : 'obd2'),
       precisao_gps: veiculoData.precisao_gps || (tipoFonte === 'celular' ? 5 : 2),
@@ -1387,17 +1401,17 @@ export class D1ApiClient {
               odometro_km: Number(r.odometro_km || r.odometro_atual_km) || 0,
               horimetro_horas: Number(r.horimetro_horas) || 0,
               status_operacional: (r.status_operacional || 'desligado') as any,
-              ultima_latitude: Number(r.ultima_latitude) || -23.5505,
-              ultima_longitude: Number(r.ultima_longitude) || -46.6333,
+              ultima_latitude: Number(r.ultima_latitude) || 0,
+              ultima_longitude: Number(r.ultima_longitude) || 0,
               ultima_velocidade: Number(r.ultima_velocidade) || 0,
               ultimo_rumo: Number(r.ultimo_rumo) || 0,
               ultima_ignicao: r.ultima_ignicao ? 1 : 0,
-              ultima_temperatura_motor: Number(r.ultima_temperatura_motor ?? 84),
-              ultimo_rpm: Number(r.ultimo_rpm ?? 700),
-              ultima_tensao_bateria: Number(r.ultima_tensao_bateria ?? 14.2),
-              ultimo_nivel_combustivel: r.ultimo_nivel_combustivel !== undefined && r.ultimo_nivel_combustivel !== null ? Number(r.ultimo_nivel_combustivel) : 68,
-              ultimo_consumo_kml: r.ultimo_consumo_kml !== undefined && r.ultimo_consumo_kml !== null ? Number(r.ultimo_consumo_kml) : 0,
-              ultimo_consumo_lh: r.ultimo_consumo_lh !== undefined && r.ultimo_consumo_lh !== null ? Number(r.ultimo_consumo_lh) : 0,
+              ultima_temperatura_motor: tipoFonte === 'celular' ? (r.ultima_temperatura_motor != null ? Number(r.ultima_temperatura_motor) : (undefined as any)) : Number(r.ultima_temperatura_motor ?? 84),
+              ultimo_rpm: tipoFonte === 'celular' ? (r.ultimo_rpm != null ? Number(r.ultimo_rpm) : (undefined as any)) : Number(r.ultimo_rpm ?? 700),
+              ultima_tensao_bateria: tipoFonte === 'celular' ? (r.ultima_tensao_bateria != null ? Number(r.ultima_tensao_bateria) : (undefined as any)) : Number(r.ultima_tensao_bateria ?? 14.2),
+              ultimo_nivel_combustivel: tipoFonte === 'celular' ? (r.ultimo_nivel_combustivel != null ? Number(r.ultimo_nivel_combustivel) : (undefined as any)) : (r.ultimo_nivel_combustivel != null ? Number(r.ultimo_nivel_combustivel) : 68),
+              ultimo_consumo_kml: tipoFonte === 'celular' ? (undefined as any) : (r.ultimo_consumo_kml != null ? Number(r.ultimo_consumo_kml) : 0),
+              ultimo_consumo_lh: tipoFonte === 'celular' ? (undefined as any) : (r.ultimo_consumo_lh != null ? Number(r.ultimo_consumo_lh) : 0),
               tipo_fonte_rastreamento: tipoFonte,
               fonte_dado: (r.fonte_dado || (tipoFonte === 'obd_bluetooth' ? 'obd_bluetooth' : (tipoFonte === 'celular' ? 'celular' : 'obd2'))) as FonteDadoPosicao,
               precisao_gps: Number(r.precisao_gps) || (tipoFonte === 'celular' ? 5 : 2),
@@ -1483,14 +1497,17 @@ export class D1ApiClient {
             capturado_em, sincronizado_em, criado_em, ultima_atualizacao,
             ultima_latitude, ultima_longitude, ultima_velocidade, ultimo_rumo, ultima_ignicao,
             ultima_temperatura_motor, ultimo_rpm, ultima_tensao_bateria, dispositivo_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parado_ligado', 'ativo', ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now'), 'Agora', ?, ?, 0, 0, 1, 84, 700, 14.2, ?);
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parado_ligado', 'ativo', ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now'), 'Agora', ?, ?, 0, 0, 1, ?, ?, ?, ?);
         `,
         params: [
           veicId, tid, departamentoId, motoristaId, motoristaId, placa, chassi, marca, modelo,
           ano, ano, cor, chassi, renavam, tipoCombustivel, numeroPatrimonio, numeroPatrimonio,
           Number(veiculoData.odometro_km) || 0, Number(veiculoData.odometro_km) || 0,
           tipoFonte, tipoFonte === 'celular' ? 'celular' : 'obd2', tipoFonte === 'celular' ? 5 : 2,
-          veiculoData.ultima_latitude || -23.5505, veiculoData.ultima_longitude || -46.6333,
+          veiculoData.ultima_latitude || 0, veiculoData.ultima_longitude || 0,
+          tipoFonte === 'celular' ? null : 84,
+          tipoFonte === 'celular' ? null : 700,
+          tipoFonte === 'celular' ? null : 14.2,
           dispositivoId
         ]
       });
@@ -1538,14 +1555,14 @@ export class D1ApiClient {
       odometro_km: Number(veiculoData.odometro_km) || 0,
       horimetro_horas: 0,
       status_operacional: 'parado_ligado',
-      ultima_latitude: veiculoData.ultima_latitude || -23.5505,
-      ultima_longitude: veiculoData.ultima_longitude || -46.6333,
+      ultima_latitude: veiculoData.ultima_latitude || 0,
+      ultima_longitude: veiculoData.ultima_longitude || 0,
       ultima_velocidade: 0,
       ultimo_rumo: 0,
       ultima_ignicao: 1,
-      ultima_temperatura_motor: 84.0,
-      ultimo_rpm: 700,
-      ultima_tensao_bateria: 14.2,
+      ultima_temperatura_motor: tipoFonte === 'celular' ? (undefined as any) : 84.0,
+      ultimo_rpm: tipoFonte === 'celular' ? (undefined as any) : 700,
+      ultima_tensao_bateria: tipoFonte === 'celular' ? (undefined as any) : 14.2,
       tipo_fonte_rastreamento: tipoFonte,
       fonte_dado: tipoFonte === 'celular' ? 'celular' : 'obd2',
       precisao_gps: tipoFonte === 'celular' ? 5 : 2,
@@ -2691,10 +2708,10 @@ export class D1ApiClient {
     const tid = tenantId || this.getTenantAtivoId();
     if (this.isConfigured && veiculoId) {
       try {
-        const sql = 'SELECT * FROM historico_posicoes WHERE veiculo_id = ? ORDER BY data_hora ASC;';
+        const sql = 'SELECT * FROM historico_posicoes WHERE veiculo_id = ? ORDER BY data_hora DESC LIMIT 100;';
         const res = await this.executeD1Http<any>(sql, [veiculoId]);
         if (res.success && res.results) {
-          return res.results;
+          return res.results.reverse();
         }
       } catch (e) {
         console.warn('Falha ao buscar histórico no D1:', e);
@@ -2714,30 +2731,37 @@ export class D1ApiClient {
     const statements: Array<{ sql: string; params: any[] }> = [];
 
     pontos.forEach(p => {
+      const isCelular = p.fonte_dado === 'celular';
       const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
       const tipoCombustivel = v?.tipo_combustivel || 'flex';
 
-      const metricas = telemetriaService.calcularMetricas({
+      const metricas = !isCelular ? telemetriaService.calcularMetricas({
         maf_gs: p.maf_gs,
         velocidade_kmh: p.velocidade,
-        rpm: p.rpm ?? (p.velocidade > 0 ? 1800 : 700),
-        temperatura_motor: p.temperatura_motor ?? 88.0,
-        nivel_combustivel_pct: p.nivel_combustivel ?? v?.ultimo_nivel_combustivel ?? 68,
-        tensao_bateria_v: p.tensao_bateria ?? 14.1,
+        rpm: p.rpm,
+        temperatura_motor: p.temperatura_motor,
+        nivel_combustivel_pct: p.nivel_combustivel,
+        tensao_bateria_v: p.tensao_bateria,
         tipo_combustivel: tipoCombustivel,
         ignicao: p.ignicao
-      });
+      }) : null;
 
-      // Serializa dados_extras_json no formato exato solicitado:
-      // {"km_l": 11.4, "consumo_lh": 1.2, "nivel_tanque_pct": 68, "tensao_v": 13.8}
-      const dadosExtrasJson = telemetriaService.serializarDadosExtras(metricas, {
-        fonte: p.fonte_dado,
-        precisao_gps: p.precisao,
-        capturado_em: p.capturado_em,
-        sincronizado_em: new Date().toISOString()
-      });
+      // Serializa dados_extras_json sem simular dados se celular
+      const dadosExtrasJson = isCelular
+        ? JSON.stringify({
+            fonte: 'celular',
+            precisao_gps: p.precisao,
+            capturado_em: p.capturado_em,
+            sincronizado_em: new Date().toISOString()
+          })
+        : telemetriaService.serializarDadosExtras(metricas!, {
+            fonte: p.fonte_dado,
+            precisao_gps: p.precisao,
+            capturado_em: p.capturado_em,
+            sincronizado_em: new Date().toISOString()
+          });
 
-      // 1. Inserir em historico_posicoes com rpm, temperatura_motor, tensao_bateria e dados_extras_json
+      // 1. Inserir em historico_posicoes com valores reais (sem simular 720 RPM nem 14.1V para celular)
       statements.push({
         sql: `INSERT OR REPLACE INTO historico_posicoes (
           id, veiculo_id, dispositivo_id, latitude, longitude, velocidade, rumo, ignicao,
@@ -2749,38 +2773,55 @@ export class D1ApiClient {
           p.veiculo_id,
           p.latitude,
           p.longitude,
-          metricas.velocidade,
+          p.velocidade,
           p.rumo || 0,
           p.ignicao ? 1 : 0,
-          metricas.temperatura_motor,
-          metricas.rpm,
-          metricas.tensao_v,
+          isCelular ? null : (metricas?.temperatura_motor ?? null),
+          isCelular ? null : (metricas?.rpm ?? null),
+          isCelular ? null : (metricas?.tensao_v ?? null),
           0,
           dadosExtrasJson,
           p.capturado_em
         ]
       });
 
-      // 2. Atualizar em veiculos: ultimo_rpm, ultima_temperatura_motor, ultimo_nivel_combustivel, ultima_tensao_bateria
-      statements.push({
-        sql: `UPDATE veiculos 
-              SET ultimo_rpm = ?, ultima_temperatura_motor = ?, ultimo_nivel_combustivel = ?, ultima_tensao_bateria = ?,
-                  ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = ?,
-                  sincronizado_em = datetime('now')
-              WHERE id = ?`,
-        params: [
-          metricas.rpm,
-          metricas.temperatura_motor,
-          metricas.nivel_tanque_pct,
-          metricas.tensao_v,
-          p.latitude,
-          p.longitude,
-          metricas.velocidade,
-          p.rumo || 0,
-          p.ignicao ? 1 : 0,
-          p.veiculo_id
-        ]
-      });
+      // 2. Atualizar em veiculos: Se celular, atualiza apenas localização e velocidade reais
+      if (isCelular) {
+        statements.push({
+          sql: `UPDATE veiculos 
+                SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = ?,
+                    sincronizado_em = datetime('now')
+                WHERE id = ?`,
+          params: [
+            p.latitude,
+            p.longitude,
+            p.velocidade,
+            p.rumo || 0,
+            p.ignicao ? 1 : 0,
+            p.veiculo_id
+          ]
+        });
+      } else {
+        statements.push({
+          sql: `UPDATE veiculos 
+                SET ultimo_rpm = ?, ultima_temperatura_motor = ?, ultimo_nivel_combustivel = ?, ultima_tensao_bateria = ?,
+                    ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = ?,
+                    sincronizado_em = datetime('now')
+                WHERE id = ?`,
+          params: [
+            metricas?.rpm ?? 700,
+            metricas?.temperatura_motor ?? 85,
+            metricas?.nivel_tanque_pct ?? 68,
+            metricas?.tensao_v ?? 14.1,
+            p.latitude,
+            p.longitude,
+            p.velocidade,
+            p.rumo || 0,
+            p.ignicao ? 1 : 0,
+            p.veiculo_id
+          ]
+        });
+      }
     });
 
     if (this.isConfigured) {
@@ -2796,6 +2837,59 @@ export class D1ApiClient {
       localDb.adicionarPontoHistorico(p);
     });
 
+    return true;
+  }
+
+  /**
+   * Envia uma coordenada GPS real diretamente para o D1 e atualiza localização do veículo
+   */
+  public async enviarPosicaoReal(dados: {
+    veiculo_id: string | number;
+    latitude: number;
+    longitude: number;
+    velocidade?: number;
+    rumo?: number;
+    origem?: 'celular' | 'obd_bluetooth' | 'obd_4g' | string;
+    precisao?: number;
+    ignicao?: number | boolean;
+    motorista_id?: string | number | null;
+    motorista_nome?: string | null;
+  }): Promise<boolean> {
+    const {
+      veiculo_id,
+      latitude,
+      longitude,
+      velocidade = 0,
+      rumo = 0,
+      origem = 'celular',
+      precisao,
+      ignicao = 1,
+      motorista_id,
+      motorista_nome
+    } = dados;
+
+    const agoraIso = new Date().toISOString();
+    const pontoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+    const isCelular = origem === 'celular';
+
+    await this.atualizarLocalizacaoVeiculo(veiculo_id, latitude, longitude, velocidade, rumo);
+
+    const ponto: PontoOfflineFila = {
+      id: pontoId,
+      veiculo_id,
+      motorista_id: motorista_id || null,
+      motorista_nome: motorista_nome || null,
+      latitude,
+      longitude,
+      velocidade,
+      rumo,
+      precisao,
+      ignicao: ignicao ? 1 : 0,
+      capturado_em: agoraIso,
+      fonte_dado: isCelular ? 'celular' : 'obd_bluetooth'
+    };
+
+    await this.salvarLotePosicoes([ponto]);
     return true;
   }
 
@@ -2944,3 +3038,4 @@ export class D1ApiClient {
 }
 
 export const d1Api = D1ApiClient.getInstance();
+export const enviarPosicaoReal = (dados: Parameters<typeof d1Api.enviarPosicaoReal>[0]) => d1Api.enviarPosicaoReal(dados);

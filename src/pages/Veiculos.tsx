@@ -393,15 +393,17 @@ export const Veiculos: React.FC = () => {
                       <span className="text-[10px] text-slate-500 uppercase block font-semibold">Temp. ECU</span>
                       <strong
                         className={`text-xs font-mono ${
-                          v.ultima_temperatura_motor > 100 ? 'text-red-400' : 'text-emerald-400'
+                          v.ultima_temperatura_motor != null && v.ultima_temperatura_motor > 100 ? 'text-red-400' : 'text-emerald-400'
                         }`}
                       >
-                        {v.ultima_temperatura_motor} °C
+                        {v.ultima_temperatura_motor != null ? `${v.ultima_temperatura_motor} °C` : '--'}
                       </strong>
                     </div>
                     <div>
                       <span className="text-[10px] text-slate-500 uppercase block font-semibold">Bateria</span>
-                      <strong className="text-xs font-mono text-white">{v.ultima_tensao_bateria} V</strong>
+                      <strong className="text-xs font-mono text-white">
+                        {v.ultima_tensao_bateria != null ? `${v.ultima_tensao_bateria} V` : '--'}
+                      </strong>
                     </div>
                   </div>
 
