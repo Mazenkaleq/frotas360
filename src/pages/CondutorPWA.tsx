@@ -101,6 +101,8 @@ export const CondutorPWA: React.FC = () => {
   // Telemetria & Rastreamento
   const [trackerState, setTrackerState] = useState<TrackerState>(gpsTrackerService.getState());
   const [obdData, setObdData] = useState<ObdTelemetria>(obdBluetoothService.getTelemetria());
+  const [velocidade, setVelocidade] = useState<number>(0);
+  const watchIdRef = useRef<number | null>(null);
 
   // 1. Escuta do evento nativo beforeinstallprompt
   useEffect(() => {
@@ -116,9 +118,15 @@ export const CondutorPWA: React.FC = () => {
   useEffect(() => {
     const unsubGps = gpsTrackerService.subscribe((state) => {
       setTrackerState(state);
+      if (state.lastPoint && typeof state.lastPoint.velocidade === 'number') {
+        setVelocidade(state.lastPoint.velocidade);
+      }
     });
     const unsubObd = obdBluetoothService.subscribe((telemetria) => {
       setObdData(telemetria);
+      if (telemetria.velocidade > 0) {
+        setVelocidade(telemetria.velocidade);
+      }
     });
     return () => {
       unsubGps();
@@ -207,40 +215,83 @@ export const CondutorPWA: React.FC = () => {
     return () => clearInterval(interval);
   }, [sessaoAtiva]);
 
-  // 5. Rastreamento e persistência contínua de telemetria no D1 a cada 8 segundos durante o turno
+  // 5. Rastreamento e persistência contínua de telemetria no D1 e CCO via watchPosition durante o turno
   useEffect(() => {
-    if (!sessaoAtiva || !veiculoAtivo || !motorista) return;
-
-    const intervalTelemetria = setInterval(() => {
-      if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
-        navigator.geolocation.getCurrentPosition(
-          async (pos) => {
-            const { latitude, longitude, speed, heading, accuracy } = pos.coords;
-            const velKmH = speed ? Math.round(speed * 3.6) : 0;
-            try {
-              await d1Api.enviarPosicaoReal({
-                veiculo_id: veiculoAtivo.id,
-                latitude,
-                longitude,
-                velocidade: velKmH,
-                rumo: heading || 0,
-                origem: veiculoAtivo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
-                precisao: Math.round(accuracy),
-                motorista_id: motorista.id,
-                motorista_nome: motorista.nome
-              });
-            } catch (e) {
-              console.warn('[CondutorPWA] Falha no intervalo GPS para D1:', e);
-            }
-          },
-          (err) => console.warn('[CondutorPWA] Erro intervalo GPS:', err.message),
-          { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
-        );
+    if (!sessaoAtiva || !veiculoAtivo || !motorista) {
+      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
       }
-    }, 8000);
+      setVelocidade(0);
+      return;
+    }
 
-    return () => clearInterval(intervalTelemetria);
-  }, [sessaoAtiva, veiculoAtivo, motorista]);
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      console.warn('[CondutorPWA] Geolocalização não suportada no aparelho.');
+      return;
+    }
+
+    console.log('[CondutorPWA] Ativando watchPosition contínuo para a viatura:', veiculoAtivo.placa);
+
+    const watchId = navigator.geolocation.watchPosition(
+      async (position) => {
+        // 1. Sempre extrair e atualizar a velocidade na tela imediatamente:
+        const rawSpeed = position.coords.speed; // metros por segundo
+        const speedKmH = (rawSpeed !== null && !isNaN(rawSpeed) && rawSpeed > 0) 
+          ? Math.round(rawSpeed * 3.6) 
+          : 0;
+
+        // Atualiza o estado da UI imediatamente (velocímetro na tela do celular)
+        setVelocidade(speedKmH);
+
+        const { latitude, longitude, heading, accuracy } = position.coords;
+
+        // Atualiza a viatura ativa na memória da tela para refletir velocidade e coordenadas
+        setVeiculoAtivo(prev => prev ? {
+          ...prev,
+          ultima_latitude: latitude,
+          ultima_longitude: longitude,
+          ultima_velocidade: speedKmH,
+          ultimo_rumo: heading || 0,
+          ultima_atualizacao: 'Agora'
+        } : null);
+
+        // 2. Transmissão contínua em tempo real para o Cloudflare D1 e CCO
+        try {
+          await d1Api.enviarPosicaoReal({
+            veiculo_id: veiculoAtivo.id,
+            latitude,
+            longitude,
+            velocidade: speedKmH,
+            rumo: heading || 0,
+            origem: veiculoAtivo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
+            precisao: Math.round(accuracy),
+            motorista_id: motorista.id,
+            motorista_nome: motorista.nome
+          });
+        } catch (e) {
+          console.warn('[CondutorPWA] Falha ao transmitir posição real para o CCO:', e);
+        }
+      },
+      (err) => {
+        console.warn('[CondutorPWA] Erro no watchPosition:', err.message);
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 0
+      }
+    );
+
+    watchIdRef.current = watchId;
+
+    return () => {
+      if (watchId !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+      watchIdRef.current = null;
+    };
+  }, [sessaoAtiva?.id, veiculoAtivo?.id, motorista?.id]);
 
   // Limpeza de scanner ao desmontar
   useEffect(() => {
@@ -571,6 +622,12 @@ export const CondutorPWA: React.FC = () => {
       await d1Api.finalizarTurno(veiculoAtivo.id);
       gpsTrackerService.stopTracking();
 
+      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      setVelocidade(0);
+
       // 4. Retorna de imediato ao ESTADO A
       setSessaoAtiva(null);
       setVeiculoAtivo(null);
@@ -893,7 +950,7 @@ export const CondutorPWA: React.FC = () => {
                     <Gauge className="w-3 h-3 text-cyan-400" /> Velocidade
                   </span>
                   <div className="font-mono text-2xl font-black text-white mt-0.5">
-                    {trackerState.lastPoint?.velocidade ?? obdData.velocidade ?? 0}
+                    {velocidade}
                     <span className="text-xs font-normal text-slate-400 ml-1">km/h</span>
                   </div>
                 </div>

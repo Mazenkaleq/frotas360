@@ -327,48 +327,28 @@ class GpsTrackerService {
     const currentLat = pos.coords.latitude;
     const currentLng = pos.coords.longitude;
     const now = Date.now();
-    const rawSpeedKmH = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0;
+    const rawSpeed = pos.coords.speed;
+    const speedKmH = (rawSpeed !== null && !isNaN(rawSpeed) && rawSpeed > 0) 
+      ? Math.round(rawSpeed * 3.6) 
+      : 0;
 
-    let velocidadeKmH = rawSpeedKmH;
+    let velocidadeKmH = speedKmH;
 
-    // Filtro de Segurança 2: Modalidade Celular Puro (GPS)
-    if (this.fonteDado === 'celular') {
-      // A. Descarte de oscilações (GPS drift): velocidades < 4 km/h são descartadas como passos internos
-      if (rawSpeedKmH < 4) {
-        velocidadeKmH = 0;
-      }
-
-      // B. Auto-pause por inatividade (parado no mesmo raio geográfico por mais de 10 minutos)
-      if (this.lastMovementLat !== null && this.lastMovementLng !== null) {
-        const distFromLastMove = calcularDistanciaMetros(this.lastMovementLat, this.lastMovementLng, currentLat, currentLng);
-        if (distFromLastMove >= 15 || velocidadeKmH >= 4) {
-          // Deslocamento real do veículo detectado (>15 metros ou >4 km/h)
-          this.lastMovementTime = now;
-          this.lastMovementLat = currentLat;
-          this.lastMovementLng = currentLng;
-          if (this.pauseReason === 'inatividade_gps') {
-            this.isPaused = false;
-            this.pauseReason = null;
-            console.log('🚗 [GpsTrackerService] Veículo retomou movimento. Auto-pause cancelado.');
-          }
-        } else {
-          // Permanece no mesmo raio geográfico
-          const tempoParadoMs = now - this.lastMovementTime;
-          if (tempoParadoMs >= 10 * 60 * 1000) { // 10 minutos
-            if (!this.isPaused) {
-              this.isPaused = true;
-              this.pauseReason = 'inatividade_gps';
-              this.notify();
-              console.warn('⏸️ [GpsTrackerService] Auto-pause por inatividade: 10 minutos no mesmo raio. Envio congelado.');
-            }
-            return; // Congela o envio de novas posições
-          }
-        }
-      } else {
+    if (this.lastMovementLat !== null && this.lastMovementLng !== null) {
+      const distFromLastMove = calcularDistanciaMetros(this.lastMovementLat, this.lastMovementLng, currentLat, currentLng);
+      if (distFromLastMove >= 10 || velocidadeKmH >= 3) {
         this.lastMovementTime = now;
         this.lastMovementLat = currentLat;
         this.lastMovementLng = currentLng;
+        if (this.pauseReason === 'inatividade_gps') {
+          this.isPaused = false;
+          this.pauseReason = null;
+        }
       }
+    } else {
+      this.lastMovementTime = now;
+      this.lastMovementLat = currentLat;
+      this.lastMovementLng = currentLng;
     }
 
     this.gpsError = null;
@@ -423,6 +403,8 @@ class GpsTrackerService {
       capturado_em: capturadoEmIso,
       fonte_dado: this.fonteDado
     };
+
+    this.lastPoint = ponto;
 
     const isDeslocamentoReal = (velocidadeKmH >= 3) && (pos.coords.accuracy < 25);
 

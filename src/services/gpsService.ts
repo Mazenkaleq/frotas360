@@ -37,14 +37,17 @@ export function iniciarRastreioContinuo(
 
   const watchId = navigator.geolocation.watchPosition(
     async (position) => {
-      const { latitude, longitude, speed, heading, accuracy } = position.coords;
-      const velKmH = speed ? Math.round(speed * 3.6) : 0;
+      const { latitude, longitude, heading, accuracy } = position.coords;
+      const rawSpeed = position.coords.speed;
+      const speedKmH = (rawSpeed !== null && !isNaN(rawSpeed) && rawSpeed > 0) 
+        ? Math.round(rawSpeed * 3.6) 
+        : 0;
 
       const payload: PosicaoRealPayload = {
         veiculo_id,
         latitude,
         longitude,
-        velocidade: velKmH,
+        velocidade: speedKmH,
         rumo: heading || 0,
         origem: 'celular',
         precisao: Math.round(accuracy)
