@@ -80,6 +80,13 @@ export const CondutorPWA: React.FC = () => {
   // Banner PWA de Instalação na Tela Inicial
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [showInstallBanner, setShowInstallBanner] = useState<boolean>(false);
+  const [modalInstrucoesInstalacao, setModalInstrucoesInstalacao] = useState<boolean>(false);
+
+  const isStandalone = typeof window !== 'undefined' && (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as any).standalone === true ||
+    document.referrer.includes('android-app://')
+  );
 
   // Sessão Ativa de Viatura
   const [sessaoAtiva, setSessaoAtiva] = useState<SessaoViatura | null>(null);
@@ -107,6 +114,9 @@ export const CondutorPWA: React.FC = () => {
 
   // 1. Banner nativo de instalação PWA (beforeinstallprompt)
   useEffect(() => {
+    if (!isStandalone) {
+      setShowInstallBanner(true);
+    }
     const handleBeforeInstall = (e: any) => {
       e.preventDefault();
       setDeferredPrompt(e);
@@ -114,7 +124,7 @@ export const CondutorPWA: React.FC = () => {
     };
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
     return () => window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
-  }, []);
+  }, [isStandalone]);
 
   // 2. Subscrição aos serviços de GPS Tracker e OBD2 Bluetooth
   useEffect(() => {
@@ -256,17 +266,19 @@ export const CondutorPWA: React.FC = () => {
   // Instalar PWA
   const handleInstalarPwa = async () => {
     if (deferredPrompt) {
-      deferredPrompt.prompt();
-      const { outcome } = await deferredPrompt.userChoice;
-      if (outcome === 'accepted') {
-        setShowInstallBanner(false);
+      try {
+        deferredPrompt.prompt();
+        const { outcome } = await deferredPrompt.userChoice;
+        if (outcome === 'accepted') {
+          setShowInstallBanner(false);
+        }
+        setDeferredPrompt(null);
+        return;
+      } catch (e) {
+        console.warn('Erro ao disparar prompt nativo:', e);
       }
-      setDeferredPrompt(null);
-    } else {
-      alert(
-        'Para instalar este app na tela inicial:\n• Android/Chrome: Toque nos 3 pontinhos e selecione "Adicionar à tela inicial"\n• iPhone/Safari: Toque no botão Compartilhar e selecione "Adicionar à Tela de Início"'
-      );
     }
+    setModalInstrucoesInstalacao(true);
   };
 
   // Iniciar Leitor de Câmera com html5-qrcode
@@ -615,13 +627,25 @@ export const CondutorPWA: React.FC = () => {
             </div>
           </div>
 
-          <button
-            onClick={handleLogout}
-            title="Sair do PWA"
-            className="p-2 text-slate-400 hover:text-rose-400 rounded-lg hover:bg-slate-800 transition"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            {!isStandalone && (
+              <button
+                onClick={handleInstalarPwa}
+                title="Instalar Aplicativo na Tela Inicial"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold transition active:scale-95 shadow-sm"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Instalar App</span>
+              </button>
+            )}
+            <button
+              onClick={handleLogout}
+              title="Sair do PWA"
+              className="p-2 text-slate-400 hover:text-rose-400 rounded-lg hover:bg-slate-800 transition"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Status de Conectividade em Barra Delgada */}
@@ -1080,6 +1104,54 @@ export const CondutorPWA: React.FC = () => {
               className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider rounded-xl shadow-lg transition"
             >
               Concluir & Liberar Tela
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 6. MODAL DE INSTRUÇÕES DE INSTALAÇÃO PWA STANDALONE */}
+      {modalInstrucoesInstalacao && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 animate-fade-in">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-4 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto shadow-inner">
+              <Smartphone className="w-7 h-7" />
+            </div>
+
+            <div>
+              <h3 className="text-base font-black text-white">Instalar Frotas 360 Condutor</h3>
+              <p className="text-xs text-slate-400 mt-1">
+                Abra o aplicativo em modo tela cheia nativo, sem barra de navegação do browser:
+              </p>
+            </div>
+
+            <div className="bg-slate-950 rounded-2xl p-4 border border-slate-800 space-y-3 text-xs text-left">
+              <div className="space-y-1">
+                <span className="text-emerald-400 font-bold block">No Android / Google Chrome:</span>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  Toque nos <strong>três pontinhos (⋮)</strong> no canto superior do navegador e selecione <strong>"Instalar aplicativo"</strong> ou <strong>"Adicionar à tela inicial"</strong>.
+                </p>
+              </div>
+
+              <div className="pt-2 border-t border-slate-800 space-y-1">
+                <span className="text-cyan-400 font-bold block">No iPhone / Apple Safari:</span>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  Toque no botão de <strong>Compartilhar (⎋)</strong> na barra inferior do Safari e escolha a opção <strong>"Adicionar à Tela de Início" (⊞)</strong>.
+                </p>
+              </div>
+
+              <div className="pt-2 border-t border-slate-800 space-y-1">
+                <span className="text-slate-400 font-bold block">No Computador (Chrome / Edge):</span>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  Clique no ícone de <strong>instalação (⊕)</strong> localizado no canto direito da barra de endereços.
+                </p>
+              </div>
+            </div>
+
+            <button
+              onClick={() => setModalInstrucoesInstalacao(false)}
+              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider rounded-xl shadow-lg transition"
+            >
+              Entendido
             </button>
           </div>
         </div>

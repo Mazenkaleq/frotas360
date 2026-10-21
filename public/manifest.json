@@ -2,10 +2,13 @@
   "name": "Frotas 360 Condutor",
   "short_name": "F360 Condutor",
   "description": "Módulo PWA para condutores de campo com leitura por QR Code e telemetria inteligente.",
+  "id": "/condutor",
   "start_url": "/condutor",
+  "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "background_color": "#0b0f17",
-  "theme_color": "#10b981",
+  "theme_color": "#0b0f17",
   "orientation": "portrait-primary",
   "icons": [
     {
