@@ -641,6 +641,7 @@ class LocalD1Database {
       v.device_uuid_ativo = deviceUuid;
       v.turno_iniciado_em = new Date().toISOString();
       v.status_operacional = 'em_transito';
+      v.status = 'ativo';
       v.ultima_ignicao = 1;
       this.save('frotas360_veiculos_v2', this.veiculos);
       return v;
@@ -1607,6 +1608,7 @@ export class D1ApiClient {
           tipo_combustivel = ?, numero_patrimonio = ?, patrimonio_numero = ?,
           departamento_id = ?, motorista_id = ?, motorista_padrao_id = ?,
           tipo_fonte_rastreamento = ?, fonte_dado = ?, dispositivo_id = COALESCE(?, dispositivo_id, 'celular'),
+          status = 'ativo',
           sincronizado_em = datetime('now')
         WHERE id = ?;
       `;
@@ -1673,7 +1675,8 @@ export class D1ApiClient {
       motorista_id: motoristaId,
       tipo_fonte_rastreamento: tipoFonte,
       fonte_dado: fonteDado,
-      dispositivo_id: dispositivoId || 'celular'
+      dispositivo_id: dispositivoId || 'celular',
+      status: 'ativo'
     });
     return true;
   }
@@ -1718,6 +1721,7 @@ export class D1ApiClient {
           UPDATE veiculos SET 
             motorista_id = ?, 
             status_operacional = 'em_transito', 
+            status = 'ativo',
             ultima_ignicao = 1,
             ultima_atualizacao = datetime('now')
           WHERE id = ?;

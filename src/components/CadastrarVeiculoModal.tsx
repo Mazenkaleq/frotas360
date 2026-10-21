@@ -61,7 +61,6 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
   const [nomeBluetooth, setNomeBluetooth] = useState('OBDII');
   const [usoCompartilhado, setUsoCompartilhado] = useState(true);
   const [deviceUuid, setDeviceUuid] = useState(() => `DEV-${Math.random().toString(36).substring(2, 8).toUpperCase()}`);
-  const [habilitarGpsImediato, setHabilitarGpsImediato] = useState(false);
   const [imei, setImei] = useState('');
   const [modeloHardware, setModeloHardware] = useState('Teltonika FMB920 4G');
   const [operadoraChip, setOperadoraChip] = useState('Vivo M2M 4G LTE');
@@ -157,6 +156,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
     try {
       setSalvando(true);
 
+      const tipoFonteFinal = (usoCompartilhado || tipoFonte === 'celular') ? 'celular' : tipoFonte;
       const veiculoPayload: Partial<Veiculo> = {
         tenant_id: targetTid,
         placa: placa.toUpperCase().trim(),
@@ -168,35 +168,36 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         numero_patrimonio: tipoConta === 'governo' ? numeroPatrimonio.trim() || null : null,
         departamento_id: tipoConta !== 'particular' ? departamentoId || null : null,
         motorista_id: tipoConta !== 'particular' ? motoristaId || null : null,
-        status_operacional: 'parado_ligado',
-        tipo_fonte_rastreamento: tipoFonte,
-        fonte_dado: tipoFonte === 'obd_bluetooth' ? 'obd_bluetooth' : (tipoFonte === 'celular' ? 'celular' : 'obd2'),
-        precisao_gps: tipoFonte === 'celular' ? 5 : (tipoFonte === 'obd_bluetooth' ? 4 : 2),
+        status: 'ativo',
+        status_operacional: veiculoParaEditar?.status_operacional || 'desligado',
+        tipo_fonte_rastreamento: tipoFonteFinal,
+        fonte_dado: tipoFonteFinal === 'obd_bluetooth' ? 'obd_bluetooth' : (tipoFonteFinal === 'celular' ? 'celular' : 'obd2'),
+        precisao_gps: tipoFonteFinal === 'celular' ? 5 : (tipoFonteFinal === 'obd_bluetooth' ? 4 : 2),
         capturado_em: new Date().toISOString(),
-        ultima_velocidade: 0,
+        ultima_velocidade: veiculoParaEditar?.ultima_velocidade || 0,
         ultima_temperatura_motor: 84.0,
         ultima_tensao_bateria: 14.2,
-        odometro_km: 0,
-        nome_bluetooth: tipoFonte === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : null,
+        odometro_km: veiculoParaEditar?.odometro_km || 0,
+        nome_bluetooth: tipoFonteFinal === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : null,
         uso_compartilhado: usoCompartilhado ? 1 : 0
       };
 
       const dispositivoPayload: Partial<DispositivoRastreador> | undefined = incluirRastreador ? {
         tenant_id: targetTid,
-        tipo_fonte: tipoFonte,
-        nome_bluetooth: tipoFonte === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : undefined,
-        device_uuid: tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth' ? undefined : deviceUuid.trim(),
-        imei: tipoFonte === 'obd_bluetooth' 
+        tipo_fonte: tipoFonteFinal,
+        nome_bluetooth: tipoFonteFinal === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : undefined,
+        device_uuid: tipoFonteFinal === 'celular' || tipoFonteFinal === 'obd_bluetooth' ? undefined : deviceUuid.trim(),
+        imei: tipoFonteFinal === 'obd_bluetooth' 
           ? `BT-${(nomeBluetooth.trim() || 'OBDII').toUpperCase()}` 
-          : (tipoFonte === 'celular' ? `CEL-COMPARTILHADO` : imei.trim()),
-        modelo_hardware: tipoFonte === 'obd_bluetooth'
+          : (tipoFonteFinal === 'celular' ? `CEL-COMPARTILHADO` : imei.trim()),
+        modelo_hardware: tipoFonteFinal === 'obd_bluetooth'
           ? `OBD2 Bluetooth ELM327 (${nomeBluetooth.trim() || 'OBDII'})`
-          : (tipoFonte === 'celular' ? 'Celular GPS (PWA Compartilhado)' : modeloHardware),
-        operadora: tipoFonte === 'obd_bluetooth'
+          : (tipoFonteFinal === 'celular' ? 'Celular GPS (PWA Compartilhado)' : modeloHardware),
+        operadora: tipoFonteFinal === 'obd_bluetooth'
           ? 'Bluetooth BLE / Smartphone'
-          : (tipoFonte === 'celular' ? 'Dados Móveis Smartphone' : operadoraChip),
-        protocolo: (tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth') ? 'pwa_gps' : protocolo,
-        porta_servidor: (tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth') ? 443 : (protocolo === 'teltonika' ? 5027 : protocolo === 'gt06' ? 5023 : 5011)
+          : (tipoFonteFinal === 'celular' ? 'Dados Móveis Smartphone' : operadoraChip),
+        protocolo: (tipoFonteFinal === 'celular' || tipoFonteFinal === 'obd_bluetooth') ? 'pwa_gps' : protocolo,
+        porta_servidor: (tipoFonteFinal === 'celular' || tipoFonteFinal === 'obd_bluetooth') ? 443 : (protocolo === 'teltonika' ? 5027 : protocolo === 'gt06' ? 5023 : 5011)
       } : undefined;
 
       if (veiculoParaEditar) {
@@ -213,22 +214,6 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
       }
 
       const resultado = await d1Api.cadastrarVeiculoComRastreador(veiculoPayload, dispositivoPayload);
-
-      // Se solicitado rastreamento imediato pelo smartphone atual
-      if (incluirRastreador && (tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth' || tipoFonte === 'hibrido') && habilitarGpsImediato) {
-        try {
-          const resGps = await gpsTrackerService.startTracking(resultado.veiculo.id, {
-            tipoFonte,
-            nomeBluetooth
-          });
-          if (!resGps.success && resGps.error) {
-            console.warn('[Modal] Aviso ao iniciar GPS celular:', resGps.error);
-          }
-        } catch (e) {
-          console.warn('[Modal] Erro ao iniciar GPS celular:', e);
-        }
-      }
-
       await inicializar();
 
       const tipoNome = tipoFonte === 'celular' 
@@ -567,18 +552,6 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
                         </span>
                       </div>
                     </label>
-
-                    <div className="flex items-center justify-between pt-1">
-                      <label className="flex items-center gap-2 text-xs text-sky-200 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={habilitarGpsImediato}
-                          onChange={e => setHabilitarGpsImediato(e.target.checked)}
-                          className="rounded border-sky-400 text-sky-500 focus:ring-0"
-                        />
-                        <span>Assumir viatura e iniciar rastreamento neste aparelho agora</span>
-                      </label>
-                    </div>
 
                     <p className="text-[11px] text-sky-300/80">
                       💡 <strong>Tolerância Offline:</strong> O celular armazena os pontos em fila local mesmo em áreas rurais ou sem sinal e sincroniza tudo com o Cloudflare D1 assim que a conexão retornar.

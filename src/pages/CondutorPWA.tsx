@@ -182,7 +182,10 @@ export const CondutorPWA: React.FC = () => {
           }
 
           // Pré-carrega veículos do tenant para contingência
-          const todosVeics = await d1Api.getVeiculos(undefined, motAuth.tenant_id || activeTenant?.id);
+          let todosVeics = await d1Api.getVeiculos(undefined, motAuth.tenant_id || activeTenant?.id);
+          if (!todosVeics || todosVeics.length === 0) {
+            todosVeics = await d1Api.getVeiculos();
+          }
           setVeiculosDisponiveis(todosVeics || []);
         }
       } catch (err: any) {
@@ -433,10 +436,18 @@ export const CondutorPWA: React.FC = () => {
     }
 
     const veics = await d1Api.getVeiculos(undefined, motorista?.tenant_id);
-    const encontrado = veics.find(v => 
+    let encontrado = veics.find(v => 
       (veicId && String(v.id) === String(veicId)) ||
       (placa && v.placa.toUpperCase() === placa)
     );
+
+    if (!encontrado) {
+      const todos = await d1Api.getVeiculos();
+      encontrado = todos.find(v => 
+        (veicId && String(v.id) === String(veicId)) ||
+        (placa && v.placa.toUpperCase() === placa)
+      );
+    }
 
     if (encontrado) {
       await assumirViaturaOperacional(encontrado);
@@ -455,17 +466,19 @@ export const CondutorPWA: React.FC = () => {
       return;
     }
 
-    // REGRA DE NÃO DUPLICIDADE 2: Se a viatura lida já estiver a ser conduzida por outro motorista com sessão ativa
+    // REGRA DE NÃO DUPLICIDADE 2: Se a viatura lida já estiver com sessão ativa de outro condutor
     try {
       const sessaoExistente = await d1Api.getSessaoAtivaVeiculo(veiculo.id);
       if (sessaoExistente && sessaoExistente.status === 'ativo' && String(sessaoExistente.motorista_id) !== String(motorista.id)) {
-        alert(`A viatura ${veiculo.placa} já está vinculada a outro condutor com sessão ativa. Não é possível emparelhar.`);
-        return;
-      }
-
-      if (veiculo.motorista_ativo_id && String(veiculo.motorista_ativo_id) !== String(motorista.id)) {
-        alert(`A viatura ${veiculo.placa} está em condução por ${veiculo.motorista_ativo_nome || 'outro motorista'}. Liberação pendente no CCO.`);
-        return;
+        const liberarAnterior = confirm(`A viatura ${veiculo.placa} possui uma sessão anterior em aberto. Deseja assumir a viatura e iniciar seu turno agora?`);
+        if (liberarAnterior) {
+          await d1Api.encerrarSessaoViatura(sessaoExistente.id, {
+            status: 'finalizado',
+            finalizado_em: new Date().toISOString()
+          });
+        } else {
+          return;
+        }
       }
     } catch (checkErr) {
       console.warn('Aviso ao verificar duplicidade de viatura:', checkErr);
