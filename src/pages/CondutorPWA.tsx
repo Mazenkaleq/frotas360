@@ -260,76 +260,45 @@ export const CondutorPWA: React.FC = () => {
     console.log('[CondutorPWA] Ativando watchPosition contínuo para a viatura:', veiculoAtivo.placa, 'Velocidade Mínima de Corte:', velMinimaConfig);
 
     const watchId = navigator.geolocation.watchPosition(
-      async (position) => {
-        // 1. Sempre extrair e atualizar a velocidade na tela imediatamente:
-        const rawSpeed = position.coords.speed; // metros por segundo
-        const speedKmH = (rawSpeed !== null && !isNaN(rawSpeed) && rawSpeed > 0) 
-          ? Number((rawSpeed * 3.6).toFixed(1)) 
-          : 0.0;
+      async (pos) => {
+        const { latitude, longitude, speed, heading } = pos.coords;
+        const velKmH = speed && !isNaN(speed) && speed > 0 ? Math.round(speed * 3.6) : 0;
+        
+        // Atualiza a velocidade instantânea no ecrã do telemóvel
+        setVelocidade(velKmH);
 
-        // Atualiza o estado da UI imediatamente (velocímetro na tela do celular)
-        setVelocidade(speedKmH);
-
-        const { latitude, longitude, heading, accuracy } = position.coords;
-
-        // Calcula deslocamento em metros em relação à última coordenada gravada
-        let deslocamentoMetros = 0;
-        if (ultimaPosicaoGravadaRef.current) {
-          deslocamentoMetros = calcularDistanciaMetros(
-            ultimaPosicaoGravadaRef.current.lat,
-            ultimaPosicaoGravadaRef.current.lng,
-            latitude,
-            longitude
-          );
-        } else {
-          deslocamentoMetros = 999; // Primeiro ponto do turno
-        }
-
-        const deveGravarHistorico = (speedKmH >= velMinimaConfig) || (deslocamentoMetros >= 10);
-        const statusOperacional = deveGravarHistorico ? 'em_transito' : 'parado_ligado';
-
-        if (deveGravarHistorico) {
-          ultimaPosicaoGravadaRef.current = { lat: latitude, lng: longitude };
-        }
+        const statusOperacional = velKmH >= 2 ? 'em_transito' : 'parado_ligado';
 
         // Atualiza a viatura ativa na memória da tela para refletir velocidade, coordenadas e status
         setVeiculoAtivo(prev => prev ? {
           ...prev,
           ultima_latitude: latitude,
           ultima_longitude: longitude,
-          ultima_velocidade: speedKmH,
+          ultima_velocidade: velKmH,
           ultimo_rumo: heading || 0,
           status_operacional: statusOperacional,
           ultima_atualizacao: 'Agora'
         } : null);
 
-        // 2. Transmissão contínua em tempo real para o Cloudflare D1 e CCO
+        // Envia o pacote de telemetria para a API D1
         try {
-          await d1Api.enviarPosicaoReal({
+          await d1Api.enviarTelemetriaPosicao({
             veiculo_id: veiculoAtivo.id,
+            tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
+            motorista_id: motorista.id,
             latitude,
             longitude,
-            velocidade: speedKmH,
+            velocidade: velKmH,
             rumo: heading || 0,
-            origem: veiculoAtivo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
-            precisao: Math.round(accuracy),
-            motorista_id: motorista.id,
-            motorista_nome: motorista.nome,
-            velocidade_minima: velMinimaConfig,
-            forcar_historico: deveGravarHistorico
+            ignicao: 1,
+            status_operacional: statusOperacional
           });
-        } catch (e) {
-          console.warn('[CondutorPWA] Falha ao transmitir posição real para o CCO:', e);
+        } catch (err) {
+          console.error('Erro de GPS no telemóvel:', err);
         }
       },
-      (err) => {
-        console.warn('[CondutorPWA] Erro no watchPosition:', err.message);
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: 10000,
-        maximumAge: 0
-      }
+      (err) => console.error('Erro de GPS no telemóvel:', err),
+      { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
     );
 
     watchIdRef.current = watchId;
@@ -613,18 +582,17 @@ export const CondutorPWA: React.FC = () => {
         || Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${veiculo.id}`) : null) 
         || 2.0;
 
-      // Persiste latitude e longitude reais imediatamente no D1
-      await d1Api.enviarPosicaoReal({
+      // Persiste telemetria de posição inicial imediatamente no D1
+      await d1Api.enviarTelemetriaPosicao({
         veiculo_id: veiculo.id,
+        tenant_id: veiculo.tenant_id || motorista.tenant_id,
+        motorista_id: motorista.id,
         latitude: lat,
         longitude: lng,
         velocidade: velKmH,
-        rumo: heading,
-        origem: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
-        motorista_id: motorista.id,
-        motorista_nome: motorista.nome,
-        velocidade_minima: velMinimaVeiculo,
-        forcar_historico: true
+        rumo: heading || 0,
+        ignicao: 1,
+        status_operacional: velKmH >= 2 ? 'em_transito' : 'parado_ligado'
       });
 
       setSessaoAtiva(novaSessao);
@@ -710,15 +678,17 @@ export const CondutorPWA: React.FC = () => {
         velocidade_maxima: 60
       };
 
-      await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
-      await d1Api.finalizarTurno(veiculoAtivo.id);
-      gpsTrackerService.stopTracking();
-
       if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
       }
       setVelocidade(0);
+
+      // Dispara o encerramento do turno do condutor e marca viatura como desligada no D1
+      await d1Api.encerrarTurnoCondutor(veiculoAtivo.id, motorista.id);
+      await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
+      await d1Api.finalizarTurno(veiculoAtivo.id);
+      gpsTrackerService.stopTracking();
 
       // 4. Retorna de imediato ao ESTADO A
       setSessaoAtiva(null);

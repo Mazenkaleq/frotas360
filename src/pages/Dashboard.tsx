@@ -131,16 +131,14 @@ export const Dashboard: React.FC = () => {
 
           let statusOperacional: 'em_transito' | 'parado_ligado' | 'desligado' | 'sem_comunicacao' = 'desligado';
 
-          if (semComunicacao) {
-            statusOperacional = 'sem_comunicacao'; // 🔴 Vermelho (> 3 minutos sem comunicação)
-          } else if (temSessao) {
-            if (vel > 2) {
-              statusOperacional = 'em_transito'; // 🟢 Verde (Em Trânsito)
-            } else {
-              statusOperacional = 'parado_ligado'; // 🟡 Amarelo (Parado Ligado)
-            }
+          if (semComunicacao || v.status_operacional === 'desligado') {
+            statusOperacional = 'desligado'; // Cinzento / offline (> 3 minutos sem comunicação ou desligado)
+          } else if (v.status_operacional === 'em_transito' || (temSessao && vel >= 2)) {
+            statusOperacional = 'em_transito'; // 🟢 Verde (Em Trânsito)
+          } else if (v.status_operacional === 'parado_ligado' || (temSessao && vel < 2)) {
+            statusOperacional = 'parado_ligado'; // 🟡 Amarelo (Parado Ligado)
           } else {
-            statusOperacional = 'desligado'; // Cinza (Desligado / Encerrado)
+            statusOperacional = 'desligado'; // Cinzento / offline
           }
 
           return {
@@ -158,8 +156,8 @@ export const Dashboard: React.FC = () => {
       }
     };
 
-    // Live polling a cada 4 segundos
-    const intervalId = setInterval(sincronizarStatusCCO, 4000);
+    // Live polling a cada 3 segundos
+    const intervalId = setInterval(sincronizarStatusCCO, 3000);
     sincronizarStatusCCO();
 
     return () => {

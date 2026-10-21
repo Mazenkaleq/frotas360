@@ -3077,6 +3077,189 @@ export class D1ApiClient {
   }
 
   /**
+   * Envia o pacote de telemetria em tempo real para o Cloudflare D1
+   * Atualiza a tabela veiculos e insere em historico_posicoes
+   */
+  public async enviarTelemetriaPosicao(dados: {
+    veiculo_id: string | number;
+    tenant_id?: string | number;
+    motorista_id?: string | number | null;
+    latitude: number;
+    longitude: number;
+    velocidade: number;
+    rumo?: number;
+    ignicao?: number;
+    status_operacional?: 'em_transito' | 'parado_ligado' | 'desligado';
+  }): Promise<boolean> {
+    const {
+      veiculo_id,
+      tenant_id,
+      motorista_id,
+      latitude,
+      longitude,
+      velocidade = 0,
+      rumo = 0,
+      ignicao = 1,
+      status_operacional = (velocidade >= 2 ? 'em_transito' : 'parado_ligado')
+    } = dados;
+
+    const sqlVeiculo = `
+      UPDATE veiculos SET
+        ultima_latitude = ?,
+        ultima_longitude = ?,
+        ultima_velocidade = ?,
+        ultimo_rumo = ?,
+        ultima_ignicao = 1,
+        status_operacional = ?,
+        motorista_id = ?,
+        ultima_atualizacao = datetime('now')
+      WHERE id = ?;
+    `;
+    const paramsVeiculo = [
+      Number(latitude),
+      Number(longitude),
+      Number(velocidade),
+      Number(rumo),
+      status_operacional,
+      motorista_id ? String(motorista_id) : null,
+      String(veiculo_id)
+    ];
+
+    const sqlHistorico = `
+      INSERT INTO historico_posicoes (
+        tenant_id, veiculo_id, dispositivo_id, latitude, longitude,
+        velocidade, rumo, ignicao, data_hora_gps, data_hora_servidor
+      ) VALUES (
+        ?, ?, 'celular', ?, ?,
+        ?, ?, 1, datetime('now'), datetime('now')
+      );
+    `;
+    const paramsHistorico = [
+      tenant_id ? String(tenant_id) : (this.getTenantAtivoId() || 'tenant-pmcv'),
+      String(veiculo_id),
+      Number(latitude),
+      Number(longitude),
+      Number(velocidade),
+      Number(rumo)
+    ];
+
+    if (this.isConfigured) {
+      try {
+        const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
+        const res = await fetch(D1_ENDPOINT, {
+          method: 'POST',
+          headers: {
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            action: 'enviarTelemetriaPosicao',
+            veiculo_id,
+            tenant_id: tenant_id || this.getTenantAtivoId(),
+            motorista_id,
+            latitude,
+            longitude,
+            velocidade,
+            rumo,
+            ignicao,
+            status_operacional
+          })
+        });
+
+        if (!res.ok) {
+          await this.batch([
+            { sql: sqlVeiculo, params: paramsVeiculo },
+            { sql: sqlHistorico, params: paramsHistorico }
+          ]);
+        }
+      } catch (err) {
+        console.warn('[D1 API] Erro ao enviar telemetria posição, mantendo persistência local:', err);
+      }
+    }
+
+    localDb.atualizarLocalizacaoVeiculo(veiculo_id, latitude, longitude, velocidade, rumo);
+    const pontoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}`;
+    localDb.adicionarPontoHistorico({
+      id: pontoId,
+      veiculo_id,
+      motorista_id: motorista_id || null,
+      latitude,
+      longitude,
+      velocidade,
+      rumo,
+      ignicao: 1,
+      capturado_em: new Date().toISOString(),
+      fonte_dado: 'celular'
+    });
+
+    return true;
+  }
+
+  /**
+   * Finaliza o turno do condutor e marca o veículo como desligado / offline
+   */
+  public async encerrarTurnoCondutor(
+    veiculoId: string | number,
+    motoristaId?: string | number | null
+  ): Promise<boolean> {
+    const sqlVeiculo = `
+      UPDATE veiculos SET
+        ultima_ignicao = 0,
+        status_operacional = 'desligado',
+        ultima_velocidade = 0,
+        ultima_atualizacao = datetime('now')
+      WHERE id = ?;
+    `;
+    const paramsVeiculo = [String(veiculoId)];
+
+    const sqlSessao = `
+      UPDATE sessoes_viatura SET
+        finalizado_em = datetime('now'),
+        status = 'finalizado'
+      WHERE veiculo_id = ? AND status = 'ativo';
+    `;
+    const paramsSessao = [String(veiculoId)];
+
+    if (this.isConfigured) {
+      try {
+        const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
+        const res = await fetch(D1_ENDPOINT, {
+          method: 'POST',
+          headers: {
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            action: 'encerrarTurnoCondutor',
+            veiculo_id: veiculoId,
+            motorista_id: motoristaId || null
+          })
+        });
+
+        if (!res.ok) {
+          await this.batch([
+            { sql: sqlVeiculo, params: paramsVeiculo },
+            { sql: sqlSessao, params: paramsSessao }
+          ]);
+        }
+      } catch (err) {
+        console.warn('[D1 API] Erro ao encerrar turno condutor no D1:', err);
+      }
+    }
+
+    localDb.finalizarTurno(veiculoId);
+    const sAtiva = localDb.getSessaoAtivaVeiculo(veiculoId);
+    if (sAtiva) {
+      localDb.encerrarSessaoViatura(sAtiva.id, {
+        status: 'finalizado',
+        finalizado_em: new Date().toISOString()
+      });
+    }
+
+    return true;
+  }
+
+  /**
    * Compara a senha digitada com a senha/hash gravada no D1.
    * Suporta texto plano ou hash SHA-256 (hexadecimal).
    */
@@ -3222,3 +3405,5 @@ export class D1ApiClient {
 
 export const d1Api = D1ApiClient.getInstance();
 export const enviarPosicaoReal = (dados: Parameters<typeof d1Api.enviarPosicaoReal>[0]) => d1Api.enviarPosicaoReal(dados);
+export const enviarTelemetriaPosicao = (dados: Parameters<typeof d1Api.enviarTelemetriaPosicao>[0]) => d1Api.enviarTelemetriaPosicao(dados);
+export const encerrarTurnoCondutor = (veiculoId: string | number, motoristaId?: string | number | null) => d1Api.encerrarTurnoCondutor(veiculoId, motoristaId);

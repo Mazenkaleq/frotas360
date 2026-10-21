@@ -644,7 +644,13 @@ export const useStore = create<AppState>((set, get) => ({
   atualizarTelemetriaSimulada: () => {
     set(state => {
       const veiculosAtualizados = state.veiculos.map(v => {
-        if (v.status_operacional !== 'em_transito') {
+        if (
+          v.status_operacional !== 'em_transito' ||
+          v.motorista_ativo_id ||
+          v.tipo_fonte_rastreamento === 'celular' ||
+          v.tipo_fonte_rastreamento === 'obd_bluetooth' ||
+          v.dispositivo_id === 'celular'
+        ) {
           return v;
         }
 

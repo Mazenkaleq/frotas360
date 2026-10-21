@@ -19,26 +19,30 @@ interface MapaCCOProps {
 function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSelecionado: boolean) {
   const statusInfo = calcularStatusConexao(veiculo);
 
-  // 🟢 Verde (Em Trânsito / Online): última atualização <= 3 min e ignição ativa
-  let corBorda = '#10b981';
-  let corFundo = '#065f46';
-  
-  if (statusInfo.status === 'online') {
-    corBorda = '#10b981';
+  // Status Operacional:
+  // - 'em_transito': marcador verde e com pulso ativo
+  // - 'parado_ligado': marcador amarelo
+  // - 'desligado' ou sem comunicação (> 3 min): marcador cinzento/offline
+  const isSemComunicacao = statusInfo.status === 'sem_sinal' || veiculo.status_operacional === 'sem_comunicacao';
+  const isEmTransito = veiculo.status_operacional === 'em_transito' && !isSemComunicacao;
+  const isParadoLigado = veiculo.status_operacional === 'parado_ligado' && !isSemComunicacao;
+
+  let corBorda = '#64748b'; // Cinzento / Offline
+  let corFundo = '#1e293b';
+
+  if (isEmTransito) {
+    corBorda = '#10b981'; // 🟢 Verde
     corFundo = '#065f46';
-  } else if (veiculo.status_operacional === 'parado_ligado') {
-    corBorda = '#f59e0b';
+  } else if (isParadoLigado) {
+    corBorda = '#f59e0b'; // 🟡 Amarelo
     corFundo = '#78350f';
-  } else if (statusInfo.status === 'sem_sinal' || veiculo.status_operacional === 'sem_comunicacao') {
-    corBorda = '#ef4444'; // Vermelho
-    corFundo = '#7f1d1d';
   } else {
-    corBorda = '#64748b'; // Cinza / Desligado
+    corBorda = '#64748b'; // Cinzento / Offline
     corFundo = '#1e293b';
   }
 
   if (temAlertaCritico) {
-    corBorda = '#ef4444'; // Vermelho pulsante
+    corBorda = '#ef4444'; // 🔴 Vermelho
     corFundo = '#7f1d1d';
   }
 
@@ -55,6 +59,14 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
           border-radius: 9999px; 
           background-color: rgba(239, 68, 68, 0.4); 
           animation: pulse 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        "></div>
+      ` : isEmTransito ? `
+        <div style="
+          position: absolute; 
+          inset: -6px; 
+          border-radius: 9999px; 
+          background-color: rgba(16, 185, 129, 0.35); 
+          animation: pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
         "></div>
       ` : ''}
 
@@ -444,6 +456,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
       marker.on('click', () => {
         onSelecionarVeiculo(veiculo.id);
+        map.flyTo([lat, lng], 17, { animate: true });
       });
 
       markersGroup.addLayer(marker);

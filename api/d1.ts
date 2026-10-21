@@ -30,24 +30,139 @@ export default async function handler(req: Request) {
     if (!accountId || !databaseId || !apiToken) {
       return new Response(
         JSON.stringify({ error: 'Credenciais Cloudflare D1 ausentes no servidor da Vercel.' }),
-        { status: 500, headers: { 'Content-Type': 'application/json' } }
+        { status: 500, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
       );
     }
 
     const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}/query`;
 
-    const response = await fetch(cfUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-    });
+    const executarNoD1 = async (payload: { sql: string; params?: any[] }) => {
+      const resp = await fetch(cfUrl, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      return await resp.json();
+    };
 
-    const data = await response.json();
+    // 1. Endpoint dedicado para telemetria em tempo real (UPDATE veiculos + INSERT historico_posicoes)
+    if (body.action === 'enviarTelemetriaPosicao') {
+      const {
+        veiculo_id,
+        tenant_id,
+        motorista_id,
+        latitude,
+        longitude,
+        velocidade = 0,
+        rumo = 0,
+        ignicao = 1,
+        status_operacional = (velocidade >= 2 ? 'em_transito' : 'parado_ligado')
+      } = body;
+
+      const sqlVeiculo = `
+        UPDATE veiculos SET
+          ultima_latitude = ?,
+          ultima_longitude = ?,
+          ultima_velocidade = ?,
+          ultimo_rumo = ?,
+          ultima_ignicao = 1,
+          status_operacional = ?,
+          motorista_id = ?,
+          ultima_atualizacao = datetime('now')
+        WHERE id = ?;
+      `;
+      const paramsVeiculo = [
+        Number(latitude),
+        Number(longitude),
+        Number(velocidade),
+        Number(rumo),
+        status_operacional,
+        motorista_id ? String(motorista_id) : null,
+        String(veiculo_id)
+      ];
+
+      const sqlHistorico = `
+        INSERT INTO historico_posicoes (
+          tenant_id, veiculo_id, dispositivo_id, latitude, longitude,
+          velocidade, rumo, ignicao, data_hora_gps, data_hora_servidor
+        ) VALUES (
+          ?, ?, 'celular', ?, ?,
+          ?, ?, 1, datetime('now'), datetime('now')
+        );
+      `;
+      const paramsHistorico = [
+        tenant_id ? String(tenant_id) : null,
+        String(veiculo_id),
+        Number(latitude),
+        Number(longitude),
+        Number(velocidade),
+        Number(rumo)
+      ];
+
+      const [resVeiculo, resHist] = await Promise.all([
+        executarNoD1({ sql: sqlVeiculo, params: paramsVeiculo }),
+        executarNoD1({ sql: sqlHistorico, params: paramsHistorico })
+      ]);
+
+      return new Response(JSON.stringify({ success: true, result: [resVeiculo, resHist] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+      });
+    }
+
+    // 2. Endpoint dedicado para encerramento de turno (UPDATE veiculos + UPDATE sessoes_viatura)
+    if (body.action === 'encerrarTurnoCondutor') {
+      const { veiculo_id } = body;
+
+      const sqlVeiculo = `
+        UPDATE veiculos SET
+          ultima_ignicao = 0,
+          status_operacional = 'desligado',
+          ultima_velocidade = 0,
+          ultima_atualizacao = datetime('now')
+        WHERE id = ?;
+      `;
+      const paramsVeiculo = [String(veiculo_id)];
+
+      const sqlSessao = `
+        UPDATE sessoes_viatura SET
+          finalizado_em = datetime('now'),
+          status = 'finalizado'
+        WHERE veiculo_id = ? AND status = 'ativo';
+      `;
+      const paramsSessao = [String(veiculo_id)];
+
+      const [resVeiculo, resSessao] = await Promise.all([
+        executarNoD1({ sql: sqlVeiculo, params: paramsVeiculo }),
+        executarNoD1({ sql: sqlSessao, params: paramsSessao })
+      ]);
+
+      return new Response(JSON.stringify({ success: true, result: [resVeiculo, resSessao] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+      });
+    }
+
+    // 3. Suporte robusto a lote de statements (Array de { sql, params })
+    if (Array.isArray(body)) {
+      const results = [];
+      for (const item of body) {
+        const itemRes = await executarNoD1(item);
+        results.push(itemRes);
+      }
+      return new Response(JSON.stringify({ success: true, result: results }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+      });
+    }
+
+    // 4. Execução padrão de consulta única ({ sql, params })
+    const data = await executarNoD1(body);
     return new Response(JSON.stringify(data), {
-      status: response.status,
+      status: 200,
       headers: {
         'Content-Type': 'application/json',
         'Access-Control-Allow-Origin': '*',
