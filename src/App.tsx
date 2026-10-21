@@ -105,7 +105,7 @@ const AppContent: React.FC = () => {
   };
 
   // Rota direta PWA do Condutor (Acesso via QR Code sem necessidade de login administrativo)
-  if (typeof window !== 'undefined' && (window.location.pathname === '/condutor' || window.location.pathname === '/motorista')) {
+  if (typeof window !== 'undefined' && (window.location.pathname.startsWith('/condutor') || window.location.pathname.startsWith('/motorista'))) {
     return <CondutorPWA />;
   }
 

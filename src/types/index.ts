@@ -79,6 +79,7 @@ export interface Tenant {
   tipo_conta: TipoContaTenant; // 'particular' | 'empresa' | 'governo'
   limite_veiculos?: number;
   status: StatusEntidade;
+  logo_url?: string;
   criado_em: string;
   atualizado_em?: string;
 }
@@ -137,6 +138,9 @@ export interface Motorista {
   foto_url?: string;
   criado_em: string;
   departamento?: UnidadeDepartamento;
+  departamento_nome?: string;
+  departamento_sigla?: string;
+  secretaria_nome?: string;
 }
 
 // 5. Tabela: veiculos (com telemetria ECU em cache em tempo real e vínculos hierárquicos)
@@ -279,7 +283,8 @@ export interface SessaoViatura {
   motorista_id: string | number;
   iniciado_em: string;
   encerrado_em?: string | null;
-  status: 'ativo' | 'encerrado';
+  finalizado_em?: string | null;
+  status: 'ativo' | 'finalizado' | 'encerrado';
   origem_nome?: string;
   origem_lat?: number;
   origem_lng?: number;

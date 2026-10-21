@@ -843,14 +843,20 @@ class LocalD1Database {
   buscarMotoristaPorToken(token: string): Motorista | null {
     const t = (token || '').trim();
     if (!t) return null;
-    return this.motoristas.find(m => m.token_acesso === t || String(m.id) === t) || null;
+    return this.motoristas.find(m => (m.token_acesso === t || String(m.id) === t) && (m.ativo === 1 || m.status === 'ativo' || m.ativo === undefined)) || null;
   }
 
   iniciarSessaoViatura(sessao: SessaoViatura): SessaoViatura {
     // Encerra qualquer sessão ativa anterior do motorista ou veículo
+    const agora = new Date().toISOString();
     this.sessoesViatura = this.sessoesViatura.map(s => {
       if ((String(s.motorista_id) === String(sessao.motorista_id) || String(s.veiculo_id) === String(sessao.veiculo_id)) && s.status === 'ativo') {
-        return { ...s, status: 'encerrado' as const, encerrado_em: new Date().toISOString() };
+        return { 
+          ...s, 
+          status: 'finalizado' as const, 
+          finalizado_em: agora,
+          encerrado_em: agora 
+        };
       }
       return s;
     });
@@ -862,11 +868,13 @@ class LocalD1Database {
   encerrarSessaoViatura(sessaoId: string | number, dadosFinais: Partial<SessaoViatura>): SessaoViatura | null {
     const idx = this.sessoesViatura.findIndex(s => String(s.id) === String(sessaoId));
     if (idx !== -1) {
+      const agora = dadosFinais.finalizado_em || dadosFinais.encerrado_em || new Date().toISOString();
       this.sessoesViatura[idx] = {
         ...this.sessoesViatura[idx],
         ...dadosFinais,
-        status: 'encerrado',
-        encerrado_em: dadosFinais.encerrado_em || new Date().toISOString()
+        status: 'finalizado',
+        finalizado_em: agora,
+        encerrado_em: agora
       };
       this.save('frotas360_sessoes_viatura_v2', this.sessoesViatura);
       return this.sessoesViatura[idx];
@@ -876,6 +884,10 @@ class LocalD1Database {
 
   getSessaoAtivaMotorista(motoristaId: string | number): SessaoViatura | null {
     return this.sessoesViatura.find(s => String(s.motorista_id) === String(motoristaId) && s.status === 'ativo') || null;
+  }
+
+  getSessaoAtivaVeiculo(veiculoId: string | number): SessaoViatura | null {
+    return this.sessoesViatura.find(s => String(s.veiculo_id) === String(veiculoId) && s.status === 'ativo') || null;
   }
 
   getSessoesViatura(veiculoId?: string | number, motoristaId?: string | number): SessaoViatura[] {
@@ -2024,10 +2036,10 @@ export class D1ApiClient {
     if (this.isConfigured) {
       try {
         const sql = `
-          SELECT m.*, d.nome AS departamento_nome
+          SELECT m.*, d.nome AS departamento_nome, d.sigla AS departamento_sigla
           FROM motoristas m
           LEFT JOIN unidades_departamentos d ON m.departamento_id = d.id
-          WHERE m.token_acesso = ? OR m.id = ?
+          WHERE (m.token_acesso = ? OR m.id = ?) AND (m.ativo = 1 OR m.status = 'ativo' OR m.ativo IS NULL)
           LIMIT 1;
         `;
         const res = await this.executeD1Http<any>(sql, [t, t]);
@@ -2046,6 +2058,10 @@ export class D1ApiClient {
             telefone: r.telefone || '',
             token_acesso: r.token_acesso || t,
             status: (r.status || (r.ativo ? 'ativo' : 'inativo')) as any,
+            ativo: r.ativo ?? 1,
+            departamento_nome: r.departamento_nome || '',
+            departamento_sigla: r.departamento_sigla || '',
+            secretaria_nome: r.departamento_nome || '',
             criado_em: r.criado_em || new Date().toISOString()
           };
         }
@@ -2061,18 +2077,18 @@ export class D1ApiClient {
     if (this.isConfigured) {
       try {
         await this.executeD1Http(
-          `UPDATE sessoes_viatura SET status = 'encerrado', encerrado_em = datetime('now') WHERE (motorista_id = ? OR veiculo_id = ?) AND status = 'ativo';`,
+          `UPDATE sessoes_viatura SET status = 'finalizado', finalizado_em = datetime('now'), encerrado_em = datetime('now') WHERE (motorista_id = ? OR veiculo_id = ?) AND status = 'ativo';`,
           [sessao.motorista_id, sessao.veiculo_id]
         );
         const sql = `
           INSERT INTO sessoes_viatura (
             id, tenant_id, veiculo_id, motorista_id, iniciado_em, status,
             origem_nome, origem_lat, origem_lng, km_inicial, criado_em
-          ) VALUES (?, ?, ?, ?, ?, 'ativo', ?, ?, ?, ?, datetime('now'));
+          ) VALUES (?, ?, ?, ?, datetime('now'), 'ativo', ?, ?, ?, ?, datetime('now'));
         `;
         await this.executeD1Http(sql, [
           sessao.id, sessao.tenant_id, sessao.veiculo_id, sessao.motorista_id,
-          sessao.iniciado_em, sessao.origem_nome || null, sessao.origem_lat || null,
+          sessao.origem_nome || null, sessao.origem_lat || null,
           sessao.origem_lng || null, sessao.km_inicial || 0
         ]);
       } catch (e) {
@@ -2088,8 +2104,9 @@ export class D1ApiClient {
       try {
         const sql = `
           UPDATE sessoes_viatura SET 
-            status = 'encerrado',
-            encerrado_em = ?,
+            status = 'finalizado',
+            finalizado_em = datetime('now'),
+            encerrado_em = datetime('now'),
             destino_nome = ?,
             destino_lat = ?,
             destino_lng = ?,
@@ -2101,7 +2118,6 @@ export class D1ApiClient {
           WHERE id = ?;
         `;
         await this.executeD1Http(sql, [
-          dadosFinais.encerrado_em || new Date().toISOString(),
           dadosFinais.destino_nome || null,
           dadosFinais.destino_lat || null,
           dadosFinais.destino_lng || null,
@@ -2132,6 +2148,21 @@ export class D1ApiClient {
       }
     }
     return localDb.getSessaoAtivaMotorista(motoristaId);
+  }
+
+  public async getSessaoAtivaVeiculo(veiculoId: string | number): Promise<SessaoViatura | null> {
+    if (this.isConfigured) {
+      try {
+        const sql = `SELECT * FROM sessoes_viatura WHERE veiculo_id = ? AND status = 'ativo' ORDER BY iniciado_em DESC LIMIT 1;`;
+        const res = await this.executeD1Http<SessaoViatura>(sql, [veiculoId]);
+        if (res.success && res.results && res.results.length > 0) {
+          return res.results[0];
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao buscar sessão ativa da viatura no D1:', e);
+      }
+    }
+    return localDb.getSessaoAtivaVeiculo(veiculoId);
   }
 
   public async getSessoesViatura(veiculoId?: string | number, motoristaId?: string | number): Promise<SessaoViatura[]> {

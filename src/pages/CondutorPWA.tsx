@@ -7,38 +7,28 @@ import {
   Car, 
   ShieldCheck, 
   AlertTriangle, 
-  CheckCircle2, 
   Power, 
-  Radio, 
-  Cpu, 
   MapPin, 
   Gauge, 
   Fuel, 
-  Thermometer, 
   Battery, 
   Clock, 
-  Navigation, 
-  Download, 
   LogOut, 
-  Sparkles, 
   Wifi, 
   WifiOff, 
   Bluetooth, 
   BluetoothOff,
-  PauseCircle,
-  PlayCircle,
-  ChevronRight,
-  Info
+  Download,
+  Building2,
+  UserCheck
 } from 'lucide-react';
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
-import { telemetriaService } from '../services/telemetriaService';
 import { useStore } from '../store/useStore';
 import { Motorista, Veiculo, SessaoViatura } from '../types';
 
-const DRIVER_SESSION_KEY = 'frotas360_driver_session';
-const DRIVER_ACTIVE_SESSION_KEY = 'frotas360_driver_active_sessao_viatura';
+const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
 // Geocodificação reversa para registrar a Origem e Destino reais
 async function obterEnderecoReverso(lat: number, lng: number): Promise<string> {
@@ -63,23 +53,20 @@ async function obterEnderecoReverso(lat: number, lng: number): Promise<string> {
   } catch (e) {
     console.warn('[CondutorPWA] Geocodificação reversa offline, usando fallback:', e);
   }
-  return `Garagem Central Operacional (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+  return `Ponto Operacional (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
 }
 
 export const CondutorPWA: React.FC = () => {
-  const { tenantAtivo, tenantAtual } = useStore();
+  const { tenantAtivo, tenantAtual, departamentos } = useStore();
   const activeTenant = tenantAtivo || tenantAtual;
 
-  // Estado do Motorista & Autenticação PWA
+  // Estado do Condutor
   const [motorista, setMotorista] = useState<Motorista | null>(null);
-  const [veiculosDisponiveis, setVeiculosDisponiveis] = useState<Veiculo[]>([]);
-  const [tokenInput, setTokenInput] = useState<string>('');
   const [carregandoAuth, setCarregandoAuth] = useState<boolean>(true);
   const [erroAuth, setErroAuth] = useState<string | null>(null);
 
-  // Banner PWA de Instalação na Tela Inicial
+  // Instalação PWA Standalone (beforeinstallprompt)
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
-  const [showInstallBanner, setShowInstallBanner] = useState<boolean>(false);
   const [modalInstrucoesInstalacao, setModalInstrucoesInstalacao] = useState<boolean>(false);
 
   const isStandalone = typeof window !== 'undefined' && (
@@ -88,45 +75,41 @@ export const CondutorPWA: React.FC = () => {
     document.referrer.includes('android-app://')
   );
 
-  // Sessão Ativa de Viatura
+  // ESTADO OPERACIONAL:
+  // null = ESTADO A (Disponível / Aguardando Viatura)
+  // Objeto = ESTADO B (Turno Ativo / Em Viagem)
   const [sessaoAtiva, setSessaoAtiva] = useState<SessaoViatura | null>(null);
   const [veiculoAtivo, setVeiculoAtivo] = useState<Veiculo | null>(null);
   const [origemTexto, setOrigemTexto] = useState<string>('Obtendo localização...');
   const [duracaoTurno, setDuracaoTurno] = useState<string>('00:00:00');
+  const [encerrando, setEncerrando] = useState<boolean>(false);
+  const [iniciandoTurno, setIniciandoTurno] = useState<boolean>(false);
 
-  // Scanner de Câmera (html5-qrcode)
+  // Câmera / Scanner QR Code
   const [cameraAberta, setCameraAberta] = useState<boolean>(false);
-  const [leitorIniciado, setLeitorIniciado] = useState<boolean>(false);
+  const [modoScanner, setModoScanner] = useState<'viatura' | 'cracha'>('viatura');
   const [erroScanner, setErroScanner] = useState<string | null>(null);
   const html5QrCodeRef = useRef<Html5Qrcode | null>(null);
 
-  // Seleção Manual de Viatura (fallback de teste ou câmera sem permissão)
+  // Fallback de seleção manual em caso de falha de hardware de câmera
   const [selecaoManualAberta, setSelecaoManualAberta] = useState<boolean>(false);
-  const [iniciandoTurno, setIniciandoTurno] = useState<boolean>(false);
+  const [veiculosDisponiveis, setVeiculosDisponiveis] = useState<Veiculo[]>([]);
 
   // Telemetria & Rastreamento
   const [trackerState, setTrackerState] = useState<TrackerState>(gpsTrackerService.getState());
   const [obdData, setObdData] = useState<ObdTelemetria>(obdBluetoothService.getTelemetria());
 
-  // Diálogo de Resumo de Encerramento
-  const [resumoEncerrado, setResumoEncerrado] = useState<SessaoViatura | null>(null);
-  const [encerrando, setEncerrando] = useState<boolean>(false);
-
-  // 1. Banner nativo de instalação PWA (beforeinstallprompt)
+  // 1. Escuta do evento nativo beforeinstallprompt
   useEffect(() => {
-    if (!isStandalone) {
-      setShowInstallBanner(true);
-    }
     const handleBeforeInstall = (e: any) => {
       e.preventDefault();
       setDeferredPrompt(e);
-      setShowInstallBanner(true);
     };
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
     return () => window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
-  }, [isStandalone]);
+  }, []);
 
-  // 2. Subscrição aos serviços de GPS Tracker e OBD2 Bluetooth
+  // 2. Subscrição a GPS e OBD2 Bluetooth
   useEffect(() => {
     const unsubGps = gpsTrackerService.subscribe((state) => {
       setTrackerState(state);
@@ -140,9 +123,9 @@ export const CondutorPWA: React.FC = () => {
     };
   }, []);
 
-  // 3. Autenticação Instantânea por Token via URL (?token=...) ou localStorage
+  // 3. Autenticação Direta sem Atrito (D1 Query via ?token=... ou localStorage 'condutor_auth')
   useEffect(() => {
-    const inicializarSessaoMotorista = async () => {
+    const inicializarCondutor = async () => {
       try {
         setCarregandoAuth(true);
         setErroAuth(null);
@@ -150,60 +133,65 @@ export const CondutorPWA: React.FC = () => {
         const params = new URLSearchParams(window.location.search);
         const urlToken = params.get('token');
 
-        let motEncontrado: Motorista | null = null;
+        let motAuth: Motorista | null = null;
 
         if (urlToken) {
-          motEncontrado = await d1Api.buscarMotoristaPorToken(urlToken);
-          if (motEncontrado) {
-            localStorage.setItem(DRIVER_SESSION_KEY, JSON.stringify(motEncontrado));
+          // Consulta direta ao Cloudflare D1
+          motAuth = await d1Api.buscarMotoristaPorToken(urlToken);
+          if (motAuth) {
+            // Guarda o registro completo no localStorage (chave condutor_auth)
+            localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(motAuth));
+            // Remove o token da URL para manter a navegação limpa
+            window.history.replaceState({}, document.title, window.location.pathname);
           } else {
-            setErroAuth(`Token "${urlToken}" não foi localizado no Cloudflare D1.`);
+            setErroAuth(`Token "${urlToken}" não foi localizado no Cloudflare D1 ou condutor inativo.`);
           }
         } else {
-          // Busca sessão em cache
-          const sessaoLocal = localStorage.getItem(DRIVER_SESSION_KEY);
-          if (sessaoLocal) {
+          // Busca no localStorage pela chave condutor_auth (ou migração de chave legada)
+          const stored = localStorage.getItem(CONDUTOR_AUTH_KEY) || localStorage.getItem('frotas360_driver_session');
+          if (stored) {
             try {
-              motEncontrado = JSON.parse(sessaoLocal);
+              motAuth = JSON.parse(stored);
             } catch (e) {}
           }
         }
 
-        if (motEncontrado) {
-          setMotorista(motEncontrado);
-          // Restaura qualquer sessão de viatura em andamento
-          const sessaoViatura = await d1Api.getSessaoAtivaMotorista(motEncontrado.id);
-          if (sessaoViatura) {
-            setSessaoAtiva(sessaoViatura);
-            setOrigemTexto(sessaoViatura.origem_nome || 'Origem Registrada');
-            // Carrega veículo vinculado
-            const veics = await d1Api.getVeiculos(undefined, sessaoViatura.tenant_id);
-            const v = veics.find(ve => String(ve.id) === String(sessaoViatura.veiculo_id));
+        if (motAuth) {
+          setMotorista(motAuth);
+
+          // Verifica se já possui sessão de viatura ativa
+          const sessao = await d1Api.getSessaoAtivaMotorista(motAuth.id);
+          if (sessao && sessao.status === 'ativo') {
+            setSessaoAtiva(sessao);
+            setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
+
+            const veics = await d1Api.getVeiculos(undefined, sessao.tenant_id);
+            const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
             if (v) setVeiculoAtivo(v);
           }
-          // Carrega lista de veículos do tenant para o condutor
-          const veicsTenant = await d1Api.getVeiculos(undefined, motEncontrado?.tenant_id || activeTenant?.id);
-          setVeiculosDisponiveis(veicsTenant || []);
+
+          // Pré-carrega veículos do tenant para contingência
+          const todosVeics = await d1Api.getVeiculos(undefined, motAuth.tenant_id || activeTenant?.id);
+          setVeiculosDisponiveis(todosVeics || []);
         }
       } catch (err: any) {
         console.error('[CondutorPWA] Erro na autenticação inicial:', err);
-        setErroAuth('Falha de conexão com o Cloudflare D1. Verifique sua rede.');
+        setErroAuth('Falha ao conectar ao Cloudflare D1.');
       } finally {
         setCarregandoAuth(false);
       }
     };
 
-    inicializarSessaoMotorista();
+    inicializarCondutor();
   }, []);
 
-  // 4. Timer do Turno Ativo
+  // 4. Contador de Tempo do Turno Ativo (ESTADO B)
   useEffect(() => {
     if (!sessaoAtiva || !sessaoAtiva.iniciado_em) return;
 
     const interval = setInterval(() => {
       const inicio = new Date(sessaoAtiva.iniciado_em).getTime();
-      const agora = Date.now();
-      const diffMs = Math.max(0, agora - inicio);
+      const diffMs = Math.max(0, Date.now() - inicio);
 
       const horas = Math.floor(diffMs / 3600000);
       const minutos = Math.floor((diffMs % 3600000) / 60000);
@@ -216,7 +204,7 @@ export const CondutorPWA: React.FC = () => {
     return () => clearInterval(interval);
   }, [sessaoAtiva]);
 
-  // Limpeza de recursos do scanner ao desmontar ou fechar modal
+  // Limpeza de scanner ao desmontar
   useEffect(() => {
     return () => {
       if (html5QrCodeRef.current && html5QrCodeRef.current.isScanning) {
@@ -225,67 +213,42 @@ export const CondutorPWA: React.FC = () => {
     };
   }, []);
 
-  // Handler de login manual com token
-  const handleLoginComToken = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!tokenInput.trim()) return;
-
-    try {
-      setCarregandoAuth(true);
-      setErroAuth(null);
-      const mot = await d1Api.buscarMotoristaPorToken(tokenInput.trim());
-      if (mot) {
-        setMotorista(mot);
-        localStorage.setItem(DRIVER_SESSION_KEY, JSON.stringify(mot));
-        setTokenInput('');
-      } else {
-        setErroAuth('Token inválido ou não cadastrado na base de condutores.');
-      }
-    } catch (err: any) {
-      setErroAuth(err?.message || 'Falha ao autenticar condutor.');
-    } finally {
-      setCarregandoAuth(false);
-    }
-  };
-
-  // Handler de logout do motorista
-  const handleLogout = () => {
-    if (sessaoAtiva) {
-      if (!confirm('Você possui um turno em andamento. Deseja realmente sair sem encerrar o turno?')) {
-        return;
-      }
-    }
-    localStorage.removeItem(DRIVER_SESSION_KEY);
-    localStorage.removeItem(DRIVER_ACTIVE_SESSION_KEY);
-    gpsTrackerService.stopTracking();
-    setMotorista(null);
-    setSessaoAtiva(null);
-    setVeiculoAtivo(null);
-  };
-
-  // Instalar PWA
+  // Handler de disparo do prompt nativo de instalação PWA
   const handleInstalarPwa = async () => {
     if (deferredPrompt) {
       try {
         deferredPrompt.prompt();
         const { outcome } = await deferredPrompt.userChoice;
         if (outcome === 'accepted') {
-          setShowInstallBanner(false);
+          setDeferredPrompt(null);
         }
-        setDeferredPrompt(null);
         return;
       } catch (e) {
-        console.warn('Erro ao disparar prompt nativo:', e);
+        console.warn('Falha no prompt nativo:', e);
       }
     }
     setModalInstrucoesInstalacao(true);
   };
 
-  // Iniciar Leitor de Câmera com html5-qrcode
-  const abrirScannerCamera = async () => {
+  // Handler de Logout / Trocar Crachá
+  const handleLogout = () => {
+    if (sessaoAtiva && sessaoAtiva.status === 'ativo') {
+      alert('Você possui uma sessão ativa com viatura. É necessário encerrar o turno antes de sair.');
+      return;
+    }
+    localStorage.removeItem(CONDUTOR_AUTH_KEY);
+    localStorage.removeItem('frotas360_driver_session');
+    gpsTrackerService.stopTracking();
+    setMotorista(null);
+    setSessaoAtiva(null);
+    setVeiculoAtivo(null);
+  };
+
+  // Câmera Scanner QR Code
+  const abrirScanner = (modo: 'viatura' | 'cracha') => {
+    setModoScanner(modo);
     setCameraAberta(true);
     setErroScanner(null);
-    setLeitorIniciado(false);
 
     setTimeout(async () => {
       try {
@@ -302,21 +265,18 @@ export const CondutorPWA: React.FC = () => {
             qrbox: { width: 260, height: 260 }
           },
           (decodedText) => {
-            handleQrCodeLido(decodedText);
+            handleQrCodeLido(decodedText, modo);
           },
-          () => {} // Ignora erros de frame contínuo
+          () => {}
         );
-        setLeitorIniciado(true);
       } catch (err: any) {
         console.warn('Erro ao inicializar câmera:', err);
-        setErroScanner(
-          'Permissão de câmera negada ou câmera não disponível. Use a opção de seleção manual abaixo.'
-        );
+        setErroScanner('Acesso à câmera negado ou não suportado no navegador.');
       }
-    }, 300);
+    }, 250);
   };
 
-  const fecharScannerCamera = async () => {
+  const fecharScanner = async () => {
     if (html5QrCodeRef.current && html5QrCodeRef.current.isScanning) {
       try {
         await html5QrCodeRef.current.stop();
@@ -324,31 +284,65 @@ export const CondutorPWA: React.FC = () => {
       } catch (e) {}
     }
     setCameraAberta(false);
-    setLeitorIniciado(false);
     setErroScanner(null);
   };
 
-  // Processamento do QR Code lido da Viatura
-  const handleQrCodeLido = async (conteudoLido: string) => {
-    await fecharScannerCamera();
+  // Processamento do QR Code lido (Viatura ou Crachá)
+  const handleQrCodeLido = async (conteudoLido: string, modo: 'viatura' | 'cracha') => {
+    await fecharScanner();
 
+    if (modo === 'cracha') {
+      // Leitura do Crachá do Condutor
+      let token = conteudoLido.trim();
+      if (token.includes('token=')) {
+        try {
+          const u = new URL(token);
+          token = u.searchParams.get('token') || token;
+        } catch (e) {
+          const match = token.match(/token=([^&]+)/);
+          if (match) token = match[1];
+        }
+      }
+
+      setCarregandoAuth(true);
+      try {
+        const mot = await d1Api.buscarMotoristaPorToken(token);
+        if (mot) {
+          localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(mot));
+          window.history.replaceState({}, document.title, window.location.pathname);
+          setMotorista(mot);
+
+          const sessao = await d1Api.getSessaoAtivaMotorista(mot.id);
+          if (sessao && sessao.status === 'ativo') {
+            setSessaoAtiva(sessao);
+            setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
+            const veics = await d1Api.getVeiculos(undefined, sessao.tenant_id);
+            const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
+            if (v) setVeiculoAtivo(v);
+          }
+        } else {
+          alert(`Crachá não reconhecido ou condutor inativo no Cloudflare D1 (Token: ${token}).`);
+        }
+      } catch (e) {
+        alert('Erro ao validar token no Cloudflare D1.');
+      } finally {
+        setCarregandoAuth(false);
+      }
+      return;
+    }
+
+    // Leitura do QR Code da Viatura (ESTADO A -> ESTADO B)
     let veicId: string | null = null;
     let placa: string | null = null;
-    let tipoFonte: string | null = null;
-    let obdNome: string | null = null;
 
     try {
       const parsed = JSON.parse(conteudoLido);
       veicId = parsed.veiculo_id ? String(parsed.veiculo_id) : null;
       placa = parsed.placa || null;
-      tipoFonte = parsed.tipo_fonte || null;
-      obdNome = parsed.obd_nome || null;
     } catch (e) {
-      // Se não for JSON, trata como placa ou ID direto
       placa = conteudoLido.trim().toUpperCase();
     }
 
-    // Localiza o veículo na base
     const veics = await d1Api.getVeiculos(undefined, motorista?.tenant_id);
     const encontrado = veics.find(v => 
       (veicId && String(v.id) === String(veicId)) ||
@@ -356,24 +350,42 @@ export const CondutorPWA: React.FC = () => {
     );
 
     if (encontrado) {
-      await iniciarTurnoComViatura(encontrado, tipoFonte, obdNome);
+      await assumirViaturaOperacional(encontrado);
     } else {
-      alert(`Viatura não identificada no sistema (Leitura: ${conteudoLido}).`);
+      alert(`Viatura não cadastrada no sistema (Conteúdo lido: ${conteudoLido}).`);
     }
   };
 
-  // Iniciar Turno com Viatura Selecionada / Lida
-  const iniciarTurnoComViatura = async (
-    veiculo: Veiculo, 
-    tipoFonteOverride?: string | null,
-    obdNomeOverride?: string | null
-  ) => {
+  // VINCULAÇÃO E INÍCIO DO TURNO (ESTADO A -> ESTADO B) COM REGRAS DE NÃO DUPLICIDADE
+  const assumirViaturaOperacional = async (veiculo: Veiculo) => {
     if (!motorista) return;
+
+    // REGRA DE NÃO DUPLICIDADE 1: Se o condutor tentar assumir outro carro sem fechar a sessão ativa
+    if (sessaoAtiva && sessaoAtiva.status === 'ativo') {
+      alert(`Você já possui um turno ativo com a viatura ${veiculoAtivo?.placa || ''}. Encerre o turno atual antes de assumir outro veículo.`);
+      return;
+    }
+
+    // REGRA DE NÃO DUPLICIDADE 2: Se a viatura lida já estiver a ser conduzida por outro motorista com sessão ativa
+    try {
+      const sessaoExistente = await d1Api.getSessaoAtivaVeiculo(veiculo.id);
+      if (sessaoExistente && sessaoExistente.status === 'ativo' && String(sessaoExistente.motorista_id) !== String(motorista.id)) {
+        alert(`A viatura ${veiculo.placa} já está vinculada a outro condutor com sessão ativa. Não é possível emparelhar.`);
+        return;
+      }
+
+      if (veiculo.motorista_ativo_id && String(veiculo.motorista_ativo_id) !== String(motorista.id)) {
+        alert(`A viatura ${veiculo.placa} está em condução por ${veiculo.motorista_ativo_nome || 'outro motorista'}. Liberação pendente no CCO.`);
+        return;
+      }
+    } catch (checkErr) {
+      console.warn('Aviso ao verificar duplicidade de viatura:', checkErr);
+    }
 
     try {
       setIniciandoTurno(true);
 
-      // 1. Obtém coordenadas iniciais para Origem
+      // 1. Obtém coordenadas GPS iniciais para a Origem
       let lat = -23.5505;
       let lng = -46.6333;
       try {
@@ -384,20 +396,20 @@ export const CondutorPWA: React.FC = () => {
               timeout: 6000
             });
           } else {
-            reject(new Error('GPS não suportado'));
+            reject(new Error('GPS indisponível'));
           }
         });
         lat = pos.coords.latitude;
         lng = pos.coords.longitude;
       } catch (gpsErr) {
-        console.warn('[CondutorPWA] GPS timeout/erro ao obter origem, usando coordenadas padrão:', gpsErr);
+        console.warn('[CondutorPWA] Coordenada padrão utilizada:', gpsErr);
       }
 
-      // 2. Geocodificação reversa do Ponto de Origem
+      // 2. Geocodificação reversa para registrar a Origem
       const enderecoOrigem = await obterEnderecoReverso(lat, lng);
       setOrigemTexto(enderecoOrigem);
 
-      // 3. Cria Sessão Ativa em sessoes_viatura
+      // 3. Regista a sessão na tabela sessoes_viatura
       const sessaoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
       const novaSessao: SessaoViatura = {
         id: sessaoId,
@@ -419,28 +431,24 @@ export const CondutorPWA: React.FC = () => {
       setSessaoAtiva(novaSessao);
       setVeiculoAtivo(veiculo);
 
-      // 4. Inicia Rastreamento GPS & Bluetooth
-      const modalidade = (tipoFonteOverride || veiculo.tipo_fonte_rastreamento) === 'obd_bluetooth'
-        ? 'obd_bluetooth'
-        : 'celular';
-
+      // 4. Inicia Rastreamento GPS do telemóvel e telemetria
       await gpsTrackerService.startTracking(veiculo.id, {
         motoristaId: motorista.id,
         motoristaNome: motorista.nome,
-        tipoFonte: modalidade,
-        nomeBluetooth: obdNomeOverride || veiculo.nome_bluetooth || 'OBDII'
+        tipoFonte: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
+        nomeBluetooth: veiculo.nome_bluetooth || 'OBDII'
       });
 
       setSelecaoManualAberta(false);
     } catch (err: any) {
-      console.error('[CondutorPWA] Erro ao iniciar turno:', err);
-      alert(`Falha ao iniciar turno na viatura: ${err?.message || err}`);
+      console.error('[CondutorPWA] Erro ao assumir viatura:', err);
+      alert(`Falha ao iniciar turno: ${err?.message || err}`);
     } finally {
       setIniciandoTurno(false);
     }
   };
 
-  // Encerrar Turno & Liberar Viatura
+  // ENCERRAMENTO DO TURNO (ESTADO B -> ESTADO A)
   const handleEncerrarTurno = async () => {
     if (!sessaoAtiva || !veiculoAtivo || !motorista) return;
 
@@ -451,7 +459,7 @@ export const CondutorPWA: React.FC = () => {
     try {
       setEncerrando(true);
 
-      // 1. Obtém coordenada final (Destino)
+      // 1. Obtém a coordenada de Destino
       let latFinal = -23.5505;
       let lngFinal = -46.6333;
       try {
@@ -462,50 +470,52 @@ export const CondutorPWA: React.FC = () => {
               timeout: 6000
             });
           } else {
-            reject(new Error('GPS não suportado'));
+            reject(new Error('GPS indisponível'));
           }
         });
         latFinal = pos.coords.latitude;
         lngFinal = pos.coords.longitude;
       } catch (e) {}
 
+      // 2. Geocodificação reversa do Destino
       const enderecoDestino = await obterEnderecoReverso(latFinal, lngFinal);
 
-      // 2. Calcula métricas do percurso
+      // 3. Atualiza sessoes_viatura (finalizado_em: datetime('now'), status: 'finalizado')
       const inicioTime = new Date(sessaoAtiva.iniciado_em).getTime();
       const duracaoMinutos = Math.max(1, Math.round((Date.now() - inicioTime) / 60000));
-      const kmPercorrido = +(Math.max(1.2, (duracaoMinutos * 0.45))).toFixed(1);
+      const kmPercorrido = +(Math.max(1.0, (duracaoMinutos * 0.45))).toFixed(1);
       const kmFinal = (veiculoAtivo.odometro_km || 0) + kmPercorrido;
 
-      const metricasFechamento: Partial<SessaoViatura> = {
+      const dadosFechamento: Partial<SessaoViatura> = {
+        finalizado_em: new Date().toISOString(),
         encerrado_em: new Date().toISOString(),
-        status: 'encerrado',
+        status: 'finalizado',
         destino_nome: enderecoDestino,
         destino_lat: latFinal,
         destino_lng: lngFinal,
         km_final: kmFinal,
         distancia_km: kmPercorrido,
         duracao_minutos: duracaoMinutos,
-        consumo_medio_kml: trackerState.lastPoint?.km_l || 11.4,
-        velocidade_maxima: 58
+        consumo_medio_kml: trackerState.lastPoint?.km_l || 11.2,
+        velocidade_maxima: 60
       };
 
-      const sessaoFechada = await d1Api.encerrarSessaoViatura(sessaoAtiva.id, metricasFechamento);
+      await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
       await d1Api.finalizarTurno(veiculoAtivo.id);
       gpsTrackerService.stopTracking();
 
-      setResumoEncerrado(sessaoFechada || { ...sessaoAtiva, ...metricasFechamento });
+      // 4. Retorna de imediato ao ESTADO A
       setSessaoAtiva(null);
       setVeiculoAtivo(null);
     } catch (err: any) {
       console.error('[CondutorPWA] Erro ao encerrar turno:', err);
-      alert('Falha ao encerrar turno. Tente novamente.');
+      alert('Falha ao encerrar turno no Cloudflare D1. Tente novamente.');
     } finally {
       setEncerrando(false);
     }
   };
 
-  // Se estiver carregando verificação de autenticação
+  // Carregamento inicial de validação
   if (carregandoAuth) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6">
@@ -516,139 +526,169 @@ export const CondutorPWA: React.FC = () => {
     );
   }
 
-  // TELA DE LOGIN / ACESSO DO CONDUTOR (se não autenticado)
+  // TELA DE ACESSO DIRETO SEM ATRITO (Se não autenticado e sem token)
+  // ZERO textboxes manuais, ZERO botões fictícios (GCM/SAMU)
   if (!motorista) {
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between p-5 max-w-md mx-auto">
-        {/* Cabeçalho */}
-        <div className="pt-6 text-center space-y-3">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-black text-2xl flex items-center justify-center mx-auto shadow-xl shadow-emerald-950/40">
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between p-6 max-w-md mx-auto">
+        <div className="pt-10 text-center space-y-4">
+          <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-black text-3xl flex items-center justify-center mx-auto shadow-2xl shadow-emerald-950/50 border border-emerald-400/30">
             F360
           </div>
           <div>
-            <h1 className="text-xl font-black tracking-tight text-white uppercase">
+            <h1 className="text-2xl font-black tracking-tight text-white uppercase">
               Frotas 360 Condutor
             </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Módulo PWA Operacional de Campo • Acesso com Zero Atrito
+            <p className="text-xs text-slate-400 mt-1">
+              {activeTenant?.nome_fantasia || activeTenant?.razao_social || activeTenant?.nome || 'Gestão Integrada de Frotas'}
             </p>
           </div>
         </div>
 
-        {/* Card de Acesso */}
-        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5 my-6">
-          <div className="text-center space-y-1">
-            <h2 className="text-sm font-bold text-slate-200">Como acessar sua área operacional?</h2>
-            <p className="text-xs text-slate-400">
-              Aponte a câmera para o <strong>QR Code do seu Crachá</strong> fornecido pelo gestor ou digite seu token abaixo.
+        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-6 my-auto text-center">
+          <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto">
+            <UserCheck className="w-7 h-7" />
+          </div>
+
+          <div>
+            <h2 className="text-base font-bold text-white">Autenticação Direta do Condutor</h2>
+            <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+              Aponte a câmera para o <strong>QR Code do seu Crachá</strong> para entrar diretamente na operação.
             </p>
           </div>
 
           {erroAuth && (
-            <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-400 text-xs flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
+            <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs flex items-center gap-2 text-left">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
               <span>{erroAuth}</span>
             </div>
           )}
 
-          <form onSubmit={handleLoginComToken} className="space-y-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-400 mb-1">
-                Token de Acesso do Condutor:
-              </label>
-              <input
-                type="text"
-                value={tokenInput}
-                onChange={e => setTokenInput(e.target.value)}
-                placeholder="Ex: tok-mot-001-gcm"
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-3 text-sm text-white font-mono placeholder-slate-600 focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full py-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 font-bold text-sm text-white rounded-xl shadow-lg shadow-emerald-950/50 transition active:scale-98"
-            >
-              Entrar no Modo Condutor
-            </button>
-          </form>
+          {/* Botão de Leitura de Crachá */}
+          <button
+            onClick={() => abrirScanner('cracha')}
+            className="w-full py-4 px-6 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-emerald-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
+          >
+            <Camera className="w-5 h-5" />
+            <span>📷 LER QR CODE DO MEU CRACHÁ</span>
+          </button>
+        </div>
 
-          {/* Tokens rápidos de demonstração */}
-          <div className="pt-2 border-t border-slate-800">
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-2 text-center">
-              Acesso Rápido de Demonstração:
-            </span>
-            <div className="grid grid-cols-2 gap-1.5 text-xs font-medium">
-              <button
-                type="button"
-                onClick={() => setTokenInput('tok-mot-001-gcm')}
-                className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-center font-mono text-[11px]"
-              >
-                GCM Silva (tok-001)
-              </button>
-              <button
-                type="button"
-                onClick={() => setTokenInput('tok-mot-002-samu')}
-                className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-center font-mono text-[11px]"
-              >
-                SAMU Oliveira (tok-002)
-              </button>
+        <div className="text-center text-[11px] text-slate-500 pb-2">
+          CCO Frotas 360 • Acesso Operacional via Cloudflare D1
+        </div>
+
+        {/* Modal de Câmera */}
+        {cameraAberta && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 p-4 animate-fade-in">
+            <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm overflow-hidden flex flex-col shadow-2xl">
+              <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Camera className="w-4 h-4 text-emerald-400" />
+                  <h3 className="text-sm font-bold text-white">Escanear Crachá do Condutor</h3>
+                </div>
+                <button
+                  onClick={fecharScanner}
+                  className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 flex flex-col items-center justify-center">
+                <div 
+                  id="qr-reader-container" 
+                  className="w-full aspect-square bg-slate-950 rounded-2xl overflow-hidden border-2 border-emerald-500/50 shadow-inner"
+                />
+                <p className="text-[11px] text-slate-400 mt-3 text-center">
+                  Posicione o QR Code do crachá dentro do quadrado
+                </p>
+
+                {erroScanner && (
+                  <div className="mt-3 p-2.5 bg-rose-500/15 border border-rose-500/30 rounded-xl text-rose-300 text-xs text-center">
+                    {erroScanner}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 border-t border-slate-800 bg-slate-950/80 text-center">
+                <button
+                  type="button"
+                  onClick={fecharScanner}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-xs font-bold rounded-xl text-white"
+                >
+                  Cancelar
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-
-        {/* Rodapé Informativo */}
-        <div className="text-center text-[11px] text-slate-500 pb-2">
-          Prefeitura Municipal • Sistema CCO Integrado
-        </div>
+        )}
       </div>
     );
   }
 
-  // TELA PRINCIPAL DO CONDUTOR AUTENTICADO
+  // Nome da secretaria ou departamento para o cabeçalho
+  const depto = departamentos.find(d => String(d.id) === String(motorista.departamento_id));
+  const lotacaoTexto = motorista.departamento_nome || (depto ? depto.nome : null) || motorista.secretaria_nome || activeTenant?.nome_fantasia || activeTenant?.nome || 'Secretaria Operacional';
+
   return (
-    <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between max-w-md mx-auto border-x border-slate-900 shadow-2xl">
-      {/* 1. TOPO & IDENTIFICAÇÃO DO CONDUTOR */}
-      <header className="bg-slate-900/90 border-b border-slate-800/80 p-4 sticky top-0 z-30 backdrop-blur-md">
+    <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between max-w-md mx-auto border-x border-slate-900 shadow-2xl relative">
+      {/* ============================================================== */}
+      {/* BOTÃO DESTACADO DE INSTALAÇÃO PWA (QUANDO NÃO STANDALONE)       */}
+      {/* ============================================================== */}
+      {!isStandalone && (
+        <div className="bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 p-2.5 px-4 text-center sticky top-0 z-40 shadow-lg">
+          <button
+            onClick={handleInstalarPwa}
+            className="w-full flex items-center justify-center gap-2 text-white font-black text-xs uppercase tracking-wide cursor-pointer active:scale-98 transition py-1"
+          >
+            <Smartphone className="w-4 h-4 animate-bounce" />
+            <span>📲 Instalar Aplicativo no Telemóvel</span>
+          </button>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* CABEÇALHO: LOGO DA ENTIDADE, NOME DO CONDUTOR E SECRETARIA     */}
+      {/* ============================================================== */}
+      <header className="bg-slate-900/95 border-b border-slate-800/80 p-4 sticky top-0 z-30 backdrop-blur-md">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-bold text-base flex items-center justify-center shadow-md">
-              F360
-            </div>
+            {activeTenant?.logo_url ? (
+              <img 
+                src={activeTenant.logo_url} 
+                alt="Logo da Entidade" 
+                className="w-11 h-11 object-contain rounded-xl bg-slate-950 border border-slate-700 p-1"
+              />
+            ) : (
+              <div className="w-11 h-11 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-black text-lg flex items-center justify-center shadow-md">
+                F360
+              </div>
+            )}
             <div>
               <div className="flex items-center gap-1.5">
-                <h1 className="text-sm font-bold text-white tracking-tight">{motorista.nome}</h1>
-                <span className="px-1.5 py-0.2 bg-emerald-500/15 text-emerald-400 text-[10px] font-bold rounded">
+                <h1 className="text-sm font-black text-white tracking-tight">{motorista.nome}</h1>
+                <span className="px-1.5 py-0.5 bg-emerald-500/15 text-emerald-400 text-[10px] font-bold rounded border border-emerald-500/30">
                   CNH {motorista.cnh_categoria || 'B'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400">
-                {activeTenant?.nome_fantasia || activeTenant?.nome || 'Prefeitura Municipal'}
+              <p className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5">
+                <Building2 className="w-3 h-3 text-slate-500 shrink-0" />
+                <span className="truncate max-w-[210px]">{lotacaoTexto}</span>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {!isStandalone && (
-              <button
-                onClick={handleInstalarPwa}
-                title="Instalar Aplicativo na Tela Inicial"
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold transition active:scale-95 shadow-sm"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Instalar App</span>
-              </button>
-            )}
-            <button
-              onClick={handleLogout}
-              title="Sair do PWA"
-              className="p-2 text-slate-400 hover:text-rose-400 rounded-lg hover:bg-slate-800 transition"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
+          <button
+            onClick={handleLogout}
+            title="Sair / Trocar de Crachá"
+            className="p-2 text-slate-400 hover:text-rose-400 rounded-xl hover:bg-slate-800 transition cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
         </div>
 
-        {/* Status de Conectividade em Barra Delgada */}
+        {/* Barra de conectividade e status */}
         <div className="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
           <div className="flex items-center gap-2">
             <span className="flex items-center gap-1 text-slate-400">
@@ -657,7 +697,7 @@ export const CondutorPWA: React.FC = () => {
               ) : (
                 <WifiOff className="w-3.5 h-3.5 text-amber-400" />
               )}
-              <span>{trackerState.isOnline ? 'Online' : 'Offline'}</span>
+              <span>{trackerState.isOnline ? 'Online D1' : 'Offline'}</span>
             </span>
 
             {trackerState.fonteDado === 'obd_bluetooth' && (
@@ -667,267 +707,162 @@ export const CondutorPWA: React.FC = () => {
                 ) : (
                   <BluetoothOff className="w-3.5 h-3.5 text-rose-400 animate-pulse" />
                 )}
-                <span>{trackerState.bluetoothConnected ? 'OBD2 Conectado' : 'OBD2 Desconectado'}</span>
+                <span>{trackerState.bluetoothConnected ? 'OBD2 Ativo' : 'OBD2 Desconectado'}</span>
               </span>
             )}
           </div>
 
-          <div className="font-mono text-[10px] text-slate-500">
-            {trackerState.queueLength > 0 && (
-              <span className="text-amber-400 font-semibold">{trackerState.queueLength} pt offline</span>
+          <div className="flex items-center gap-1 text-[11px] font-semibold">
+            {sessaoAtiva ? (
+              <span className="text-emerald-400 flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                Turno Ativo
+              </span>
+            ) : (
+              <span className="text-slate-400 flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-slate-500" />
+                Aguardando Viatura
+              </span>
             )}
           </div>
         </div>
       </header>
 
-      {/* BANNER NATIVO PWA ("Adicionar Frotas 360 Condutor à Tela Inicial") */}
-      {showInstallBanner && (
-        <div className="mx-4 mt-3 p-3 bg-gradient-to-r from-emerald-950/80 to-teal-950/80 border border-emerald-500/40 rounded-2xl flex items-center justify-between gap-3 animate-fade-in">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 bg-emerald-500/20 text-emerald-400 rounded-xl">
-              <Download className="w-4 h-4" />
-            </div>
-            <div>
-              <h4 className="text-xs font-bold text-white">Instalar App no Celular</h4>
-              <p className="text-[10px] text-slate-300">Acesso instantâneo sem abrir o navegador</p>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={handleInstalarPwa}
-              className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs rounded-xl shadow transition"
-            >
-              Instalar
-            </button>
-            <button
-              onClick={() => setShowInstallBanner(false)}
-              className="p-1 text-slate-400 hover:text-white"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 2. ÁREA DE CONTEÚDO PRINCIPAL (ALTERNADA POR ESTADO: ANTES DO TURNO OU EM TURNO ATIVO) */}
-      <main className="p-4 flex-1 space-y-4">
+      {/* ============================================================== */}
+      {/* CONTEÚDO PRINCIPAL (EXATAMENTE 2 ESTADOS)                      */}
+      {/* ============================================================== */}
+      <main className="p-4 flex-1 flex flex-col justify-center space-y-4">
         {/* ============================================================== */}
-        {/* ESTADO A: ANTES DE INICIAR CORRIDA (SEM TURNO ATIVO)           */}
+        {/* ESTADO A: DISPONÍVEL (AGUARDANDO VIATURA)                      */}
         {/* ============================================================== */}
         {!sessaoAtiva ? (
-          <div className="space-y-4 pt-4">
-            {/* Card de Boas-Vindas */}
-            <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6 text-center space-y-3">
-              <div className="w-16 h-16 rounded-2xl bg-slate-800 border border-slate-700 flex items-center justify-center mx-auto text-emerald-400 shadow-inner">
-                <Car className="w-8 h-8" />
-              </div>
-              <div>
-                <h2 className="text-lg font-black text-white">Pronto para assumir a viatura?</h2>
-                <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                  Para iniciar seu trajeto, aponte a câmera para o <strong>adesivo QR Code</strong> colado no painel ou para-brisa do carro.
-                </p>
-              </div>
+          <div className="bg-slate-900/80 border border-slate-800 rounded-3xl p-6 text-center space-y-6 shadow-xl my-auto">
+            <div className="w-20 h-20 rounded-3xl bg-slate-800/80 border border-slate-700 flex items-center justify-center mx-auto text-emerald-400 shadow-inner">
+              <Car className="w-10 h-10" />
+            </div>
 
-              {/* BOTÃO LARGO PRINCIPAL: LER QR CODE DA VIATURA */}
-              <button
-                id="btn-ler-qr-viatura"
-                onClick={abrirScannerCamera}
-                className="w-full py-4 px-6 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-emerald-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
-              >
-                <Camera className="w-5 h-5" />
-                <span>📷 LER QR CODE DA VIATURA</span>
-              </button>
+            <div className="space-y-1.5">
+              <h2 className="text-xl font-black text-white">Disponível para Operação</h2>
+              <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
+                Aponte a câmera para o QR Code colado no painel da viatura para vincular e iniciar seu trajeto.
+              </p>
+            </div>
 
+            {/* BOTÃO LARGO COM ALTO CONTRASTE VISUAL */}
+            <button
+              id="btn-ler-qr-viatura"
+              onClick={() => abrirScanner('viatura')}
+              className="w-full py-4 px-6 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-emerald-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
+            >
+              <Camera className="w-5 h-5" />
+              <span>📷 LER QR CODE DA VIATURA</span>
+            </button>
+
+            {veiculosDisponiveis.length > 0 && (
               <button
                 type="button"
                 onClick={() => setSelecaoManualAberta(true)}
-                className="text-xs text-slate-400 hover:text-cyan-400 underline font-medium pt-2 block mx-auto"
+                className="text-xs text-slate-500 hover:text-cyan-400 underline font-medium pt-1 block mx-auto cursor-pointer"
               >
-                Problemas na câmera? Selecionar viatura manualmente
+                Câmera com falha? Selecionar viatura manualmente
               </button>
-            </div>
-
-            {/* Informações da Política do Condutor */}
-            <div className="bg-slate-900/40 border border-slate-800/80 rounded-2xl p-4 text-xs space-y-2">
-              <div className="flex items-center gap-2 text-slate-300 font-bold">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                <span>Filtro Inteligente Anti-Rastreamento a Pé</span>
-              </div>
-              <p className="text-slate-400 text-[11px] leading-relaxed">
-                Ao descer do veículo com o scanner Bluetooth ou parar em imóveis, o sistema detecta ausência de sinal e pausa o envio de pontos GPS automaticamente.
-              </p>
-            </div>
+            )}
           </div>
         ) : (
           /* ============================================================== */
-          /* ESTADO B: TURNO ATIVO (EM CURSO)                               */
+          /* ESTADO B: TURNO ATIVO / EM VIAGEM (VEÍCULO VINCULADO)           */
           /* ============================================================== */
-          <div className="space-y-4">
-            {/* Alerta de Status: Pausado por Bluetooth Desconectado */}
-            {trackerState.isPaused && trackerState.pauseReason === 'bluetooth_desconectado' && (
-              <div className="p-3.5 bg-rose-500/15 border border-rose-500/40 rounded-2xl text-rose-300 text-xs space-y-1 animate-pulse">
-                <div className="flex items-center gap-2 font-bold text-rose-200">
-                  <BluetoothOff className="w-4 h-4" />
-                  <span>Scanner OBD2 Desconectado (&gt;5m a 8m)</span>
-                </div>
-                <p className="text-[11px] text-rose-300/90 leading-tight">
-                  Envio de pontos GPS pausado imediatamente. A viatura foi registrada como <strong>"Parada no Local"</strong>. O rastreamento retomará automaticamente ao retornar para o carro.
-                </p>
-              </div>
-            )}
-
-            {/* Alerta de Status: Pausado por Inatividade (>10 min parado) */}
-            {trackerState.isPaused && trackerState.pauseReason === 'inatividade_gps' && (
-              <div className="p-3.5 bg-amber-500/15 border border-amber-500/40 rounded-2xl text-amber-300 text-xs space-y-1">
-                <div className="flex items-center gap-2 font-bold text-amber-200">
-                  <PauseCircle className="w-4 h-4" />
-                  <span>Auto-Pause por Inatividade (10 min parado)</span>
-                </div>
-                <p className="text-[11px] text-amber-300/90 leading-tight">
-                  Dispositivo permaneceu no mesmo raio geográfico por mais de 10 minutos. Envio de novas posições congelado para evitar oscilações internas.
-                </p>
-              </div>
-            )}
-
-            {/* Card da Viatura Conduzida */}
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
+          <div className="space-y-4 my-auto">
+            {/* Card com Placa, Modelo, Origem, Horário de Início e Telemetria */}
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-2xl space-y-4">
               <div className="flex items-center justify-between">
                 <div>
                   <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
                     Viatura em Operação
                   </span>
-                  <div className="flex items-center gap-2 mt-0.5">
-                    {/* Placa Mercosul Estilizada */}
-                    <span className="font-mono text-xl font-black text-white bg-slate-950 px-3 py-1 rounded-lg border border-slate-700 tracking-wider">
-                      {veiculoAtivo?.placa}
+                  <div className="flex items-center gap-2 mt-1">
+                    {/* Placa Estilo Mercosul */}
+                    <span className="font-mono text-2xl font-black text-white bg-slate-950 px-3 py-1 rounded-xl border border-slate-700 tracking-wider">
+                      {veiculoAtivo?.placa || 'VIATURA'}
                     </span>
-                    <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full uppercase flex items-center gap-1.5 ${
-                      trackerState.isPaused
-                        ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                        : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                    }`}>
-                      <span className={`w-2 h-2 rounded-full ${trackerState.isPaused ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
-                      <span>{trackerState.isPaused ? 'Parada no Local' : 'Em Trânsito'}</span>
+                    <span className="text-[11px] font-bold px-2.5 py-1 rounded-full uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      <span>Em Trânsito</span>
                     </span>
                   </div>
                 </div>
 
                 <div className="text-right">
-                  <span className="text-[10px] text-slate-500 font-semibold block">Tempo Decorrido</span>
-                  <span className="font-mono text-sm font-bold text-cyan-400">{duracaoTurno}</span>
+                  <span className="text-[10px] text-slate-500 font-semibold block">Tempo em Curso</span>
+                  <span className="font-mono text-base font-black text-cyan-400">{duracaoTurno}</span>
                 </div>
               </div>
 
               <div className="text-xs text-slate-300 border-t border-slate-800/80 pt-3 flex items-center justify-between">
-                <span>{veiculoAtivo?.marca} {veiculoAtivo?.modelo} ({veiculoAtivo?.ano})</span>
-                <span className="font-mono text-slate-400">
-                  Modalidade: {trackerState.fonteDado === 'obd_bluetooth' ? '🔵 OBD2 BT' : '📱 Celular GPS'}
+                <span className="font-semibold">{veiculoAtivo?.marca} {veiculoAtivo?.modelo} ({veiculoAtivo?.ano})</span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  {trackerState.fonteDado === 'obd_bluetooth' ? '🔵 OBD2 Bluetooth' : '📱 GPS do Telemóvel'}
                 </span>
               </div>
 
-              {/* Ponto de Origem */}
-              <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-xl space-y-1">
+              {/* Origem e Horário de Início */}
+              <div className="p-3 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-1.5">
                 <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-semibold">
-                  <MapPin className="w-3.5 h-3.5 text-emerald-400" />
+                  <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span>Origem Registrada:</span>
                 </div>
-                <p className="text-xs text-white font-medium pl-5">{origemTexto}</p>
-                <div className="text-[10px] text-slate-500 font-mono pl-5">
-                  Iniciado em: {new Date(sessaoAtiva.iniciado_em).toLocaleTimeString('pt-BR')}
+                <p className="text-xs text-white font-medium pl-5 leading-snug">{origemTexto}</p>
+                <div className="text-[10px] text-slate-500 font-mono pl-5 flex items-center gap-1">
+                  <Clock className="w-3 h-3 text-slate-600" />
+                  <span>Iniciado às {new Date(sessaoAtiva.iniciado_em).toLocaleTimeString('pt-BR')}</span>
+                </div>
+              </div>
+
+              {/* Telemetria (ECU & GPS) */}
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                {/* Velocidade */}
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                    <Gauge className="w-3 h-3 text-cyan-400" /> Velocidade
+                  </span>
+                  <div className="font-mono text-2xl font-black text-white mt-0.5">
+                    {trackerState.lastPoint?.velocidade ?? obdData.velocidade ?? 0}
+                    <span className="text-xs font-normal text-slate-400 ml-1">km/h</span>
+                  </div>
+                </div>
+
+                {/* Consumo */}
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                    <Fuel className="w-3 h-3 text-emerald-400" /> Consumo
+                  </span>
+                  <div className="font-mono text-2xl font-black text-emerald-400 mt-0.5">
+                    {trackerState.lastPoint?.km_l ?? 11.4}
+                    <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                  </div>
+                </div>
+
+                {/* RPM */}
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Giro Motor (RPM)</span>
+                  <div className="font-mono text-lg font-bold text-white mt-0.5">
+                    {obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm ?? 750)}
+                  </div>
+                </div>
+
+                {/* Bateria / Alternador */}
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                    <Battery className="w-3 h-3 text-amber-400" /> Bateria
+                  </span>
+                  <div className="font-mono text-lg font-bold text-cyan-400 mt-0.5">
+                    {obdData.tensaoBateria > 0 ? obdData.tensaoBateria : (trackerState.lastPoint?.tensao_bateria ?? 14.2)} V
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Painel de Métricas de Telemetria (ECU & GPS) */}
-            <div className="grid grid-cols-2 gap-3">
-              {/* Velocidade Atual */}
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 text-center">
-                <span className="text-[10px] font-bold text-slate-500 uppercase block">Velocidade</span>
-                <div className="font-mono text-2xl font-black text-white mt-1">
-                  {trackerState.lastPoint?.velocidade ?? obdData.velocidade ?? 0}
-                  <span className="text-xs font-normal text-slate-400 ml-1">km/h</span>
-                </div>
-                <span className="text-[10px] text-slate-500">
-                  {trackerState.lastPoint && trackerState.lastPoint.velocidade < 4 ? 'Filtro drift ativo' : 'Velocidade real'}
-                </span>
-              </div>
-
-              {/* Consumo Instantâneo / Médio */}
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 text-center">
-                <span className="text-[10px] font-bold text-slate-500 uppercase block">Consumo Médio</span>
-                <div className="font-mono text-2xl font-black text-emerald-400 mt-1">
-                  {trackerState.lastPoint?.km_l ?? 11.4}
-                  <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
-                </div>
-                <span className="text-[10px] text-slate-500">
-                  {trackerState.lastPoint?.consumo_lh ? `${trackerState.lastPoint.consumo_lh} L/h` : '1.2 L/h'}
-                </span>
-              </div>
-
-              {/* RPM do Motor */}
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 text-center">
-                <span className="text-[10px] font-bold text-slate-500 uppercase block">Giro Motor (RPM)</span>
-                <div className="font-mono text-xl font-bold text-white mt-1">
-                  {obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm ?? 720)}
-                </div>
-                <span className="text-[10px] text-slate-500">PID 010C</span>
-              </div>
-
-              {/* Tensão da Bateria */}
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 text-center">
-                <span className="text-[10px] font-bold text-slate-500 uppercase block">Bateria / Alternador</span>
-                <div className="font-mono text-xl font-bold text-cyan-400 mt-1">
-                  {obdData.tensaoBateria > 0 ? obdData.tensaoBateria : (trackerState.lastPoint?.tensao_bateria ?? 14.1)} V
-                </div>
-                <span className="text-[10px] text-slate-500">Saúde elétrica OK</span>
-              </div>
-            </div>
-
-            {/* Simulação Operacional / Ferramentas de Teste dos Filtros */}
-            <div className="p-3 bg-slate-900/50 border border-slate-800/80 rounded-2xl space-y-2">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                Validação de Filtros Anti-Rastreamento a Pé:
-              </span>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                {trackerState.fonteDado === 'obd_bluetooth' ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => gpsTrackerService.simularDesconexaoBluetooth(true)}
-                      className="p-2 bg-slate-800 hover:bg-slate-700 text-rose-300 rounded-xl text-[11px] font-semibold"
-                    >
-                      🚶 Simular Afastar do Carro (&gt;5m)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => gpsTrackerService.simularDesconexaoBluetooth(false)}
-                      className="p-2 bg-slate-800 hover:bg-slate-700 text-emerald-300 rounded-xl text-[11px] font-semibold"
-                    >
-                      🚗 Simular Retorno ao Carro
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => gpsTrackerService.simularInatividade(true)}
-                      className="p-2 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-xl text-[11px] font-semibold"
-                    >
-                      ⏸️ Simular Inatividade (10 min)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => gpsTrackerService.simularInatividade(false)}
-                      className="p-2 bg-slate-800 hover:bg-slate-700 text-emerald-300 rounded-xl text-[11px] font-semibold"
-                    >
-                      ▶️ Retomar Movimento
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* BOTÃO PRINCIPAL DE ENCERRAMENTO */}
+            {/* BOTÃO PRINCIPAL: ENCERRAR TURNO / LIBERAR CARRO */}
             <button
               id="btn-encerrar-turno"
               onClick={handleEncerrarTurno}
@@ -935,63 +870,68 @@ export const CondutorPWA: React.FC = () => {
               className="w-full py-4 px-6 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-rose-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
             >
               <Power className="w-5 h-5" />
-              <span>{encerrando ? 'ENCERRANDO TURNO...' : '🛑 ENCERRAR TURNO / LIBERAR CARRO'}</span>
+              <span>{encerrando ? 'ENCERRANDO...' : '🛑 ENCERRAR TURNO / LIBERAR CARRO'}</span>
             </button>
           </div>
         )}
       </main>
 
-      {/* 3. MODAL DE CÂMERA DO LEITOR QR CODE (html5-qrcode) */}
+      {/* ============================================================== */}
+      {/* MODAL DO SCANNER DE CÂMERA (QR CODE DA VIATURA OU CRACHÁ)      */}
+      {/* ============================================================== */}
       {cameraAberta && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 p-4 animate-fade-in">
           <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm overflow-hidden flex flex-col shadow-2xl">
-            {/* Header do Scanner */}
             <div className="p-4 border-b border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Camera className="w-4 h-4 text-emerald-400" />
-                <h3 className="text-sm font-bold text-white">Escanear Adesivo da Viatura</h3>
+                <h3 className="text-sm font-bold text-white">
+                  {modoScanner === 'cracha' ? 'Escanear Crachá' : 'Escanear QR Code da Viatura'}
+                </h3>
               </div>
               <button
-                onClick={fecharScannerCamera}
-                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800"
+                onClick={fecharScanner}
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Área da Câmera */}
             <div className="p-4 flex flex-col items-center justify-center">
               <div 
                 id="qr-reader-container" 
                 className="w-full aspect-square bg-slate-950 rounded-2xl overflow-hidden border-2 border-emerald-500/50 shadow-inner"
               />
               <p className="text-[11px] text-slate-400 mt-3 text-center">
-                Aponte a câmera para o QR Code no para-brisa ou painel do veículo
+                {modoScanner === 'cracha'
+                  ? 'Aponte para o QR Code impresso no crachá do condutor'
+                  : 'Aponte para o adesivo no painel ou para-brisa do carro'}
               </p>
 
               {erroScanner && (
-                <div className="mt-3 p-2.5 bg-rose-500/15 border border-rose-500/30 rounded-xl text-rose-300 text-xs">
+                <div className="mt-3 p-2.5 bg-rose-500/15 border border-rose-500/30 rounded-xl text-rose-300 text-xs text-center">
                   {erroScanner}
                 </div>
               )}
             </div>
 
-            {/* Rodapé do Scanner com Opção Manual */}
-            <div className="p-4 border-t border-slate-800 bg-slate-950/80 flex items-center justify-between">
+            <div className="p-3 border-t border-slate-800 bg-slate-950/80 flex items-center justify-between">
+              {modoScanner === 'viatura' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    fecharScanner();
+                    setSelecaoManualAberta(true);
+                  }}
+                  className="text-xs text-cyan-400 hover:underline font-semibold cursor-pointer"
+                >
+                  Selecionar manualmente
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => {
-                  fecharScannerCamera();
-                  setSelecaoManualAberta(true);
-                }}
-                className="text-xs text-cyan-400 hover:underline font-semibold"
-              >
-                Digitar ou selecionar viatura
-              </button>
-              <button
-                type="button"
-                onClick={fecharScannerCamera}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-xs font-bold rounded-xl text-white"
+                onClick={fecharScanner}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-xs font-bold rounded-xl text-white ml-auto cursor-pointer"
               >
                 Cancelar
               </button>
@@ -1000,7 +940,9 @@ export const CondutorPWA: React.FC = () => {
         </div>
       )}
 
-      {/* 4. MODAL DE SELEÇÃO MANUAL DE VIATURA */}
+      {/* ============================================================== */}
+      {/* MODAL DE SELEÇÃO MANUAL (CONTINGÊNCIA DE CÂMERA)                */}
+      {/* ============================================================== */}
       {selecaoManualAberta && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 animate-fade-in">
           <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm max-h-[85vh] flex flex-col shadow-2xl">
@@ -1011,20 +953,17 @@ export const CondutorPWA: React.FC = () => {
               </div>
               <button
                 onClick={() => setSelecaoManualAberta(false)}
-                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800"
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="p-4 overflow-y-auto space-y-2 flex-1">
-              <p className="text-xs text-slate-400 mb-2">
-                Escolha a viatura que você está conduzindo agora:
-              </p>
               {veiculosDisponiveis.map(v => (
                 <button
                   key={v.id}
-                  onClick={() => iniciarTurnoComViatura(v)}
+                  onClick={() => assumirViaturaOperacional(v)}
                   disabled={iniciandoTurno}
                   className="w-full text-left p-3 bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-emerald-500/50 rounded-2xl transition flex items-center justify-between group cursor-pointer"
                 >
@@ -1036,11 +975,9 @@ export const CondutorPWA: React.FC = () => {
                       {v.marca} {v.modelo}
                     </div>
                   </div>
-                  <div className="text-right">
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-slate-300">
-                      {v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'OBD2 BT' : 'GPS Mobile'}
-                    </span>
-                  </div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                    {v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'OBD2 BT' : 'GPS Mobile'}
+                  </span>
                 </button>
               ))}
             </div>
@@ -1049,7 +986,7 @@ export const CondutorPWA: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSelecaoManualAberta(false)}
-                className="text-xs text-slate-400 hover:text-white"
+                className="text-xs text-slate-400 hover:text-white cursor-pointer"
               >
                 Voltar
               </button>
@@ -1058,58 +995,9 @@ export const CondutorPWA: React.FC = () => {
         </div>
       )}
 
-      {/* 5. MODAL DE RESUMO DE PERCURSO APÓS ENCERRAMENTO */}
-      {resumoEncerrado && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 animate-fade-in">
-          <div className="bg-slate-900 border border-emerald-500/40 rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-4 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto shadow-inner">
-              <CheckCircle2 className="w-8 h-8" />
-            </div>
-
-            <div>
-              <h3 className="text-lg font-black text-white">Turno Encerrado com Sucesso!</h3>
-              <p className="text-xs text-slate-400 mt-1">
-                A viatura foi liberada no CCO e o trajeto registrado no Cloudflare D1.
-              </p>
-            </div>
-
-            {/* Resumo com Métricas Finais */}
-            <div className="bg-slate-950 rounded-2xl p-4 border border-slate-800 space-y-2.5 text-xs text-left">
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">Tempo de Condução:</span>
-                <span className="font-mono font-bold text-white">{resumoEncerrado.duracao_minutos} min</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">Distância Percorrida:</span>
-                <span className="font-mono font-bold text-white">{resumoEncerrado.distancia_km} km</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">Consumo Médio:</span>
-                <span className="font-mono font-bold text-emerald-400">{resumoEncerrado.consumo_medio_kml} km/L</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-400">Velocidade Máxima:</span>
-                <span className="font-mono font-bold text-cyan-400">{resumoEncerrado.velocidade_maxima} km/h</span>
-              </div>
-              {resumoEncerrado.destino_nome && (
-                <div className="pt-2 border-t border-slate-800">
-                  <span className="text-slate-400 text-[10px] block">Destino Final:</span>
-                  <span className="text-slate-200 text-xs font-medium">{resumoEncerrado.destino_nome}</span>
-                </div>
-              )}
-            </div>
-
-            <button
-              onClick={() => setResumoEncerrado(null)}
-              className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider rounded-xl shadow-lg transition"
-            >
-              Concluir & Liberar Tela
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 6. MODAL DE INSTRUÇÕES DE INSTALAÇÃO PWA STANDALONE */}
+      {/* ============================================================== */}
+      {/* MODAL DE INSTRUÇÕES DE INSTALAÇÃO PWA STANDALONE                */}
+      {/* ============================================================== */}
       {modalInstrucoesInstalacao && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 animate-fade-in">
           <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-4 text-center">
@@ -1120,7 +1008,7 @@ export const CondutorPWA: React.FC = () => {
             <div>
               <h3 className="text-base font-black text-white">Instalar Frotas 360 Condutor</h3>
               <p className="text-xs text-slate-400 mt-1">
-                Abra o aplicativo em modo tela cheia nativo, sem barra de navegação do browser:
+                Adicione o aplicativo ao ecrã inicial para correr em modo nativo sem a barra do navegador:
               </p>
             </div>
 
@@ -1138,18 +1026,11 @@ export const CondutorPWA: React.FC = () => {
                   Toque no botão de <strong>Compartilhar (⎋)</strong> na barra inferior do Safari e escolha a opção <strong>"Adicionar à Tela de Início" (⊞)</strong>.
                 </p>
               </div>
-
-              <div className="pt-2 border-t border-slate-800 space-y-1">
-                <span className="text-slate-400 font-bold block">No Computador (Chrome / Edge):</span>
-                <p className="text-slate-300 text-[11px] leading-relaxed">
-                  Clique no ícone de <strong>instalação (⊕)</strong> localizado no canto direito da barra de endereços.
-                </p>
-              </div>
             </div>
 
             <button
               onClick={() => setModalInstrucoesInstalacao(false)}
-              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider rounded-xl shadow-lg transition"
+              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider rounded-xl shadow-lg transition cursor-pointer"
             >
               Entendido
             </button>
@@ -1157,9 +1038,9 @@ export const CondutorPWA: React.FC = () => {
         </div>
       )}
 
-      {/* Rodapé fixo informativo */}
+      {/* Rodapé informativo */}
       <footer className="p-3 text-center text-[10px] text-slate-600 border-t border-slate-900 bg-slate-950">
-        Frotas 360 CCO • PWA do Condutor v2.4 • Cloudflare D1
+        Frotas 360 CCO • PWA do Condutor Standalone • Cloudflare D1
       </footer>
     </div>
   );

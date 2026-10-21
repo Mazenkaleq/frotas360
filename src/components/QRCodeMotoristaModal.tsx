@@ -31,10 +31,10 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const [copiado, setCopiado] = useState(false);
 
   const activeTenant = tenantAtivo || tenantAtual;
-  const token = motorista?.token_acesso || motorista?.id || '';
+  const token = motorista?.token_acesso || '';
   const urlAcesso = typeof window !== 'undefined' 
-    ? `${window.location.origin}/condutor?token=${token}`
-    : `https://frotas360.com/condutor?token=${token}`;
+    ? `${window.location.origin}/condutor?token=${motorista?.token_acesso || ''}`
+    : `https://frotas360.com/condutor?token=${motorista?.token_acesso || ''}`;
 
   const depto = departamentos.find(d => String(d.id) === String(motorista?.departamento_id));
 
