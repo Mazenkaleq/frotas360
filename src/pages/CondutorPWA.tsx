@@ -207,6 +207,41 @@ export const CondutorPWA: React.FC = () => {
     return () => clearInterval(interval);
   }, [sessaoAtiva]);
 
+  // 5. Rastreamento e persistência contínua de telemetria no D1 a cada 8 segundos durante o turno
+  useEffect(() => {
+    if (!sessaoAtiva || !veiculoAtivo || !motorista) return;
+
+    const intervalTelemetria = setInterval(() => {
+      if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            const { latitude, longitude, speed, heading, accuracy } = pos.coords;
+            const velKmH = speed ? Math.round(speed * 3.6) : 0;
+            try {
+              await d1Api.enviarPosicaoReal({
+                veiculo_id: veiculoAtivo.id,
+                latitude,
+                longitude,
+                velocidade: velKmH,
+                rumo: heading || 0,
+                origem: veiculoAtivo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
+                precisao: Math.round(accuracy),
+                motorista_id: motorista.id,
+                motorista_nome: motorista.nome
+              });
+            } catch (e) {
+              console.warn('[CondutorPWA] Falha no intervalo GPS para D1:', e);
+            }
+          },
+          (err) => console.warn('[CondutorPWA] Erro intervalo GPS:', err.message),
+          { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+        );
+      }
+    }, 8000);
+
+    return () => clearInterval(intervalTelemetria);
+  }, [sessaoAtiva, veiculoAtivo, motorista]);
+
   // Limpeza de scanner ao desmontar
   useEffect(() => {
     return () => {

@@ -231,7 +231,7 @@ export interface HistoricoPosicao {
   precisao_gps?: number;
   capturado_em?: string;
   sincronizado_em?: string;
-  dados_extras_json: {
+  dados_extras_json?: {
     dtc_codes?: string[];
     combustivel_nivel_percent?: number;
     pressao_oleo_bar?: number;
@@ -246,6 +246,8 @@ export interface HistoricoPosicao {
     [key: string]: any;
   } | string;
   data_hora: string;
+  data_hora_gps?: string;
+  data_hora_servidor?: string;
 }
 
 // 7.1 Fila de Posições Offline (IndexedDB / LocalStorage)
