@@ -11,7 +11,8 @@ import {
   Building, 
   Radio, 
   Fuel,
-  Maximize2
+  Maximize2,
+  ExternalLink
 } from 'lucide-react';
 import { Veiculo } from '../types';
 import { useStore } from '../store/useStore';
@@ -34,18 +35,14 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
   const activeTenant = tenantAtivo || tenantAtual;
   const depto = departamentos.find(d => String(d.id) === String(veiculo?.departamento_id));
 
-  // Conteúdo codificado no QR Code exigido:
-  // {"veiculo_id": "...", "placa": "BRA-1A23", "tipo_fonte": "obd_bluetooth", "obd_nome": "OBDII"}
-  const payloadJson = veiculo ? JSON.stringify({
-    veiculo_id: String(veiculo.id),
-    placa: veiculo.placa,
-    tipo_fonte: veiculo.tipo_fonte_rastreamento || (veiculo.fonte_dado === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular'),
-    obd_nome: veiculo.nome_bluetooth || 'OBDII'
-  }) : '';
+  // URL absoluta do sistema para abertura direta no smartphone
+  const qrCodeUrl = veiculo && typeof window !== 'undefined'
+    ? `${window.location.origin}/condutor?veiculo_id=${veiculo.id}`
+    : (veiculo ? `https://frotas360.com/condutor?veiculo_id=${veiculo.id}` : '');
 
   useEffect(() => {
-    if (isOpen && veiculo && payloadJson) {
-      QRCode.toDataURL(payloadJson, {
+    if (isOpen && veiculo && qrCodeUrl) {
+      QRCode.toDataURL(qrCodeUrl, {
         width: 340,
         margin: 2,
         color: {
@@ -56,17 +53,17 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
       .then(url => setQrCodeDataUrl(url))
       .catch(err => console.error('Erro ao gerar QR Code da viatura:', err));
     }
-  }, [isOpen, veiculo, payloadJson]);
+  }, [isOpen, veiculo, qrCodeUrl]);
 
   if (!isOpen || !veiculo) return null;
 
-  const handleCopiarJson = async () => {
+  const handleCopiarUrl = async () => {
     try {
-      await navigator.clipboard.writeText(payloadJson);
+      await navigator.clipboard.writeText(qrCodeUrl);
       setCopiado(true);
       setTimeout(() => setCopiado(false), 2500);
     } catch (e) {
-      console.warn('Falha ao copiar JSON:', e);
+      console.warn('Falha ao copiar URL:', e);
     }
   };
 
@@ -153,7 +150,10 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
                 ESCANEAR AO ASSUMIR ESTA VIATURA
               </p>
               <p className="text-[11px] text-center text-slate-500">
-                PWA do Condutor Frotas 360 • Pareamento Instantâneo
+                PWA do Condutor Frotas 360 • Abertura e Pareamento Instantâneo
+              </p>
+              <p className="text-[9px] text-center font-mono text-slate-400 mt-1 select-all break-all">
+                {qrCodeUrl}
               </p>
             </div>
 
@@ -200,24 +200,39 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
             </div>
           </div>
 
-          {/* JSON Codificado (print:hidden) */}
+          {/* URL Codificada (print:hidden) */}
           <div className="bg-slate-800/80 rounded-xl p-3.5 border border-slate-700/60 space-y-2 print:hidden">
-            <span className="text-[11px] font-medium text-slate-400">Payload Codificado no QR Code:</span>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-slate-400">Link Completo no QR Code (Abertura Nativa no Celular):</span>
+              <span className="text-[10px] font-semibold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
+                ✓ Compatível com a Câmera
+              </span>
+            </div>
             <div className="flex items-center gap-2">
               <input
                 type="text"
                 readOnly
-                value={payloadJson}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-300 font-mono select-all focus:outline-none"
+                value={qrCodeUrl}
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-cyan-300 font-mono select-all focus:outline-none"
               />
               <button
-                onClick={handleCopiarJson}
-                className="p-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition shrink-0 flex items-center gap-1.5 text-xs font-semibold"
-                title="Copiar JSON"
+                onClick={handleCopiarUrl}
+                className="p-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition shrink-0 flex items-center gap-1.5 text-xs font-semibold cursor-pointer"
+                title="Copiar Link"
               >
                 {copiado ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
                 <span>{copiado ? 'Copiado!' : 'Copiar'}</span>
               </button>
+              <a
+                href={qrCodeUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="p-2 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 hover:text-white rounded-lg transition shrink-0 flex items-center gap-1 text-xs font-semibold border border-cyan-500/30"
+                title="Testar abertura do link em nova aba"
+              >
+                <ExternalLink className="w-4 h-4" />
+                <span className="hidden sm:inline">Testar</span>
+              </a>
             </div>
           </div>
         </div>

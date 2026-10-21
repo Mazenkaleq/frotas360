@@ -143,6 +143,11 @@ export const CondutorPWA: React.FC = () => {
 
         const params = new URLSearchParams(window.location.search);
         const urlToken = params.get('token');
+        const urlVeiculoId = params.get('veiculo_id') || params.get('veicId');
+
+        if (urlVeiculoId) {
+          sessionStorage.setItem('frotas360_pending_veiculo_id', urlVeiculoId);
+        }
 
         let motAuth: Motorista | null = null;
 
@@ -187,6 +192,19 @@ export const CondutorPWA: React.FC = () => {
             todosVeics = await d1Api.getVeiculos();
           }
           setVeiculosDisponiveis(todosVeics || []);
+
+          // Se o motorista escaneou a viatura diretamente pela câmera do celular (URL com ?veiculo_id=...)
+          const pendingVeicId = urlVeiculoId || sessionStorage.getItem('frotas360_pending_veiculo_id');
+          if (pendingVeicId && (!sessao || sessao.status !== 'ativo')) {
+            sessionStorage.removeItem('frotas360_pending_veiculo_id');
+            const targetVeic = (todosVeics || []).find(v => String(v.id) === String(pendingVeicId))
+              || (await d1Api.getVeiculos()).find(v => String(v.id) === String(pendingVeicId));
+            if (targetVeic) {
+              setTimeout(() => {
+                assumirViaturaOperacional(targetVeic);
+              }, 400);
+            }
+          }
         }
       } catch (err: any) {
         console.error('[CondutorPWA] Erro na autenticação inicial:', err);
@@ -412,6 +430,18 @@ export const CondutorPWA: React.FC = () => {
             const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
             if (v) setVeiculoAtivo(v);
           }
+
+          // Se o condutor havia acabado de escanear uma viatura com a câmera nativa antes do login
+          const pendingVeicId = sessionStorage.getItem('frotas360_pending_veiculo_id');
+          if (pendingVeicId && (!sessao || sessao.status !== 'ativo')) {
+            sessionStorage.removeItem('frotas360_pending_veiculo_id');
+            const targetVeic = (await d1Api.getVeiculos()).find(v => String(v.id) === String(pendingVeicId));
+            if (targetVeic) {
+              setTimeout(() => {
+                assumirViaturaOperacional(targetVeic);
+              }, 400);
+            }
+          }
         } else {
           alert(`Crachá não reconhecido ou condutor inativo no Cloudflare D1 (Token: ${token}).`);
         }
@@ -427,12 +457,26 @@ export const CondutorPWA: React.FC = () => {
     let veicId: string | null = null;
     let placa: string | null = null;
 
-    try {
-      const parsed = JSON.parse(conteudoLido);
-      veicId = parsed.veiculo_id ? String(parsed.veiculo_id) : null;
-      placa = parsed.placa || null;
-    } catch (e) {
-      placa = conteudoLido.trim().toUpperCase();
+    // Trata URL completa gerada pelo sistema (ex: https://dominio/condutor?veiculo_id=123)
+    if (conteudoLido.includes('veiculo_id=') || conteudoLido.includes('placa=') || conteudoLido.startsWith('http')) {
+      try {
+        const urlObj = new URL(conteudoLido.startsWith('http') ? conteudoLido : `https://frotas360.local/${conteudoLido.replace(/^\//, '')}`);
+        veicId = urlObj.searchParams.get('veiculo_id') || urlObj.searchParams.get('veicId');
+        placa = urlObj.searchParams.get('placa');
+      } catch (e) {
+        const m = conteudoLido.match(/[?&]veiculo_id=([^&#]+)/);
+        if (m) veicId = decodeURIComponent(m[1]);
+      }
+    }
+
+    if (!veicId && !placa) {
+      try {
+        const parsed = JSON.parse(conteudoLido);
+        veicId = parsed.veiculo_id ? String(parsed.veiculo_id) : null;
+        placa = parsed.placa || null;
+      } catch (e) {
+        placa = conteudoLido.trim().toUpperCase();
+      }
     }
 
     const veics = await d1Api.getVeiculos(undefined, motorista?.tenant_id);
