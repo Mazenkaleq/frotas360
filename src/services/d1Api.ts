@@ -40,11 +40,11 @@ const CF_ACCOUNT_ID = import.meta.env.VITE_CF_ACCOUNT_ID || '';
 const CF_DATABASE_ID = import.meta.env.VITE_CF_DATABASE_ID || '';
 const CF_API_TOKEN = import.meta.env.VITE_CF_API_TOKEN || '';
 
-const D1_ENDPOINT = CF_ACCOUNT_ID && CF_DATABASE_ID
-  ? (import.meta.env.DEV
+const D1_ENDPOINT = import.meta.env.DEV
+  ? (CF_ACCOUNT_ID && CF_DATABASE_ID
       ? `/api/cloudflare-d1/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
-      : `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`)
-  : '';
+      : '/api/d1')
+  : '/api/d1';
 
 // Estado local em memória e persistido via LocalStorage para resiliência e fallback offline
 class LocalD1Database {
@@ -932,14 +932,16 @@ export class D1ApiClient {
   private isConfigured: boolean;
 
   private constructor() {
-    this.isConfigured = Boolean(CF_ACCOUNT_ID && CF_DATABASE_ID && CF_API_TOKEN);
+    this.isConfigured = Boolean(
+      (CF_ACCOUNT_ID && CF_DATABASE_ID && CF_API_TOKEN) || !import.meta.env.DEV
+    );
     if (!this.isConfigured) {
       console.info(
         '💡 [D1ApiClient] Credenciais do Cloudflare D1 não configuradas no .env. Utilizando motor SQLite Edge local resiliente.'
       );
     } else {
       console.info(
-        `⚡ [D1ApiClient] Conectando ao Cloudflare D1 (${CF_DATABASE_ID.substring(0, 8)}...).`
+        `⚡ [D1ApiClient] Conectando ao Cloudflare D1 via ${D1_ENDPOINT}.`
       );
     }
   }
@@ -964,10 +966,11 @@ export class D1ApiClient {
     }
 
     try {
+      const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
       const response = await fetch(D1_ENDPOINT, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${CF_API_TOKEN}`,
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({ sql, params })
@@ -1000,10 +1003,11 @@ export class D1ApiClient {
     }
 
     try {
+      const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
       const response = await fetch(D1_ENDPOINT, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${CF_API_TOKEN}`,
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
           'Content-Type': 'application/json'
         },
         body: JSON.stringify(statements.map(s => ({ sql: s.sql, params: s.params || [] })))
@@ -1106,7 +1110,7 @@ export class D1ApiClient {
    */
   public async executeD1Http<T = any>(sql: string, params: any[] = []): Promise<{ success: boolean; results: T[]; error?: string; status?: number }> {
     const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
-    if (!D1_ENDPOINT || !token) {
+    if (!D1_ENDPOINT || (import.meta.env.DEV && !token)) {
       return {
         success: false,
         results: [],
@@ -1120,7 +1124,7 @@ export class D1ApiClient {
       const response = await fetch(D1_ENDPOINT, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${token}`,
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({ sql, params })
