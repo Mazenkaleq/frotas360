@@ -490,7 +490,20 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
     const carregarETraçarRota = async () => {
       if (!veiculoSelecionadoId || !polylineGroupRef.current) return;
       try {
-        const historico = await d1Api.getHistorico(veiculoSelecionadoId);
+        const vAtual = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
+
+        // 1. Regra de Limpeza: Se não houver turno ativo ou se a viatura estiver desligada/encerrada,
+        // NÃO deve desenhar linhas antigas no mapa do CCO. Apenas limpa a camada e sai.
+        const estaEmTurno = vAtual?.status_operacional === 'em_transito' || vAtual?.status_operacional === 'parado_ligado';
+        const inicioTurnoMs = vAtual?.turno_iniciado_em ? new Date(vAtual.turno_iniciado_em).getTime() : 0;
+
+        if (!estaEmTurno || !inicioTurnoMs) {
+          polylineGroupRef.current.clearLayers();
+          return;
+        }
+
+        // 2. Se há turno ativo em andamento, busca apenas os pontos gravados HOJE durante esta sessão
+        const historico = await d1Api.getHistorico(veiculoSelecionadoId, undefined, 'hoje');
         const coordenadas: [number, number][] = [];
 
         if (Array.isArray(historico)) {
@@ -498,14 +511,21 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
             const lat = Number(p.latitude);
             const lng = Number(p.longitude);
             if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
+              // Descarta estritamente qualquer ponto registrado antes da abertura do turno atual
+              const dataPonto = p.data_hora_gps || p.data_hora;
+              if (dataPonto) {
+                const pontoMs = new Date(dataPonto).getTime();
+                if (!isNaN(pontoMs) && pontoMs < inicioTurnoMs - 5000) {
+                  return;
+                }
+              }
               coordenadas.push([lat, lng]);
             }
           });
         }
 
-        // Garante a inclusão do ponto atual do veículo se for válido
-        const vAtual = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
-        if (vAtual) {
+        // 3. Conecta a posição instantânea atual do veículo se houver pelo menos 1 ponto real gravado no turno
+        if (vAtual && coordenadas.length > 0) {
           const latAtual = Number(vAtual.ultima_latitude);
           const lngAtual = Number(vAtual.ultima_longitude);
           if (!isNaN(latAtual) && !isNaN(lngAtual) && (latAtual !== 0 || lngAtual !== 0)) {
@@ -518,8 +538,9 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
         polylineGroupRef.current.clearLayers();
 
+        // 4. Só desenha a rota no CCO se houver pelo menos 2 pontos de deslocamento real no turno atual
         if (coordenadas.length >= 2) {
-          // Glow sutil sob o trajeto
+          // Glow de fundo
           L.polyline(coordenadas, {
             color: '#38bdf8',
             weight: 7,
@@ -528,7 +549,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
             lineJoin: 'round'
           }).addTo(polylineGroupRef.current);
 
-          // Linha oficial da rota percorrida no mapa (L.polyline(coordenadas, { color: '#0284c7', weight: 4 }))
+          // Linha principal do trajeto ao vivo
           L.polyline(coordenadas, {
             color: '#0284c7',
             weight: 4,
@@ -537,15 +558,14 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
             lineJoin: 'round'
           }).addTo(polylineGroupRef.current);
 
-          // Marcador de ponto de partida
-          const origemCoord = coordenadas[0];
-          L.circleMarker(origemCoord, {
+          // Ponto de partida do turno
+          L.circleMarker(coordenadas[0], {
             radius: 5,
             color: '#10b981',
             fillColor: '#10b981',
             fillOpacity: 1,
             weight: 2
-          }).bindTooltip('Início do Percurso', { permanent: false, direction: 'top' })
+          }).bindTooltip('Início do Turno', { permanent: false, direction: 'top' })
             .addTo(polylineGroupRef.current);
         }
       } catch (err) {

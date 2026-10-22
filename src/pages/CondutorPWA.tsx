@@ -297,10 +297,10 @@ export const CondutorPWA: React.FC = () => {
         }
 
         // Condição de gravação em historico_posicoes:
-        // - Velocidade acima do corte OU deslocamento maior que 10 metros
+        // - Exige velocidade real igual ou superior ao corte configurado (elimina jitter do GPS estacionário)
         // - Throttling em movimento: no máximo 1 inserção a cada 4 segundos (ou se deslocamento >= 25 metros)
         const tempoDesdeUltimaGravacao = agora - (ultimaGravacaoHistoricoTimeRef.current || 0);
-        const emDeslocamentoReal = (velKmH >= velMinimaConfig) || (distanciaMetros >= 10);
+        const emDeslocamentoReal = velKmH >= velMinimaConfig;
 
         let deveGravarHistorico = false;
         if (emDeslocamentoReal) {
@@ -310,7 +310,7 @@ export const CondutorPWA: React.FC = () => {
         }
 
         // Heartbeat para viatura parada:
-        // Se parado (< velMinima e < 10m), NÃO insere no historico_posicoes, mas envia sinal de vida
+        // Se parado (< velMinima), NÃO insere no historico_posicoes, mas envia sinal de vida
         // para a tabela 'veiculos' (status: 'parado_ligado') a cada 15 segundos
         const tempoDesdeUltimoEnvio = agora - (ultimoEnvioD1TimeRef.current || 0);
         const deveEnviarD1 = deveGravarHistorico || (tempoDesdeUltimoEnvio >= 15000);
@@ -625,11 +625,11 @@ export const CondutorPWA: React.FC = () => {
         || Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${veiculo.id}`) : null) 
         || 2.0;
 
-      ultimaPosicaoGravadaRef.current = { lat, lng };
-      ultimaGravacaoHistoricoTimeRef.current = Date.now();
+      ultimaPosicaoGravadaRef.current = null;
+      ultimaGravacaoHistoricoTimeRef.current = 0;
       ultimoEnvioD1TimeRef.current = Date.now();
 
-      // Persiste telemetria de posição inicial imediatamente no D1 (ponto de partida da rota)
+      // Atualiza apenas a tabela 'veiculos' para o CCO saber que o motorista assumiu (sem gravar histórico inicial com carro parado)
       await d1Api.enviarTelemetriaPosicao({
         veiculo_id: veiculo.id,
         tenant_id: veiculo.tenant_id || motorista.tenant_id,
@@ -639,8 +639,8 @@ export const CondutorPWA: React.FC = () => {
         velocidade: velKmH,
         rumo: heading || 0,
         ignicao: 1,
-        status_operacional: velKmH >= 2 ? 'em_transito' : 'parado_ligado',
-        gravar_historico: true
+        status_operacional: 'parado_ligado',
+        gravar_historico: false // <-- NÃO insere no historico_posicoes enquanto não entrar em movimento real
       });
 
       setSessaoAtiva(novaSessao);

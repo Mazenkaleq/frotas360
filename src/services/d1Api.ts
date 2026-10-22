@@ -59,7 +59,7 @@ class LocalD1Database {
   private veiculos: Veiculo[];
   private alertas: EventoAlerta[];
   private parametrizacao: ParametrizacaoSistema;
-  private historico: HistoricoPosicao[];
+  public historico: HistoricoPosicao[];
   private sessoesViatura: SessaoViatura[];
 
   constructor() {
@@ -169,7 +169,7 @@ class LocalD1Database {
     return defaultValue;
   }
 
-  private save(key: string, value: any): void {
+  public save(key: string, value: any): void {
     try {
       localStorage.setItem(key, JSON.stringify(value));
     } catch (e) {
@@ -2864,6 +2864,40 @@ export class D1ApiClient {
     return localDb.getHistorico(veiculoId, tid);
   }
 
+  public async limparHistoricoPosicoes(params: {
+    veiculoId?: string | number;
+    tenantId: string | number;
+    escopo: 'apenas_viatura' | 'todas_viaturas';
+  }): Promise<boolean> {
+    let sql = '';
+    let sqlParams: any[] = [];
+
+    if (params.escopo === 'apenas_viatura' && params.veiculoId) {
+      sql = 'DELETE FROM historico_posicoes WHERE veiculo_id = ? AND tenant_id = ?;';
+      sqlParams = [String(params.veiculoId), String(params.tenantId)];
+    } else {
+      sql = 'DELETE FROM historico_posicoes WHERE tenant_id = ?;';
+      sqlParams = [String(params.tenantId)];
+    }
+
+    if (this.isConfigured) {
+      const res = await this.executeD1Http(sql, sqlParams);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1: ${res.error}`);
+      }
+    }
+
+    // Limpa o cache local em memória
+    if (params.escopo === 'apenas_viatura' && params.veiculoId) {
+      localDb.historico = localDb.historico.filter(h => String(h.veiculo_id) !== String(params.veiculoId));
+    } else {
+      localDb.historico = [];
+    }
+    localDb.save('frotas360_historico_v2', localDb.historico);
+
+    return true;
+  }
+
   /**
    * Sincronização em lote de posições offline (GPS Mobile / OBD2) com Cloudflare D1
    */
@@ -3437,3 +3471,4 @@ export const d1Api = D1ApiClient.getInstance();
 export const enviarPosicaoReal = (dados: Parameters<typeof d1Api.enviarPosicaoReal>[0]) => d1Api.enviarPosicaoReal(dados);
 export const enviarTelemetriaPosicao = (dados: Parameters<typeof d1Api.enviarTelemetriaPosicao>[0]) => d1Api.enviarTelemetriaPosicao(dados);
 export const encerrarTurnoCondutor = (veiculoId: string | number, motoristaId?: string | number | null) => d1Api.encerrarTurnoCondutor(veiculoId, motoristaId);
+export const limparHistoricoPosicoes = (params: Parameters<typeof d1Api.limparHistoricoPosicoes>[0]) => d1Api.limparHistoricoPosicoes(params);
