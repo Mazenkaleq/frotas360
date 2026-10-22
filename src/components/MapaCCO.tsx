@@ -10,9 +10,10 @@ interface MapaCCOProps {
   veiculos: Veiculo[];
   alertas: EventoAlerta[];
   veiculoSelecionadoId: string | number | null;
-  onSelecionarVeiculo: (veiculoId: string | number) => void;
+  onSelecionarVeiculo: (veiculoId: string | number | null) => void;
   camadaMapa: 'dark' | 'satellite' | 'streets';
   modoTelao?: boolean;
+  focoManual?: { lat: number; lng: number; timestamp: number } | null;
 }
 
 // Cria ícone SVG vetorizado personalizado com rotação direcional (rumo 0-360°)
@@ -136,7 +137,8 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
   veiculoSelecionadoId,
   onSelecionarVeiculo,
   camadaMapa,
-  modoTelao = false
+  modoTelao = false,
+  focoManual
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -456,7 +458,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
       marker.on('click', () => {
         onSelecionarVeiculo(veiculo.id);
-        map.flyTo([lat, lng], 17, { animate: true });
+        map.flyTo([lat, lng], 16, { animate: true, duration: 1.2 });
       });
 
       markersGroup.addLayer(marker);
@@ -474,13 +476,13 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
       return;
     }
 
-    // 2. Foco Automático ao Selecionar Viatura com animação fluida (flyTo zoom 17)
+    // 2. Foco Automático ao Selecionar Viatura com animação fluida (flyTo zoom 16)
     const viatura = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
     if (viatura) {
       const lat = Number(viatura.ultima_latitude);
       const lng = Number(viatura.ultima_longitude);
       if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
-        map.flyTo([lat, lng], 17, { animate: true });
+        map.flyTo([lat, lng], 16, { animate: true, duration: 1.2 });
       }
     }
 
@@ -578,6 +580,13 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
     }
   }, [veiculos, veiculoSelecionadoId]);
 
+  // Atende a cliques manuais de foco (como na lista de viaturas) com flyTo zoom 16
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || !focoManual) return;
+    map.flyTo([focoManual.lat, focoManual.lng], 16, { animate: true, duration: 1.2 });
+  }, [focoManual]);
+
   return (
     <div className="relative w-full h-full min-h-[380px] rounded-2xl overflow-hidden border border-slate-800 shadow-2xl">
       <div ref={mapContainerRef} className="w-full h-full z-0" />
@@ -587,7 +596,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
         type="button"
         onClick={() => {
           if (veiculoSelecionadoId) {
-            onSelecionarVeiculo(null as any);
+            onSelecionarVeiculo(null);
           }
           autoEnquadrarFrota();
         }}

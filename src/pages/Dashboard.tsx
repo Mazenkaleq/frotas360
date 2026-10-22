@@ -72,6 +72,8 @@ export const Dashboard: React.FC = () => {
   const [trackerState, setTrackerState] = useState<TrackerState>(() => gpsTrackerService.getState());
   const [gpsAviso, setGpsAviso] = useState<string | null>(null);
   const [veicEditando, setVeicEditando] = useState<Veiculo | null>(null);
+  const [exibirPaineisTelao, setExibirPaineisTelao] = useState<boolean>(true);
+  const [focoManual, setFocoManual] = useState<{ lat: number; lng: number; timestamp: number } | null>(null);
 
   const targetTid = tenantAtual?.id || tenantAtivoId;
   const tipoConta = tenantAtual?.tipo_conta || 'governo';
@@ -221,10 +223,28 @@ export const Dashboard: React.FC = () => {
     return true;
   });
 
-  // Veículo selecionado
-  const veiculoAtivo: Veiculo | undefined = veiculosFiltrados.find(
-    v => String(v?.id) === String(veiculoSelecionadoId)
-  ) || veiculosFiltrados[0];
+  // Veículo selecionado (apenas se veiculoSelecionadoId for válido, permitindo fechar o card com "X")
+  const veiculoAtivo: Veiculo | undefined = veiculoSelecionadoId
+    ? veiculosFiltrados.find(v => String(v?.id) === String(veiculoSelecionadoId))
+    : undefined;
+
+  // Seleciona o veículo e dispara animação suave flyTo(lat, lng, 16)
+  const handleSelecionarVeiculo = (veiculoId: string | number | null) => {
+    selecionarVeiculo(veiculoId);
+    if (!veiculoId) return;
+
+    setPainelMobileAberto(false);
+    setExibirPaineisTelao(true);
+
+    const v = (veiculosFiltrados || []).find(item => String(item.id) === String(veiculoId));
+    if (v) {
+      const lat = Number(v.ultima_latitude);
+      const lng = Number(v.ultima_longitude);
+      if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
+        setFocoManual({ lat, lng, timestamp: Date.now() });
+      }
+    }
+  };
 
   const alternarBloqueioParticular = () => {
     const novoStatus = !ignicaoBloqueada;
@@ -523,27 +543,49 @@ export const Dashboard: React.FC = () => {
 
       {/* Grid Principal: Mapa e Painéis Laterais / Flutuantes */}
       <div className={`relative ${modoTelao ? 'flex-1 h-full min-h-0' : 'h-[620px]'} rounded-2xl overflow-hidden`}>
+        {/* Botão Flutuante de Alternância (HUD / Modo Limpo) */}
+        <button
+          type="button"
+          onClick={() => setExibirPaineisTelao(prev => !prev)}
+          className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all shadow-xl backdrop-blur-md border flex items-center gap-2 cursor-pointer active:scale-95 ${
+            exibirPaineisTelao
+              ? 'bg-slate-900/90 text-slate-200 border-slate-700/80 hover:bg-slate-800 hover:text-white hover:border-sky-500/50'
+              : 'bg-brand-primary text-white border-brand-primary/80 hover:bg-brand-primary-hover shadow-brand-primary/25'
+          }`}
+          title={exibirPaineisTelao ? 'Ocultar painéis e deixar mapa limpo' : 'Exibir painéis e lista de viaturas'}
+        >
+          {exibirPaineisTelao ? (
+            <>
+              <span className="text-sm">👁️</span>
+              <span>Ocultar Painéis / Mapa Limpo</span>
+            </>
+          ) : (
+            <>
+              <span className="text-sm">📊</span>
+              <span>Exibir Painéis & Viaturas</span>
+            </>
+          )}
+        </button>
+
         {/* Motor Cartográfico Leaflet sem API key */}
         <div className="w-full h-full">
           <MapaCCO
             veiculos={veiculosFiltrados}
             alertas={alertasDoTenant}
             veiculoSelecionadoId={veiculoSelecionadoId}
-            onSelecionarVeiculo={id => {
-              selecionarVeiculo(id);
-              setPainelMobileAberto(true);
-            }}
+            onSelecionarVeiculo={handleSelecionarVeiculo}
+            focoManual={focoManual}
             camadaMapa={camadaMapa}
             modoTelao={modoTelao}
           />
         </div>
 
-        {/* Card Flutuante do Veículo (Executive Telemetry HUD) ou Estado Vazio */}
-        {!veiculoAtivo && (
+        {/* Card de Estado Vazio quando não há nenhuma viatura cadastrada */}
+        {veiculosFiltrados.length === 0 && (
           <div
-            className={`absolute top-4 left-4 z-10 w-80 md:w-96 bg-slate-950/92 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-2xl p-5 text-center space-y-3 ${
+            className={`absolute top-4 left-4 z-10 w-80 md:w-96 bg-slate-950/92 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-2xl p-5 text-center space-y-3 transition-opacity duration-300 ${
               modoTelao ? 'scale-110 origin-top-left border-sky-500/40 bg-slate-950/96' : ''
-            }`}
+            } ${exibirPaineisTelao ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
           >
             <div className="w-12 h-12 rounded-2xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center mx-auto text-sky-400">
               <Truck className="w-6 h-6" />
@@ -568,66 +610,75 @@ export const Dashboard: React.FC = () => {
           </div>
         )}
 
+        {/* Card Flutuante do Veículo Selecionado (Executive Telemetry HUD) */}
         {veiculoAtivo && (
-          <CardViatura
-            veiculo={veiculoAtivo}
-            modoTelao={modoTelao}
-            onFechar={() => selecionarVeiculo(null)}
-            onEditar={(v) => setVeicEditando(v)}
-            onAssumirTurno={async (veicId) => {
-              const res = await assumirViatura(veicId, usuarioAtual?.id, usuarioAtual?.nome || 'Condutor Autorizado');
-              if (!res && trackerState.gpsError) {
-                setGpsAviso(trackerState.gpsError);
-              }
-            }}
-            onFinalizarTurno={finalizarTurno}
-            isEmConducao={trackerState.isTracking && String(trackerState.veiculoId) === String(veiculoAtivo.id)}
-            usuarioNome={usuarioAtual?.nome}
-            onInjetarPontoTeste={(veicId) => {
-              gpsTrackerService.injetarPontoTeste(veicId, (Math.random() - 0.5) * 0.002, (Math.random() - 0.5) * 0.002);
-            }}
-            gpsAviso={gpsAviso}
-            onFecharGpsAviso={() => setGpsAviso(null)}
-            queueLength={trackerState.queueLength}
-            className="absolute top-4 left-4 z-10"
-          />
+          <div
+            className={`absolute top-4 left-4 z-10 transition-opacity duration-300 ${
+              exibirPaineisTelao ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <CardViatura
+              veiculo={veiculoAtivo}
+              modoTelao={modoTelao}
+              onFechar={() => selecionarVeiculo(null)}
+              onEditar={(v) => setVeicEditando(v)}
+              onAssumirTurno={async (veicId) => {
+                const res = await assumirViatura(veicId, usuarioAtual?.id, usuarioAtual?.nome || 'Condutor Autorizado');
+                if (!res && trackerState.gpsError) {
+                  setGpsAviso(trackerState.gpsError);
+                }
+              }}
+              onFinalizarTurno={finalizarTurno}
+              isEmConducao={trackerState.isTracking && String(trackerState.veiculoId) === String(veiculoAtivo.id)}
+              usuarioNome={usuarioAtual?.nome}
+              onInjetarPontoTeste={(veicId) => {
+                gpsTrackerService.injetarPontoTeste(veicId, (Math.random() - 0.5) * 0.002, (Math.random() - 0.5) * 0.002);
+              }}
+              gpsAviso={gpsAviso}
+              onFecharGpsAviso={() => setGpsAviso(null)}
+              queueLength={trackerState.queueLength}
+            />
+          </div>
         )}
 
-        {/* Lista Lateral de Frotas (Oculta no Modo Telão) */}
-        {!modoTelao && (
-          <div className="hidden lg:block absolute top-4 right-4 z-10 w-84 bg-slate-950/92 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-2xl overflow-hidden max-h-[580px] flex flex-col">
-            <div className="p-3.5 border-b border-slate-800 bg-slate-900/50 flex items-center justify-between">
-              <div>
-                <span className="text-xs font-bold text-white uppercase tracking-wider block">
-                  {tipoConta === 'governo' ? 'Viaturas Monitoradas' : 'Veículos'} ({veiculosFiltrados.length})
-                </span>
-                {departamentoSelecionadoId && (
-                  <span className="text-[10px] text-brand-primary font-semibold">
-                    Filtro: {departamentos.find(d => String(d.id) === String(departamentoSelecionadoId))?.sigla}
-                  </span>
-                )}
-              </div>
-              <span className="text-[10px] px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 rounded-full font-mono">
-                Ao Vivo
+        {/* Lista Lateral de Frotas (Visível no modo normal e no Modo Telão, posicionada abaixo de Enquadrar Frota) */}
+        <div
+          className={`hidden lg:flex flex-col absolute top-14 right-3 z-20 w-84 bg-slate-950/92 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-2xl overflow-hidden max-h-[calc(100%-4.5rem)] transition-opacity duration-300 ${
+            exibirPaineisTelao ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="p-3.5 border-b border-slate-800 bg-slate-900/50 flex items-center justify-between flex-shrink-0">
+            <div>
+              <span className="text-xs font-bold text-white uppercase tracking-wider block">
+                {tipoConta === 'governo' ? 'Viaturas Monitoradas' : 'Veículos'} ({veiculosFiltrados.length})
               </span>
+              {departamentoSelecionadoId && (
+                <span className="text-[10px] text-brand-primary font-semibold">
+                  Filtro: {departamentos.find(d => String(d.id) === String(departamentoSelecionadoId))?.sigla}
+                </span>
+              )}
             </div>
+            <span className="text-[10px] px-2 py-0.5 bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 rounded-full font-mono">
+              Ao Vivo
+            </span>
+          </div>
 
-            <div className="overflow-y-auto divide-y divide-slate-800/60 p-2 space-y-1">
-              {veiculosFiltrados.length === 0 ? (
-                <div className="p-4 text-center text-xs text-slate-500">
-                  <Car className="w-5 h-5 mx-auto mb-1 text-slate-600 opacity-60" />
-                  Nenhuma viatura monitorada
-                </div>
-              ) : (
-                veiculosFiltrados.map(v => {
-                  const temAlerta = alertasDoTenant.some(a => String(a.veiculo_id) === String(v.id) && !a.reconhecido);
-                  const selecionado = String(v.id) === String(veiculoAtivo?.id);
-                  const vStatus = calcularStatusConexao(v);
+          <div className="overflow-y-auto divide-y divide-slate-800/60 p-2 space-y-1">
+            {veiculosFiltrados.length === 0 ? (
+              <div className="p-4 text-center text-xs text-slate-500">
+                <Car className="w-5 h-5 mx-auto mb-1 text-slate-600 opacity-60" />
+                Nenhuma viatura monitorada
+              </div>
+            ) : (
+              veiculosFiltrados.map(v => {
+                const temAlerta = alertasDoTenant.some(a => String(a.veiculo_id) === String(v.id) && !a.reconhecido);
+                const selecionado = Boolean(veiculoAtivo && String(v.id) === String(veiculoAtivo.id));
+                const vStatus = calcularStatusConexao(v);
 
-                  return (
+                return (
                   <button
                     key={v.id}
-                    onClick={() => selecionarVeiculo(v.id)}
+                    onClick={() => handleSelecionarVeiculo(v.id)}
                     className={`w-full text-left p-2.5 rounded-xl transition-all flex items-center justify-between cursor-pointer ${
                       selecionado
                         ? 'bg-brand-primary/15 border border-brand-primary/40'
@@ -688,10 +739,10 @@ export const Dashboard: React.FC = () => {
                     </div>
                   </button>
                 );
-              }))}
-            </div>
+              })
+            )}
           </div>
-        )}
+        </div>
       </div>
 
       {/* Gaveta Deslizante Mobile PWA */}
@@ -725,8 +776,7 @@ export const Dashboard: React.FC = () => {
                 <button
                   key={v.id}
                   onClick={() => {
-                    selecionarVeiculo(v.id);
-                    setPainelMobileAberto(false);
+                    handleSelecionarVeiculo(v.id);
                   }}
                   className="w-full p-3 bg-slate-900 rounded-xl border border-slate-800 flex items-center justify-between text-left cursor-pointer"
                 >
