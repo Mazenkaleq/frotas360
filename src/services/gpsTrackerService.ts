@@ -11,6 +11,7 @@ export interface TrackerState {
   veiculoId: string | number | null;
   motoristaId: string | number | null;
   motoristaNome: string | null;
+  sessaoId?: string | number | null;
   deviceUuid: string | null;
   fonteDado: 'celular' | 'obd_bluetooth';
   bluetoothConnected: boolean;
@@ -25,6 +26,7 @@ export interface TrackerState {
 export interface StartTrackingOptions {
   motoristaId?: string | number | null;
   motoristaNome?: string | null;
+  sessaoId?: string | number | null;
   deviceUuid?: string;
   tipoFonte?: TipoFonteRastreamento;
   nomeBluetooth?: string;
@@ -80,6 +82,7 @@ class GpsTrackerService {
   private veiculoId: string | number | null = null;
   private motoristaId: string | number | null = null;
   private motoristaNome: string | null = null;
+  private sessaoId: string | number | null = null;
   private deviceUuid: string = getOrCreateDeviceUuid();
   private fonteDado: 'celular' | 'obd_bluetooth' = 'celular';
   private bluetoothConnected: boolean = false;
@@ -203,6 +206,7 @@ class GpsTrackerService {
       veiculoId: this.veiculoId,
       motoristaId: this.motoristaId,
       motoristaNome: this.motoristaNome,
+      sessaoId: this.sessaoId,
       deviceUuid: this.deviceUuid,
       fonteDado: this.fonteDado,
       bluetoothConnected: this.bluetoothConnected,
@@ -233,6 +237,7 @@ class GpsTrackerService {
     this.veiculoId = veiculoId;
     this.motoristaId = options?.motoristaId || null;
     this.motoristaNome = options?.motoristaNome || null;
+    this.sessaoId = options?.sessaoId || null;
     this.deviceUuid = options?.deviceUuid || getOrCreateDeviceUuid();
     this.velocidadeMinima = options?.velocidadeMinima ?? 2.0;
     this.gpsError = null;
@@ -310,6 +315,7 @@ class GpsTrackerService {
     this.veiculoId = null;
     this.motoristaId = null;
     this.motoristaNome = null;
+    this.sessaoId = null;
     this.bluetoothConnected = false;
     this.bluetoothDeviceName = null;
     this.gpsError = null;
@@ -393,6 +399,7 @@ class GpsTrackerService {
       veiculo_id: this.veiculoId,
       motorista_id: this.motoristaId,
       motorista_nome: this.motoristaNome,
+      sessao_id: this.sessaoId,
       device_uuid: this.deviceUuid,
       latitude: pos.coords.latitude,
       longitude: pos.coords.longitude,
@@ -441,6 +448,7 @@ class GpsTrackerService {
         precisao: Math.round(pos.coords.accuracy),
         motorista_id: this.motoristaId,
         motorista_nome: this.motoristaNome,
+        sessao_id: this.sessaoId,
         velocidade_minima: this.velocidadeMinima
       }).then(() => {
         // Ponto salvo com sucesso no banco, retira da fila offline e deleta do IndexedDB

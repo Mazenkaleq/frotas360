@@ -27,7 +27,7 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
   const isSemComunicacao = statusInfo.status === 'sem_sinal' || veiculo.status_operacional === 'sem_comunicacao';
   const isEmTransito = veiculo.status_operacional === 'em_transito' && !isSemComunicacao;
   const isParadoLigado = veiculo.status_operacional === 'parado_ligado' && !isSemComunicacao;
-  const isDisponivel = (veiculo.status_operacional === 'disponivel' || (!veiculo.motorista_ativo_id && !veiculo.turno_iniciado_em)) && !isSemComunicacao;
+  const isDisponivel = (veiculo.status_operacional === 'disponivel' || !veiculo.motorista_id) && !isSemComunicacao;
 
   let corBorda = '#64748b'; // Cinzento / Offline
   let corFundo = '#1e293b';
@@ -149,7 +149,9 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const markersGroupRef = useRef<L.LayerGroup | null>(null);
   const polylineGroupRef = useRef<L.LayerGroup | null>(null);
+  const markersByIdRef = useRef<Map<string, L.Marker>>(new Map());
   const [exibirTrajeto, setExibirTrajeto] = useState<boolean>(false);
+  const [mapaPronto, setMapaPronto] = useState<boolean>(false);
 
   // Referências para controle de auto-enquadramento de frota multi-tenant
   const ultimoTenantOuFrotaRef = useRef<string>('');
@@ -225,6 +227,11 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
     markersGroupRef.current = L.layerGroup().addTo(map);
     polylineGroupRef.current = L.layerGroup().addTo(map);
 
+    setMapaPronto(true);
+    setTimeout(() => {
+      map.invalidateSize();
+    }, 200);
+
     // Auto-enquadramento inicial com fitBounds se houver viaturas e nenhuma selecionada
     if (!veiculoSelecionadoId) {
       const viaturasComGps = (veiculos || []).filter(v => {
@@ -241,6 +248,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
     }
 
     return () => {
+      setMapaPronto(false);
       map.remove();
       mapInstanceRef.current = null;
     };
@@ -304,176 +312,72 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
     }).addTo(map);
   }, [camadaMapa]);
 
-  // Atualiza marcadores dos veículos com rumo vetorizado e popups ricos
+  // Atualiza marcadores dos veículos com rumo vetorizado, movimentação contínua e popups ricos
   useEffect(() => {
+    if (!mapaPronto) return;
     const map = mapInstanceRef.current;
     const markersGroup = markersGroupRef.current;
     if (!map || !markersGroup) return;
 
-    markersGroup.clearLayers();
+    const idsAtuais = new Set<string>();
 
-    (veiculos || []).forEach(veiculo => {
-      if (!veiculo) return;
-      const lat = Number(veiculo.ultima_latitude);
-      const lng = Number(veiculo.ultima_longitude);
-      if (isNaN(lat) || isNaN(lng)) return;
+    (veiculos || []).forEach((veiculo) => {
+      if (!veiculo || !veiculo.id) return;
+      const vId = String(veiculo.id);
+      idsAtuais.add(vId);
+
+      // Conversão segura de latitude e longitude (garantindo parsing de string ou number)
+      const lat = typeof veiculo.ultima_latitude === 'number' 
+        ? veiculo.ultima_latitude 
+        : parseFloat(String(veiculo.ultima_latitude));
+        
+      const lng = typeof veiculo.ultima_longitude === 'number' 
+        ? veiculo.ultima_longitude 
+        : parseFloat(String(veiculo.ultima_longitude));
+
+      // Validação estrita: se as coordenadas forem inválidas ou zero absoluto, pula este veículo
+      if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) return;
 
       const temAlertaCritico = (alertas || []).some(
-        a => String(a?.veiculo_id) === String(veiculo.id) && !a?.reconhecido
+        (a) => String(a?.veiculo_id) === String(veiculo.id) && !a?.reconhecido
       );
       const isSelecionado = String(veiculo.id) === String(veiculoSelecionadoId);
 
       const icon = criarIconeVeiculo(veiculo, temAlertaCritico, isSelecionado);
 
-      const marker = L.marker([lat, lng], {
-        icon,
-        title: `${veiculo.placa || 'Viatura'} - ${veiculo.modelo || ''}`
-      });
+      let marker = markersByIdRef.current.get(vId);
 
-      // Status operacional & Conexão Real (Híbrido Celular / OBD2)
-      const statusInfo = calcularStatusConexao(veiculo);
+      if (marker) {
+        // Atualiza posição e ícone suavemente
+        marker.setLatLng([lat, lng]);
+        marker.setIcon(icon);
+        marker.setZIndexOffset(isSelecionado ? 2000 : 1000);
+      } else {
+        // Criação inicial do marcador
+        marker = L.marker([lat, lng], {
+          icon,
+          zIndexOffset: isSelecionado ? 2000 : 1000,
+          title: `${veiculo.placa || 'Viatura'} - ${veiculo.modelo || ''}`
+        });
 
-      // Métricas de telemetria ECU & Consumo de combustível
-      const telemetria = telemetriaService.calcularMetricas({
-        velocidade_kmh: veiculo.ultima_velocidade,
-        rpm: veiculo.ultimo_rpm,
-        temperatura_motor: veiculo.ultima_temperatura_motor,
-        nivel_combustivel_pct: veiculo.ultimo_nivel_combustivel,
-        tensao_bateria_v: veiculo.ultima_tensao_bateria,
-        tipo_combustivel: veiculo.tipo_combustivel,
-        ignicao: veiculo.ultima_ignicao
-      });
+        marker.on('click', () => {
+          onSelecionarVeiculo(veiculo.id);
+          map.flyTo([lat, lng], 16, { animate: true, duration: 1.0 });
+        });
 
-      // Cores para o badge de conexão
-      const corStatusHex = statusInfo.status === 'online' ? '#10b981' : statusInfo.status === 'sem_sinal' ? '#f59e0b' : '#94a3b8';
-      const bgStatusHex = statusInfo.status === 'online' ? 'rgba(16, 185, 129, 0.15)' : statusInfo.status === 'sem_sinal' ? 'rgba(245, 158, 11, 0.15)' : 'rgba(148, 163, 184, 0.15)';
-
-      // Alerta de cor da Temperatura do Motor (Verde <= 95°C | Amarelo 96-105°C | Vermelho > 105°C)
-      let corTemp = '#10b981';
-      let bgTemp = 'rgba(16, 185, 129, 0.2)';
-      let labelTemp = 'Normal';
-      if (telemetria.temperatura_status === 'critico') {
-        corTemp = '#ef4444';
-        bgTemp = 'rgba(239, 68, 68, 0.25)';
-        labelTemp = 'Superaquecimento';
-      } else if (telemetria.temperatura_status === 'alerta') {
-        corTemp = '#f59e0b';
-        bgTemp = 'rgba(245, 158, 11, 0.2)';
-        labelTemp = 'Atenção';
+        markersGroup.addLayer(marker);
+        markersByIdRef.current.set(vId, marker);
       }
-
-      // Cor da barra de progresso do tanque de combustível
-      const corTanque = telemetria.nivel_tanque_pct <= 15 ? '#ef4444' : telemetria.nivel_tanque_pct <= 30 ? '#f59e0b' : '#10b981';
-
-      const isExclusivoCelular = 
-        (veiculo.tipo_fonte_rastreamento === 'celular' || veiculo.fonte_dado === 'celular' || (veiculo as any).origem_rastreamento === 'celular') &&
-        veiculo.tipo_fonte_rastreamento !== 'obd_bluetooth' &&
-        veiculo.tipo_fonte_rastreamento !== 'obd_4g' &&
-        veiculo.tipo_fonte_rastreamento !== 'obd2';
-
-      const tooltipObd = 'Disponível com leitor OBD2 Bluetooth ou Rastreador 4G';
-
-      const popupHtml = `
-        <div style="font-family: 'Inter', sans-serif; min-width: 260px; padding: 4px;">
-          <!-- Cabeçalho do Popup com Placa e Badges -->
-          <div style="display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #374151; padding-bottom: 6px; margin-bottom: 8px;">
-            <div>
-              <span style="font-weight: 800; font-size: 14px; color: #ffffff; letter-spacing: 0.5px;">${veiculo.placa} - ${veiculo.modelo}</span>
-              <span style="font-size: 11px; color: #94a3b8; display: block;">${veiculo.marca}${veiculo.ano ? ` • ${veiculo.ano}` : ''}</span>
-            </div>
-            
-            <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px;">
-              <!-- Badge da Fonte: 📱 Celular GPS | 🔵 OBD2 Bluetooth + Celular | 🔌 OBD2 4G Nativo -->
-              <span style="font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 9999px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3);">
-                ${statusInfo.badgeFonte}
-              </span>
-              
-              <!-- Badge de Status Real de Conexão -->
-              <span style="font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 9999px; background: ${bgStatusHex}; color: ${corStatusHex}; border: 1px solid ${corStatusHex}40;">
-                ● ${statusInfo.label}
-              </span>
-            </div>
-          </div>
-
-          <!-- Status de Coleta e Precisão -->
-          <div style="display: flex; justify-content: space-between; align-items: center; font-size: 10px; color: #94a3b8; margin-bottom: 8px; background: rgba(15, 23, 42, 0.6); padding: 4px 6px; border-radius: 6px;">
-            <span>⏱️ ${statusInfo.ultimaColetaTexto}</span>
-            ${veiculo.precisao_gps ? `<span style="color: #38bdf8;">± ${veiculo.precisao_gps}m precisão</span>` : ''}
-          </div>
-
-          <!-- Seção de Telemetria: Consumo & Nível de Combustível -->
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px;">
-            <div style="background: rgba(15, 23, 42, 0.7); padding: 5px 6px; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.2);">
-              <span style="color: #38bdf8; font-size: 9px; font-weight: 700; text-transform: uppercase; display: block; margin-bottom: 2px;">
-                ⛽ Consumo
-              </span>
-              <span style="font-family: monospace; font-size: 11px; font-weight: 700; color: ${isExclusivoCelular ? '#94a3b8' : '#67e8f9'};" title="${isExclusivoCelular ? tooltipObd : ''}">
-                ${isExclusivoCelular ? '-- (Requer OBD2)' : telemetria.texto_consumo}
-              </span>
-            </div>
-
-            <div style="background: rgba(15, 23, 42, 0.7); padding: 5px 6px; border-radius: 6px; border: 1px solid rgba(245, 158, 11, 0.2);">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px;">
-                <span style="color: #f59e0b; font-size: 9px; font-weight: 700; text-transform: uppercase;">🛢️ Tanque</span>
-                <span style="color: ${isExclusivoCelular ? '#94a3b8' : '#ffffff'}; font-size: 10px; font-weight: 700; font-family: monospace;" title="${isExclusivoCelular ? tooltipObd : ''}">
-                  ${isExclusivoCelular ? 'Requer OBD2' : `${telemetria.nivel_tanque_pct}%`}
-                </span>
-              </div>
-              <div style="width: 100%; height: 4px; background: #334155; border-radius: 9999px; overflow: hidden;">
-                <div style="width: ${isExclusivoCelular ? 0 : telemetria.nivel_tanque_pct}%; height: 100%; background: ${corTanque}; border-radius: 9999px;"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Métricas de Velocidade, ECU & Saúde do Motor -->
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 11px;">
-            <div style="background: rgba(31, 41, 55, 0.6); padding: 5px 6px; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.3);">
-              <span style="color: #38bdf8; font-size: 9px; display: block; font-weight: 700;">Velocidade GPS:</span>
-              <strong style="color: #ffffff; font-size: 13px; font-family: monospace;">${veiculo.ultima_velocidade} km/h</strong>
-            </div>
-
-            <div style="background: rgba(31, 41, 55, 0.6); padding: 5px 6px; border-radius: 6px; border: 1px solid ${isExclusivoCelular ? '#475569' : corTemp + '30'};">
-              <div style="display: flex; justify-content: space-between; align-items: center;">
-                <span style="color: #94a3b8; font-size: 9px;">Temp. Motor:</span>
-                ${isExclusivoCelular ? '' : `<span style="font-size: 8px; font-weight: 700; color: ${corTemp}; background: ${bgTemp}; padding: 1px 4px; border-radius: 3px;">${labelTemp}</span>`}
-              </div>
-              <strong style="color: ${isExclusivoCelular ? '#94a3b8' : corTemp}; font-size: 11px; font-family: monospace;" title="${isExclusivoCelular ? tooltipObd : ''}">
-                ${isExclusivoCelular ? '-- (Requer OBD2)' : `${telemetria.temperatura_motor} °C`}
-              </strong>
-            </div>
-
-            <div style="background: rgba(31, 41, 55, 0.6); padding: 5px 6px; border-radius: 6px;">
-              <span style="color: #94a3b8; font-size: 9px; display: block;">Bateria / Alternador:</span>
-              <strong style="color: ${isExclusivoCelular ? '#94a3b8' : '#ffffff'}; font-size: 11px; font-family: monospace;" title="${isExclusivoCelular ? tooltipObd : ''}">
-                ${isExclusivoCelular ? '-- (Requer OBD2)' : `${telemetria.tensao_v.toFixed(1)} V`}
-              </strong>
-            </div>
-
-            <div style="background: rgba(31, 41, 55, 0.6); padding: 5px 6px; border-radius: 6px;">
-              <span style="color: #94a3b8; font-size: 9px; display: block;">Status / Turno:</span>
-              <strong style="color: ${veiculo.status_operacional === 'em_transito' ? '#34d399' : veiculo.status_operacional === 'parado_ligado' ? '#f59e0b' : veiculo.status_operacional === 'disponivel' ? '#38bdf8' : '#94a3b8'}; font-size: 11px;">
-                ${veiculo.status_operacional === 'em_transito' ? '🟢 Em Turno' : veiculo.status_operacional === 'parado_ligado' ? '🟡 Parado Ligado' : veiculo.status_operacional === 'disponivel' ? '🔵 Disponível' : '🔴 Desligado'}
-              </strong>
-            </div>
-          </div>
-
-          <div style="margin-top: 8px; padding-top: 6px; border-top: 1px solid #374151; font-size: 10px; color: #94a3b8; display: flex; justify-content: space-between; align-items: center;">
-            <span>Condutor Atual: <strong style="color: ${veiculo.motorista_ativo_nome ? '#34d399' : '#e2e8f0'};">${veiculo.motorista_ativo_nome || veiculo.motorista?.nome || 'Viatura Livre'}</strong></span>
-            <span>Rumo: ${veiculo.ultimo_rumo}°</span>
-          </div>
-        </div>
-      `;
-
-      marker.bindPopup(popupHtml);
-
-      marker.on('click', () => {
-        onSelecionarVeiculo(veiculo.id);
-        map.flyTo([lat, lng], 16, { animate: true, duration: 1.2 });
-      });
-
-      markersGroup.addLayer(marker);
     });
-  }, [veiculos, alertas, veiculoSelecionadoId]);
+
+    // Limpeza segura de marcadores de viaturas removidas
+    markersByIdRef.current.forEach((marker, id) => {
+      if (!idsAtuais.has(id)) {
+        markersGroup.removeLayer(marker);
+        markersByIdRef.current.delete(id);
+      }
+    });
+  }, [mapaPronto, veiculos, alertas, veiculoSelecionadoId]);
 
   // Traçado da rota em tempo real e foco na viatura selecionada
   useEffect(() => {
@@ -509,12 +413,14 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
       try {
         const vAtual = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
 
-        // Regra simplificada: viatura selecionada com condutor ou turno ativo
+        // Regra Estrita: Se a viatura estiver 'disponivel' ou desligada (sem condutor/sessão aberta), NÃO desenhe percurso antigo
         const temCondutorOuTurnoAtivo = Boolean(
-          vAtual && (
+          vAtual && 
+          vAtual.status_operacional !== 'disponivel' &&
+          vAtual.status_operacional !== 'desligado' &&
+          (
             vAtual.status_operacional === 'em_transito' ||
             vAtual.status_operacional === 'parado_ligado' ||
-            vAtual.motorista_ativo_nome ||
             vAtual.motorista_id ||
             vAtual.motorista?.nome
           )
@@ -525,8 +431,24 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
           return;
         }
 
-        // Busca os pontos de hoje da viatura sem filtros rígidos de fuso ou início
-        const historico = await d1Api.getHistorico(veiculoSelecionadoId, undefined, 'hoje');
+        // Busca a sessão ATUALMENTE ATIVA para isolar estritamente os pontos da corrida em andamento
+        let historico: any[] = [];
+        const sAtiva = await d1Api.getSessaoAtivaVeiculo(veiculoSelecionadoId);
+
+        if (sAtiva && sAtiva.status === 'ativo') {
+          historico = await d1Api.getHistoricoPeriodo(
+            veiculoSelecionadoId,
+            sAtiva.iniciado_em,
+            null,
+            sAtiva.motorista_id,
+            sAtiva.id
+          );
+        } else {
+          // Se a viatura não tem sessão aberta ativa, não traça histórico
+          polylineGroupRef.current.clearLayers();
+          return;
+        }
+
         const coordenadas: [number, number][] = [];
 
         if (Array.isArray(historico)) {

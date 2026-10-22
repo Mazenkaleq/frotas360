@@ -706,10 +706,16 @@ export const HistoricoRotas: React.FC = () => {
     setReproduzindo(false);
 
     try {
-      // Se uma corrida (sessão) estiver selecionada, busca somente a janela dessa sessão
+      // Se uma corrida (sessão) estiver selecionada, busca somente a janela dessa sessão (com filtro estrito por sessao_id)
       const sess = sessaoSelId ? sessoes.find(s => String(s.id) === String(sessaoSelId)) : null;
       const pontos = sess
-        ? await d1Api.getHistoricoPeriodo(vid, sess.iniciado_em, sess.finalizado_em || null, motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined)
+        ? await d1Api.getHistoricoPeriodo(
+            vid,
+            sess.iniciado_em,
+            sess.finalizado_em || null,
+            motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined,
+            sess.id
+          )
         : await d1Api.getHistorico(vid, targetTid, dataInicio, dataFim, motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined);
       
       // Filtra apenas pontos com coordenadas válidas
@@ -810,17 +816,52 @@ export const HistoricoRotas: React.FC = () => {
 
     if (historico.length === 0) return;
 
-    const coords: [number, number][] = historico.map(p => [Number(p.latitude), Number(p.longitude)]);
+    // 1. Trace as linhas das rotas no mapa:
+    // NUNCA conecte pontos de sessões diferentes! Agrupa por sessao_id (ou lacuna temporal > 15min)
+    const segmentos: [number, number][][] = [];
+    let segmentoAtual: [number, number][] = [];
+    let ultimaSessaoId: any = undefined;
+    let ultimoTempoMs = 0;
 
-    // 1. Trace a linha da rota no mapa usando L.polyline(coords, { color: '#0284c7', weight: 5 })
-    const polyline = L.polyline(coords, {
-      color: '#0284c7',
-      weight: 5,
-      opacity: 0.95,
-      lineCap: 'round',
-      lineJoin: 'round'
+    historico.forEach((p, idx) => {
+      const lat = Number(p.latitude);
+      const lng = Number(p.longitude);
+      const sessId = p.sessao_id ?? null;
+      const tMs = parseTs(p.data_hora_gps || p.data_hora);
+
+      const novaSessao = (idx > 0 && sessId !== null && ultimaSessaoId !== null && sessId !== ultimaSessaoId);
+      const saltoTempo = (idx > 0 && !isNaN(tMs) && ultimoTempoMs > 0 && (tMs - ultimoTempoMs) > 15 * 60 * 1000);
+
+      if (novaSessao || saltoTempo) {
+        if (segmentoAtual.length > 0) {
+          segmentos.push(segmentoAtual);
+        }
+        segmentoAtual = [];
+      }
+
+      segmentoAtual.push([lat, lng]);
+      ultimaSessaoId = sessId;
+      if (!isNaN(tMs)) ultimoTempoMs = tMs;
     });
-    polyline.addTo(routeLayerGroup);
+
+    if (segmentoAtual.length > 0) {
+      segmentos.push(segmentoAtual);
+    }
+
+    // Desenha cada segmento isolado sem traçar retas entre corridas
+    segmentos.forEach(seg => {
+      if (seg.length >= 2) {
+        L.polyline(seg, {
+          color: '#0284c7',
+          weight: 5,
+          opacity: 0.95,
+          lineCap: 'round',
+          lineJoin: 'round'
+        }).addTo(routeLayerGroup);
+      }
+    });
+
+    const coords: [number, number][] = historico.map(p => [Number(p.latitude), Number(p.longitude)]);
 
     // 2. Marcador verde de Início / Partida no primeiro ponto (coords[0])
     const primeiroPonto = historico[0];
@@ -1547,11 +1588,18 @@ export const HistoricoRotas: React.FC = () => {
                 className="bg-slate-900 text-white text-xs font-mono font-bold px-2 py-1 rounded-lg border border-slate-700 focus:outline-none cursor-pointer max-w-[280px]"
               >
                 <option value="">Todo o período ({sessoes.length} corridas)</option>
-                {sessoes.map(s => (
-                  <option key={String(s.id)} value={String(s.id)}>
-                    {fmtDataHora(parseTs(s.iniciado_em))} • {s.motorista_nome || 'Condutor'}{s.status === 'ativo' ? ' (em andamento)' : ''}
-                  </option>
-                ))}
+                {sessoes.map((s, idx) => {
+                  const iniHora = new Date(s.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+                  const fimHora = s.finalizado_em 
+                    ? new Date(s.finalizado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+                    : 'em andamento';
+                  const distKm = s.distancia_km ? `${Number(s.distancia_km).toFixed(1)} km` : '';
+                  return (
+                    <option key={String(s.id)} value={String(s.id)}>
+                      Corrida #{sessoes.length - idx} ({iniHora} às {fimHora}){distKm ? ` - ${distKm}` : ''} • {s.motorista_nome || 'Condutor'}
+                    </option>
+                  );
+                })}
               </select>
             </div>
           )}

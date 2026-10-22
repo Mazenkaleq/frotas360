@@ -66,6 +66,7 @@ interface AppState {
   reconhecerAlerta: (alertaId: string | number) => Promise<boolean>;
   atualizarTelemetriaSimulada: () => void;
   atualizarPosicaoVeiculo: (ponto: PontoOfflineFila) => void;
+  setVeiculos: (veiculos: Veiculo[]) => void;
   assumirViatura: (veiculoId: string | number, motoristaId?: string | number, motoristaNome?: string, tipoFonte?: TipoFonteRastreamento, nomeBluetooth?: string) => Promise<{ success: boolean; error?: string }>;
   finalizarTurno: (veiculoId: string | number) => Promise<boolean>;
   salvarVeiculo: (veiculo: Veiculo) => Promise<void>;
@@ -762,6 +763,10 @@ export const useStore = create<AppState>((set, get) => ({
 
       return { veiculos: veiculosAtualizados };
     });
+  },
+
+  setVeiculos: (veiculosNovos: Veiculo[]) => {
+    set({ veiculos: veiculosNovos });
   },
 
   recarregarTenants: async () => {

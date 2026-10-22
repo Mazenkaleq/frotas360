@@ -61,7 +61,8 @@ export const Dashboard: React.FC = () => {
     camadaMapa,
     setCamadaMapa,
     reconhecerAlerta,
-    atualizarTelemetriaSimulada
+    atualizarTelemetriaSimulada,
+    setVeiculos
   } = useStore();
 
   const [filtroStatus, setFiltroStatus] = useState<string>('todos');
@@ -89,11 +90,11 @@ export const Dashboard: React.FC = () => {
     return unsub;
   }, []);
 
-  // 1. Atualização Automática no CCO (Live Polling a cada 4 segundos sem refresh manual)
+  // 1. Polling Rápido e Contínuo no CCO (Ciclo a cada 3 segundos ininterruptos sem refresh manual)
   useEffect(() => {
-    let cancelado = false;
+    let ativo = true;
 
-    const sincronizarStatusCCO = async () => {
+    const atualizarPosicoesTempoReal = async () => {
       try {
         const tid = targetTid;
         const [veiculosBanco, sessoesAtivas] = await Promise.all([
@@ -101,7 +102,7 @@ export const Dashboard: React.FC = () => {
           d1Api.getSessoesAtivas(tid)
         ]);
 
-        if (cancelado || !veiculosBanco || veiculosBanco.length === 0) return;
+        if (!ativo || !veiculosBanco) return;
 
         const agora = Date.now();
         const mapaSessoes = new Map<string, any>();
@@ -110,13 +111,13 @@ export const Dashboard: React.FC = () => {
         });
 
         // Atualiza reativamente as cores dos botões, badges e marcadores do mapa:
-        // 🟢 Verde (Em Trânsito): Sessão ativa + velocidade >= 2 km/h
+        // 🟢 Verde (Em Trânsito): Sessão ativa ou em trânsito
         // 🟡 Amarelo (Parado Ligado): Sessão ativa + velocidade < 2 km/h
         // 🔵 Azul (Disponível): Sem motorista / liberado
         // 🔴 Vermelho / Cinza (Desligado / Offline): Sem comunicação recente (> 3 minutos) ou desligado
         const veiculosAtualizados = veiculosBanco.map(v => {
           const sessao = mapaSessoes.get(String(v.id));
-          const temSessao = Boolean(sessao || v.motorista_ativo_id);
+          const temSessao = Boolean(sessao || v.motorista_id);
           const vel = Number(v.ultima_velocidade) || 0;
 
           // Verifica última comunicação (> 3 minutos)
@@ -134,7 +135,7 @@ export const Dashboard: React.FC = () => {
 
           let statusOperacional: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | 'sem_comunicacao' = 'disponivel';
 
-          if (v.status_operacional === 'disponivel' || (!temSessao && !v.motorista_ativo_id && !v.motorista_id)) {
+          if (v.status_operacional === 'disponivel' || (!temSessao && !v.motorista_id)) {
             statusOperacional = 'disponivel'; // 🔵 Azul / Disponível (Livre para assumir)
           } else if (semComunicacao || v.status_operacional === 'desligado') {
             statusOperacional = 'desligado'; // Cinzento / offline (> 3 minutos sem comunicação ou desligado)
@@ -143,31 +144,36 @@ export const Dashboard: React.FC = () => {
           } else if (v.status_operacional === 'parado_ligado' || (temSessao && vel < 2)) {
             statusOperacional = 'parado_ligado'; // 🟡 Amarelo (Parado Ligado)
           } else {
-            statusOperacional = 'disponivel';
+            statusOperacional = (v.status_operacional as any) || 'disponivel';
           }
 
           return {
             ...v,
-            motorista_ativo_id: sessao ? sessao.motorista_id : (statusOperacional === 'disponivel' ? null : v.motorista_ativo_id),
-            motorista_ativo_nome: sessao ? (sessao.motorista_nome || v.motorista_ativo_nome) : (statusOperacional === 'disponivel' ? null : v.motorista_ativo_nome),
-            turno_iniciado_em: sessao ? (sessao.iniciado_em || v.turno_iniciado_em) : (statusOperacional === 'disponivel' ? null : v.turno_iniciado_em),
-            status_operacional: statusOperacional
+            motorista_id: sessao ? sessao.motorista_id : (statusOperacional === 'disponivel' ? null : v.motorista_id),
+            motorista: sessao && sessao.motorista_nome 
+              ? (v.motorista ? { ...v.motorista, id: sessao.motorista_id, nome: sessao.motorista_nome } : ({ id: sessao.motorista_id, nome: sessao.motorista_nome, tenant_id: v.tenant_id, cpf: '', cnh_numero: '', cnh_categoria: '', cnh_validade: '', rfid_tag: '', telefone: '', status: 'ativo', criado_em: '' } as any))
+              : v.motorista,
+            status_operacional: statusOperacional as any
           };
         });
 
-        useStore.setState({ veiculos: veiculosAtualizados });
+        if (ativo) {
+          setVeiculos(veiculosAtualizados);
+        }
       } catch (err) {
         console.warn('[Dashboard Live Polling] Falha silenciosa no ciclo CCO:', err);
       }
     };
 
-    // Live polling a cada 3 segundos
-    const intervalId = setInterval(sincronizarStatusCCO, 3000);
-    sincronizarStatusCCO();
+    // Chamada imediata
+    atualizarPosicoesTempoReal();
+
+    // Ciclo a cada 3 segundos ininterruptos
+    const intervalo = setInterval(atualizarPosicoesTempoReal, 3000);
 
     return () => {
-      cancelado = true;
-      clearInterval(intervalId);
+      ativo = false;
+      clearInterval(intervalo);
     };
   }, [targetTid, departamentoSelecionadoId]);
 

@@ -2261,7 +2261,7 @@ export class D1ApiClient {
             alerta_superaquecimento = COALESCE(?, alerta_superaquecimento),
             rpm_maximo = COALESCE(?, rpm_maximo),
             tensao_bateria_min = COALESCE(?, tensao_bateria_min)
-          WHERE id = ?;
+          WHERE id = ? OR (veiculo_id = ? AND status = 'ativo');
         `;
         await this.executeD1Http(sql, [
           dadosFinais.destino_nome || null,
@@ -2278,7 +2278,8 @@ export class D1ApiClient {
           dadosFinais.alerta_superaquecimento ?? null,
           dadosFinais.rpm_maximo ?? null,
           dadosFinais.tensao_bateria_min ?? null,
-          sessaoId
+          sessaoId,
+          dadosFinais.veiculo_id ? String(dadosFinais.veiculo_id) : (encerrado?.veiculo_id ? String(encerrado.veiculo_id) : null)
         ]);
       } catch (e) {
         console.warn('[D1ApiClient] Falha ao encerrar sessão de viatura no D1:', e);
@@ -2992,29 +2993,45 @@ export class D1ApiClient {
   }
 
   /**
-   * Pontos de historico_posicoes de uma viatura dentro da janela de uma sessão (início/fim).
-   * Se a sessão ainda estiver aberta (fim ausente), usa o instante atual como limite.
+   * Pontos de historico_posicoes de uma viatura dentro de uma sessão (via sessao_id ou janela de tempo início/fim).
    */
   public async getHistoricoPeriodo(
     veiculoId: string | number,
     inicio: string,
     fim?: string | null,
-    motoristaId?: string | number
+    motoristaId?: string | number,
+    sessaoId?: string | number | null
   ): Promise<HistoricoPosicao[]> {
     const tid = this.getTenantAtivoId();
     if (this.isConfigured) {
       try {
-        let sql = `
-          SELECT 
-            id, tenant_id, veiculo_id, dispositivo_id, motorista_id, latitude, longitude, velocidade, rumo, ignicao,
-            temperatura_motor, rpm, tensao_bateria, odometro_km, dados_extras_json,
-            data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
-          FROM historico_posicoes
-          WHERE veiculo_id = ?
-            AND datetime(data_hora_gps) >= datetime(?, '-5 seconds')
-            AND datetime(data_hora_gps) <= datetime(COALESCE(?, 'now'), '+30 seconds')
-        `;
-        const params: any[] = [String(veiculoId), inicio, fim || null];
+        let sql: string;
+        let params: any[];
+
+        if (sessaoId) {
+          sql = `
+            SELECT 
+              id, tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id, latitude, longitude, velocidade, rumo, ignicao,
+              temperatura_motor, rpm, tensao_bateria, odometro_km, dados_extras_json,
+              data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
+            FROM historico_posicoes
+            WHERE (sessao_id = ? OR (veiculo_id = ? AND datetime(data_hora_gps) >= datetime(?, '-5 seconds') AND datetime(data_hora_gps) <= datetime(COALESCE(?, 'now'), '+30 seconds')))
+          `;
+          params = [String(sessaoId), String(veiculoId), inicio, fim || null];
+        } else {
+          sql = `
+            SELECT 
+              id, tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id, latitude, longitude, velocidade, rumo, ignicao,
+              temperatura_motor, rpm, tensao_bateria, odometro_km, dados_extras_json,
+              data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
+            FROM historico_posicoes
+            WHERE veiculo_id = ?
+              AND datetime(data_hora_gps) >= datetime(?, '-5 seconds')
+              AND datetime(data_hora_gps) <= datetime(COALESCE(?, 'now'), '+30 seconds')
+          `;
+          params = [String(veiculoId), inicio, fim || null];
+        }
+
         if (motoristaId && motoristaId !== 'todos') {
           sql += ' AND motorista_id = ?';
           params.push(String(motoristaId));
@@ -3035,6 +3052,9 @@ export class D1ApiClient {
     const t1 = new Date(inicio).getTime();
     const t2 = fim ? new Date(fim).getTime() : Date.now();
     return localDb.getHistorico(veiculoId, tid).filter(p => {
+      if (sessaoId && (p as any).sessao_id && String((p as any).sessao_id) === String(sessaoId)) {
+        return true;
+      }
       const t = new Date(p.data_hora_gps || p.data_hora).getTime();
       return isNaN(t) || (t >= t1 - 5000 && t <= t2 + 30000);
     });
@@ -3101,6 +3121,8 @@ export class D1ApiClient {
             tenant_id,
             veiculo_id,
             dispositivo_id,
+            motorista_id,
+            sessao_id,
             latitude,
             longitude,
             velocidade,
@@ -3111,12 +3133,14 @@ export class D1ApiClient {
             data_hora_servidor,
             sincronizado_em
           ) VALUES (
-            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now'), datetime('now')
+            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now'), datetime('now')
           );`,
           params: [
             tenantId,
             String(p.veiculo_id),
             dispositivoId,
+            p.motorista_id ? String(p.motorista_id) : null,
+            p.sessao_id ? String(p.sessao_id) : null,
             Number(p.latitude),
             Number(p.longitude),
             Number(p.velocidade || 0),
@@ -3180,6 +3204,7 @@ export class D1ApiClient {
     ignicao?: number | boolean;
     motorista_id?: string | number | null;
     motorista_nome?: string | null;
+    sessao_id?: string | number | null;
     velocidade_minima?: number;
     forcar_historico?: boolean;
   }): Promise<boolean> {
@@ -3194,6 +3219,7 @@ export class D1ApiClient {
       ignicao = 1,
       motorista_id,
       motorista_nome,
+      sessao_id,
       velocidade_minima,
       forcar_historico = false
     } = dados;
@@ -3224,6 +3250,8 @@ export class D1ApiClient {
             tenant_id,
             veiculo_id,
             dispositivo_id,
+            motorista_id,
+            sessao_id,
             latitude,
             longitude,
             velocidade,
@@ -3234,13 +3262,15 @@ export class D1ApiClient {
             data_hora_servidor,
             sincronizado_em
           ) VALUES (
-            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now'), datetime('now')
+            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now'), datetime('now')
           );
         `;
         const paramsHist = [
           tenantId,
           String(veiculo_id),
           dispositivoId,
+          motorista_id ? String(motorista_id) : null,
+          sessao_id ? String(sessao_id) : null,
           latitude,
           longitude,
           velocidade,
@@ -3311,6 +3341,7 @@ export class D1ApiClient {
     veiculo_id: string | number;
     tenant_id?: string | number;
     motorista_id?: string | number | null;
+    sessao_id?: string | number | null;
     latitude: number;
     longitude: number;
     velocidade: number;
@@ -3323,6 +3354,7 @@ export class D1ApiClient {
       veiculo_id,
       tenant_id,
       motorista_id,
+      sessao_id,
       latitude,
       longitude,
       velocidade = 0,
@@ -3361,11 +3393,11 @@ export class D1ApiClient {
 
     const sqlHistorico = `
       INSERT INTO historico_posicoes (
-        tenant_id, veiculo_id, dispositivo_id, motorista_id, latitude, longitude,
+        tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id, latitude, longitude,
         velocidade, rumo, ignicao, data_hora_gps, data_hora_servidor,
         sincronizado_em
       ) VALUES (
-        ?, ?, 'celular', ?, ?, ?,
+        ?, ?, 'celular', ?, ?, ?, ?,
         ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
       );
     `;
@@ -3373,6 +3405,7 @@ export class D1ApiClient {
       tenant_id ? String(tenant_id) : (this.getTenantAtivoId() || 'tenant-pmcv'),
       String(veiculo_id),
       motorista_id ? String(motorista_id) : null,
+      sessao_id ? String(sessao_id) : null,
       Number(latitude),
       Number(longitude),
       Number(velocidade),
@@ -3394,6 +3427,7 @@ export class D1ApiClient {
             veiculo_id,
             tenant_id: tenant_id || this.getTenantAtivoId(),
             motorista_id,
+            sessao_id,
             latitude,
             longitude,
             velocidade,
@@ -3425,6 +3459,7 @@ export class D1ApiClient {
         id: pontoId,
         veiculo_id,
         motorista_id: motorista_id || null,
+        sessao_id: sessao_id || null,
         latitude,
         longitude,
         velocidade,
@@ -3468,8 +3503,19 @@ export class D1ApiClient {
         finalizado_em = datetime('now'),
         destino_nome = ?,
         destino_lat = ?,
-        destino_lng = ?
-      WHERE veiculo_id = ? AND status = 'ativo';
+        destino_lng = ?,
+        km_final = ?,
+        distancia_km = ?,
+        duracao_minutos = ?,
+        consumo_medio_kml = ?,
+        velocidade_maxima = ?,
+        tempo_parado_minutos = COALESCE(?, tempo_parado_minutos),
+        paradas_json = COALESCE(?, paradas_json),
+        temp_motor_max = COALESCE(?, temp_motor_max),
+        alerta_superaquecimento = COALESCE(?, alerta_superaquecimento),
+        rpm_maximo = COALESCE(?, rpm_maximo),
+        tensao_bateria_min = COALESCE(?, tensao_bateria_min)
+      WHERE (id = ? OR (veiculo_id = ? AND status = 'ativo'));
     `;
 
     if (this.isConfigured) {
@@ -3479,6 +3525,18 @@ export class D1ApiClient {
           dadosFinais?.destino_nome || null,
           dadosFinais?.destino_lat || null,
           dadosFinais?.destino_lng || null,
+          dadosFinais?.km_final || null,
+          dadosFinais?.distancia_km || null,
+          dadosFinais?.duracao_minutos || null,
+          dadosFinais?.consumo_medio_kml || null,
+          dadosFinais?.velocidade_maxima || null,
+          dadosFinais?.tempo_parado_minutos ?? null,
+          dadosFinais?.paradas_json ?? null,
+          dadosFinais?.temp_motor_max ?? null,
+          dadosFinais?.alerta_superaquecimento ?? null,
+          dadosFinais?.rpm_maximo ?? null,
+          dadosFinais?.tensao_bateria_min ?? null,
+          dadosFinais?.id || null,
           String(veiculoId)
         ]);
       } catch (err) {

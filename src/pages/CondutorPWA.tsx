@@ -300,20 +300,18 @@ export const CondutorPWA: React.FC = () => {
 
         // Detecção de Curvas (Alinhamento Viário nas Ruas):
         const variacaoRumo = Math.abs((heading || 0) - (ultimoHeadingGravadoRef.current || 0));
-        const fezCurva = variacaoRumo >= 15 && variacaoRumo <= 345;
+        const fezCurva = (variacaoRumo >= 12 && variacaoRumo <= 348);
 
-        // Condição de gravação em historico_posicoes:
-        // - Exige velocidade real igual ou superior ao corte configurado (elimina jitter do GPS estacionário)
-        // - Grava no histórico se:
-        //   1. Fez curva (fezCurva === true), OU
-        //   2. Percorreu mais de 15 metros, OU
-        //   3. Já se passaram 3 segundos em velocidade >= 3 km/h
+        // Condição de gravação em historico_posicoes de alta precisão viária:
+        // 1. A viatura se deslocou mais de 6 metros, OU
+        // 2. Passaram-se 3 segundos com velocidade >= 2 km/h, OU
+        // 3. Houve variação de rumo (curva) >= 12 graus
         const tempoDesdeUltimaGravacao = agora - (ultimaGravacaoHistoricoTimeRef.current || 0);
         const emDeslocamentoReal = velKmH >= velMinimaConfig;
 
         let deveGravarHistorico = false;
         if (emDeslocamentoReal) {
-          if (!ultimaPosicaoGravadaRef.current || fezCurva || distanciaMetros >= 15 || tempoDesdeUltimaGravacao >= 3000) {
+          if (!ultimaPosicaoGravadaRef.current || fezCurva || distanciaMetros >= 6 || (tempoDesdeUltimaGravacao >= 3000 && velKmH >= 2)) {
             deveGravarHistorico = true;
           }
         }
@@ -337,6 +335,7 @@ export const CondutorPWA: React.FC = () => {
               veiculo_id: veiculoAtivo.id,
               tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
               motorista_id: motorista.id,
+              sessao_id: sessaoAtiva.id,
               latitude,
               longitude,
               velocidade: velKmH,
@@ -351,7 +350,7 @@ export const CondutorPWA: React.FC = () => {
         }
       },
       (err) => console.error('Erro de GPS no telemóvel:', err),
-      { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+      { enableHighAccuracy: true, timeout: 5000, maximumAge: 1000 }
     );
 
     watchIdRef.current = watchId;
@@ -645,6 +644,7 @@ export const CondutorPWA: React.FC = () => {
         veiculo_id: veiculo.id,
         tenant_id: veiculo.tenant_id || motorista.tenant_id,
         motorista_id: motorista.id,
+        sessao_id: novaSessao.id,
         latitude: lat,
         longitude: lng,
         velocidade: velKmH,
@@ -668,6 +668,7 @@ export const CondutorPWA: React.FC = () => {
       await gpsTrackerService.startTracking(veiculo.id, {
         motoristaId: motorista.id,
         motoristaNome: motorista.nome,
+        sessaoId: novaSessao.id,
         tipoFonte: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
         nomeBluetooth: veiculo.nome_bluetooth || 'OBDII',
         velocidadeMinima: velMinimaVeiculo
@@ -715,12 +716,13 @@ export const CondutorPWA: React.FC = () => {
       }
 
       // 2. Gravar Obrigatoriamente a Coordenada Final ao Encerrar Turno / Liberar Carro
-      // Envie imediatamente o pacote de liberação:
+      // Envie imediatamente o pacote de liberação com sessao_id vinculado:
       try {
         await d1Api.enviarTelemetriaPosicao({
           veiculo_id: veiculoAtivo.id,
           tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
           motorista_id: motorista.id,
+          sessao_id: sessaoAtiva.id,
           latitude: latFinal,
           longitude: lngFinal,
           velocidade: 0,

@@ -224,6 +224,7 @@ export interface HistoricoPosicao {
   veiculo_id: number | string;
   dispositivo_id: number | string;
   motorista_id?: number | string | null;
+  sessao_id?: string | number | null;
   latitude: number;
   longitude: number;
   velocidade: number;
@@ -263,6 +264,7 @@ export interface PontoOfflineFila {
   tenant_id?: number | string;
   motorista_id?: number | string | null;
   motorista_nome?: string | null;
+  sessao_id?: string | number | null;
   device_uuid?: string;
   latitude: number;
   longitude: number;
