@@ -18,6 +18,7 @@ import {
   FonteDadoPosicao,
   StatusOperacionalVeiculo,
   SessaoViatura,
+  RelatorioSessao,
   MODULOS_SISTEMA
 } from '../types';
 import { 
@@ -2253,7 +2254,13 @@ export class D1ApiClient {
             distancia_km = ?,
             duracao_minutos = ?,
             consumo_medio_kml = ?,
-            velocidade_maxima = ?
+            velocidade_maxima = ?,
+            tempo_parado_minutos = COALESCE(?, tempo_parado_minutos),
+            paradas_json = COALESCE(?, paradas_json),
+            temp_motor_max = COALESCE(?, temp_motor_max),
+            alerta_superaquecimento = COALESCE(?, alerta_superaquecimento),
+            rpm_maximo = COALESCE(?, rpm_maximo),
+            tensao_bateria_min = COALESCE(?, tensao_bateria_min)
           WHERE id = ?;
         `;
         await this.executeD1Http(sql, [
@@ -2265,6 +2272,12 @@ export class D1ApiClient {
           dadosFinais.duracao_minutos || null,
           dadosFinais.consumo_medio_kml || null,
           dadosFinais.velocidade_maxima || null,
+          dadosFinais.tempo_parado_minutos ?? null,
+          dadosFinais.paradas_json ?? null,
+          dadosFinais.temp_motor_max ?? null,
+          dadosFinais.alerta_superaquecimento ?? null,
+          dadosFinais.rpm_maximo ?? null,
+          dadosFinais.tensao_bateria_min ?? null,
           sessaoId
         ]);
       } catch (e) {
@@ -2327,6 +2340,83 @@ export class D1ApiClient {
       }
     }
     return localDb.getSessoesViatura(veiculoId, motoristaId);
+  }
+
+  /**
+   * Relatório consolidado de sessões: junta sessoes_viatura, veiculos, motoristas,
+   * unidades_departamentos e tenants em uma única chamada (fotos, órgãos e métricas).
+   */
+  public async getRelatorioSessoes(
+    veiculoId?: string | number, 
+    tenantId?: string | number, 
+    limite: number = 100,
+    motoristaId?: string | number,
+    dataInicio?: string,
+    dataFim?: string
+  ): Promise<RelatorioSessao[]> {
+    if (this.isConfigured) {
+      try {
+        let sql = `
+          SELECT
+            s.*,
+            m.nome AS motorista_nome,
+            m.cpf AS motorista_cpf,
+            m.cnh_numero AS motorista_cnh,
+            m.foto_url AS motorista_foto_url,
+            dm.nome AS motorista_departamento_nome,
+            v.placa AS veiculo_placa,
+            v.marca AS veiculo_marca,
+            v.modelo AS veiculo_modelo,
+            v.ano AS veiculo_ano,
+            v.chassi AS veiculo_chassi,
+            v.foto_url AS veiculo_foto_url,
+            v.fonte_dado AS veiculo_fonte,
+            dv.nome AS veiculo_departamento_nome,
+            t.nome_fantasia AS tenant_nome,
+            t.razao_social AS tenant_razao_social,
+            t.logo_url AS tenant_logo_url
+          FROM sessoes_viatura s
+          LEFT JOIN veiculos v ON v.id = s.veiculo_id
+          LEFT JOIN motoristas m ON m.id = s.motorista_id
+          LEFT JOIN unidades_departamentos dm ON dm.id = m.departamento_id
+          LEFT JOIN unidades_departamentos dv ON dv.id = v.departamento_id
+          LEFT JOIN tenants t ON t.id = s.tenant_id
+          WHERE 1=1
+        `;
+        const params: any[] = [];
+        if (veiculoId && veiculoId !== 'todos') {
+          sql += ' AND s.veiculo_id = ?';
+          params.push(String(veiculoId));
+        }
+        if (motoristaId && motoristaId !== 'todos') {
+          sql += ' AND s.motorista_id = ?';
+          params.push(String(motoristaId));
+        }
+        if (tenantId) {
+          sql += ' AND s.tenant_id = ?';
+          params.push(String(tenantId));
+        }
+        if (dataInicio && dataFim) {
+          sql += ' AND date(s.iniciado_em) >= date(?) AND date(s.iniciado_em) <= date(?)';
+          params.push(dataInicio, dataFim);
+        } else if (dataInicio) {
+          sql += ' AND date(s.iniciado_em) >= date(?)';
+          params.push(dataInicio);
+        }
+        sql += ' ORDER BY s.iniciado_em DESC LIMIT ?;';
+        params.push(limite);
+        const res = await this.executeD1Http<any>(sql, params);
+        if (res.success && res.results) {
+          return res.results.map((r: any) => ({
+            ...r,
+            tenant_nome: r.tenant_nome || r.tenant_razao_social || null
+          })) as RelatorioSessao[];
+        }
+      } catch (e) {
+        console.warn('[D1ApiClient] Falha ao buscar relatório de sessões no D1:', e);
+      }
+    }
+    return localDb.getSessoesViatura(veiculoId && veiculoId !== 'todos' ? veiculoId : undefined, motoristaId && motoristaId !== 'todos' ? motoristaId : undefined).slice(0, limite) as RelatorioSessao[];
   }
 
   public async getSessoesAtivas(tenantId?: string | number): Promise<SessaoViatura[]> {
@@ -2819,42 +2909,72 @@ export class D1ApiClient {
     return true;
   }
 
-  public async getHistorico(veiculoId?: string | number, tenantId?: string | number, dataFiltro?: string): Promise<HistoricoPosicao[]> {
+  public async getHistorico(
+    veiculoId?: string | number, 
+    tenantId?: string | number, 
+    dataFiltro?: string,
+    dataFim?: string,
+    motoristaId?: string | number
+  ): Promise<HistoricoPosicao[]> {
     const tid = tenantId || this.getTenantAtivoId();
-    if (this.isConfigured && veiculoId) {
+    if (this.isConfigured && (veiculoId || motoristaId)) {
       try {
         let sql = `
           SELECT 
-            id, tenant_id, veiculo_id, dispositivo_id, latitude, longitude, velocidade, rumo, ignicao,
+            id, tenant_id, veiculo_id, dispositivo_id, motorista_id, latitude, longitude, velocidade, rumo, ignicao,
             temperatura_motor, rpm, tensao_bateria, odometro_km, dados_extras_json,
             data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
           FROM historico_posicoes 
-          WHERE veiculo_id = ?
+          WHERE 1=1
         `;
-        const params: any[] = [String(veiculoId)];
+        const params: any[] = [];
+        if (veiculoId && veiculoId !== 'todos') {
+          sql += ' AND veiculo_id = ?';
+          params.push(String(veiculoId));
+        }
+        if (motoristaId && motoristaId !== 'todos') {
+          sql += ' AND motorista_id = ?';
+          params.push(String(motoristaId));
+        }
+        if (tid) {
+          sql += ' AND tenant_id = ?';
+          params.push(String(tid));
+        }
         if (dataFiltro && dataFiltro !== 'todos') {
           if (dataFiltro === 'hoje' || dataFiltro === 'turno') {
             sql += " AND (date(data_hora_gps) = date('now') OR date(data_hora_gps) = date('now', 'localtime'))";
+          } else if (dataFim && dataFim !== dataFiltro) {
+            sql += ' AND date(data_hora_gps) >= date(?) AND date(data_hora_gps) <= date(?)';
+            params.push(dataFiltro, dataFim);
           } else {
             sql += ' AND date(data_hora_gps) = date(?)';
             params.push(dataFiltro);
           }
         }
-        sql += ' ORDER BY data_hora_gps ASC LIMIT 2000;';
+        sql += ' ORDER BY data_hora_gps ASC LIMIT 5000;';
 
         let res = await this.executeD1Http<any>(sql, params);
         if ((!res.results || res.results.length === 0) && (dataFiltro === 'hoje' || dataFiltro === 'turno')) {
-          // Fallback resiliente: se não houver pontos hoje, busca histórico geral da viatura
-          const fallbackSql = `
+          // Fallback resiliente: se não houver pontos hoje, busca histórico geral
+          let fallbackSql = `
             SELECT 
-              id, tenant_id, veiculo_id, dispositivo_id, latitude, longitude, velocidade, rumo, ignicao,
+              id, tenant_id, veiculo_id, dispositivo_id, motorista_id, latitude, longitude, velocidade, rumo, ignicao,
               temperatura_motor, rpm, tensao_bateria, odometro_km, dados_extras_json,
               data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
             FROM historico_posicoes 
-            WHERE veiculo_id = ?
-            ORDER BY data_hora_gps ASC LIMIT 2000;
+            WHERE 1=1
           `;
-          res = await this.executeD1Http<any>(fallbackSql, [String(veiculoId)]);
+          const fallbackParams: any[] = [];
+          if (veiculoId && veiculoId !== 'todos') {
+            fallbackSql += ' AND veiculo_id = ?';
+            fallbackParams.push(String(veiculoId));
+          }
+          if (motoristaId && motoristaId !== 'todos') {
+            fallbackSql += ' AND motorista_id = ?';
+            fallbackParams.push(String(motoristaId));
+          }
+          fallbackSql += ' ORDER BY data_hora_gps ASC LIMIT 5000;';
+          res = await this.executeD1Http<any>(fallbackSql, fallbackParams);
         }
 
         if (res.success && res.results && res.results.length > 0) {
@@ -2869,6 +2989,55 @@ export class D1ApiClient {
       }
     }
     return localDb.getHistorico(veiculoId, tid);
+  }
+
+  /**
+   * Pontos de historico_posicoes de uma viatura dentro da janela de uma sessão (início/fim).
+   * Se a sessão ainda estiver aberta (fim ausente), usa o instante atual como limite.
+   */
+  public async getHistoricoPeriodo(
+    veiculoId: string | number,
+    inicio: string,
+    fim?: string | null,
+    motoristaId?: string | number
+  ): Promise<HistoricoPosicao[]> {
+    const tid = this.getTenantAtivoId();
+    if (this.isConfigured) {
+      try {
+        let sql = `
+          SELECT 
+            id, tenant_id, veiculo_id, dispositivo_id, motorista_id, latitude, longitude, velocidade, rumo, ignicao,
+            temperatura_motor, rpm, tensao_bateria, odometro_km, dados_extras_json,
+            data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
+          FROM historico_posicoes
+          WHERE veiculo_id = ?
+            AND datetime(data_hora_gps) >= datetime(?, '-5 seconds')
+            AND datetime(data_hora_gps) <= datetime(COALESCE(?, 'now'), '+30 seconds')
+        `;
+        const params: any[] = [String(veiculoId), inicio, fim || null];
+        if (motoristaId && motoristaId !== 'todos') {
+          sql += ' AND motorista_id = ?';
+          params.push(String(motoristaId));
+        }
+        sql += ' ORDER BY data_hora_gps ASC LIMIT 3000;';
+        const res = await this.executeD1Http<any>(sql, params);
+        if (res.success && res.results) {
+          return res.results.map((r: any) => ({
+            ...r,
+            odometro: r.odometro_km || 0,
+            data_hora: r.data_hora_gps || r.data_hora_servidor
+          }));
+        }
+      } catch (e) {
+        console.warn('Falha ao buscar histórico por período no D1:', e);
+      }
+    }
+    const t1 = new Date(inicio).getTime();
+    const t2 = fim ? new Date(fim).getTime() : Date.now();
+    return localDb.getHistorico(veiculoId, tid).filter(p => {
+      const t = new Date(p.data_hora_gps || p.data_hora).getTime();
+      return isNaN(t) || (t >= t1 - 5000 && t <= t2 + 30000);
+    });
   }
 
   public async limparHistoricoPosicoes(params: {
@@ -3192,17 +3361,18 @@ export class D1ApiClient {
 
     const sqlHistorico = `
       INSERT INTO historico_posicoes (
-        tenant_id, veiculo_id, dispositivo_id, latitude, longitude,
+        tenant_id, veiculo_id, dispositivo_id, motorista_id, latitude, longitude,
         velocidade, rumo, ignicao, data_hora_gps, data_hora_servidor,
         sincronizado_em
       ) VALUES (
-        ?, ?, 'celular', ?, ?,
+        ?, ?, 'celular', ?, ?, ?,
         ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
       );
     `;
     const paramsHistorico = [
       tenant_id ? String(tenant_id) : (this.getTenantAtivoId() || 'tenant-pmcv'),
       String(veiculo_id),
+      motorista_id ? String(motorista_id) : null,
       Number(latitude),
       Number(longitude),
       Number(velocidade),

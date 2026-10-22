@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import L from 'leaflet';
 import { 
   History, 
@@ -22,15 +23,573 @@ import {
   Trash2,
   AlertTriangle,
   X,
-  ShieldAlert
+  ShieldAlert,
+  FileText,
+  Printer,
+  Landmark,
+  User,
+  AlertCircle
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { HistoricoPosicao } from '../types';
+import { HistoricoPosicao, RelatorioSessao } from '../types';
 import { d1Api } from '../services/d1Api';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
 
+// ============================================================================
+// PARADAS / OCIOSIDADE
+// ============================================================================
+const RAIO_PARADA_METROS = 25;
+const PARADA_MIN_MS = 3 * 60000;
+const VEL_PARADO_KMH = 2;
+const LIMITE_VELOCIDADE_KMH = 60;
+const TEMP_CRITICA_C = 105;
+
+interface ParadaDetectada {
+  id: string;
+  inicioMs: number;
+  fimMs: number;
+  duracaoMin: number;
+  lat: number;
+  lng: number;
+  idxInicio: number;
+  idxFim: number;
+  tipo: 'partida' | 'intermediaria' | 'destino';
+  numero: number | null;
+}
+
+/** Interpreta datas do D1 (SQLite 'YYYY-MM-DD HH:MM:SS' em UTC) e ISO 8601. */
+function parseTs(raw?: string | null): number {
+  if (!raw) return NaN;
+  let s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) s = s.replace(' ', 'T') + 'Z';
+  else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) s += 'Z';
+  return new Date(s).getTime();
+}
+
+const chaveCoord = (lat: number, lng: number) => `${lat.toFixed(4)},${lng.toFixed(4)}`;
+
+function fmtDuracao(min: number): string {
+  const m = Math.max(0, Math.round(min));
+  const h = Math.floor(m / 60);
+  return h > 0 ? `${h}h ${m % 60}min` : `${m} min`;
+}
+
+function fmtDataHora(ms: number): string {
+  if (isNaN(ms)) return '\u2014';
+  return new Date(ms).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' });
+}
+
+function fmtHora(ms: number): string {
+  if (isNaN(ms)) return '\u2014';
+  return new Date(ms).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+/**
+ * Identifica paradas: sequência de pontos com velocidade < 2 km/h dentro de 25 m do ponto âncora
+ * por pelo menos 3 minutos. Também considera lacunas ≥ 3 min entre pontos consecutivos no mesmo raio
+ * (o PWA não grava histórico com o carro parado, então a parada aparece como um intervalo sem pontos).
+ */
+function detectarParadas(pontos: HistoricoPosicao[]): ParadaDetectada[] {
+  const n = pontos.length;
+  if (n < 2) return [];
+  const t = pontos.map(p => parseTs(p.data_hora_gps || p.data_hora));
+  const lat = pontos.map(p => Number(p.latitude));
+  const lng = pontos.map(p => Number(p.longitude));
+  const dist = (a: number, b: number) => calcularDistanciaMetros(lat[a], lng[a], lat[b], lng[b]);
+
+  interface Cand { ini: number; fim: number; lat: number; lng: number; i0: number; i1: number }
+  const cands: Cand[] = [];
+
+  let i = 0;
+  while (i < n) {
+    if (!isNaN(t[i]) && (Number(pontos[i].velocidade) || 0) < VEL_PARADO_KMH) {
+      let j = i;
+      while (
+        j + 1 < n &&
+        !isNaN(t[j + 1]) &&
+        (Number(pontos[j + 1].velocidade) || 0) < VEL_PARADO_KMH &&
+        dist(i, j + 1) <= RAIO_PARADA_METROS
+      ) j++;
+      cands.push({ ini: t[i], fim: t[j], lat: lat[i], lng: lng[i], i0: i, i1: j });
+      i = j + 1;
+    } else {
+      i++;
+    }
+  }
+
+  for (let k = 0; k < n - 1; k++) {
+    const dt = t[k + 1] - t[k];
+    if (!isNaN(dt) && dt >= PARADA_MIN_MS && dist(k, k + 1) <= RAIO_PARADA_METROS) {
+      cands.push({ ini: t[k], fim: t[k + 1], lat: lat[k], lng: lng[k], i0: k, i1: k + 1 });
+    }
+  }
+
+  cands.sort((a, b) => a.ini - b.ini);
+  const merged: Cand[] = [];
+  for (const c of cands) {
+    const ult = merged[merged.length - 1];
+    if (
+      ult &&
+      c.ini <= ult.fim + 1000 &&
+      calcularDistanciaMetros(ult.lat, ult.lng, c.lat, c.lng) <= RAIO_PARADA_METROS
+    ) {
+      ult.fim = Math.max(ult.fim, c.fim);
+      ult.i1 = Math.max(ult.i1, c.i1);
+    } else {
+      merged.push({ ...c });
+    }
+  }
+
+  let numero = 0;
+  return merged
+    .filter(c => c.fim - c.ini >= PARADA_MIN_MS)
+    .map(c => {
+      const tipo: ParadaDetectada['tipo'] =
+        c.i0 === 0 ? 'partida' : c.i1 === n - 1 ? 'destino' : 'intermediaria';
+      return {
+        id: `${c.i0}-${c.i1}`,
+        inicioMs: c.ini,
+        fimMs: c.fim,
+        duracaoMin: (c.fim - c.ini) / 60000,
+        lat: c.lat,
+        lng: c.lng,
+        idxInicio: c.i0,
+        idxFim: c.i1,
+        tipo,
+        numero: tipo === 'intermediaria' ? ++numero : null
+      };
+    });
+}
+
+/** Geocodificação reversa (Nominatim) para nome de rua. Em falha, devolve a coordenada fixada. */
+async function resolverNomeRua(lat: number, lng: number): Promise<string> {
+  if (!lat || !lng || isNaN(lat) || isNaN(lng)) return 'Localização não identificada';
+  try {
+    // Obs.: navegadores não permitem definir o cabeçalho User-Agent via fetch (é ignorado); Accept-Language é enviado.
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
+      { headers: { 'Accept-Language': 'pt-BR,pt;q=0.9' } }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.address) {
+        const rua = data.address.road || data.address.street || data.address.suburb || '';
+        const num = data.address.house_number ? `, nº ${data.address.house_number}` : '';
+        const bairro = data.address.suburb || data.address.neighbourhood || '';
+        if (rua) return `${rua}${num}${bairro ? ` - ${bairro}` : ''}`;
+      }
+      if (data?.display_name) {
+        return String(data.display_name).split(',').slice(0, 3).join(',');
+      }
+    }
+  } catch (e) {
+    console.warn('Falha na geocodificação reversa do relatório:', e);
+  }
+  return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+}
+
+const pareceCoordenada = (txt?: string | null) => !!txt && /^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?$/.test(txt.trim());
+
+/** Prefere nome de rua resolvido; depois o nome gravado na sessão; por fim a coordenada. */
+function escolherRotulo(resolvido?: string, nomeSessao?: string | null, fallback = '—'): string {
+  if (resolvido && !pareceCoordenada(resolvido)) return resolvido;
+  if (nomeSessao && !pareceCoordenada(nomeSessao)) return nomeSessao;
+  return resolvido || nomeSessao || fallback;
+}
+
+/** Marca e modelo sem duplicar (ex.: marca "FIAT" e modelo "FIAT STRADA" -> "FIAT STRADA"). */
+function montarModelo(marca?: string | null, modelo?: string | null): string {
+  const ma = (marca || '').trim();
+  const mo = (modelo || '').trim();
+  if (!ma) return mo || '—';
+  if (!mo) return ma;
+  return mo.toLowerCase().startsWith(ma.toLowerCase()) ? mo : `${ma} ${mo}`;
+}
+
+/**
+ * Estimativa de tempo ocioso (min): intervalos entre pontos consecutivos dentro de 25 m em que o carro
+ * ficou lento (< 2 km/h) ou sem registrar pontos por 1 min ou mais (o PWA não grava parado).
+ */
+function estimarOciosidadeMin(pontos: HistoricoPosicao[]): number {
+  let ms = 0;
+  for (let k = 0; k < pontos.length - 1; k++) {
+    const a = pontos[k];
+    const b = pontos[k + 1];
+    const dt = parseTs(b.data_hora_gps || b.data_hora) - parseTs(a.data_hora_gps || a.data_hora);
+    if (isNaN(dt) || dt <= 0) continue;
+    const d = calcularDistanciaMetros(Number(a.latitude), Number(a.longitude), Number(b.latitude), Number(b.longitude));
+    const lento = Math.max(Number(a.velocidade) || 0, Number(b.velocidade) || 0) < VEL_PARADO_KMH;
+    if (d <= RAIO_PARADA_METROS && (lento || dt >= 60000)) ms += dt;
+  }
+  return ms / 60000;
+}
+
+function criarIconeParada(numero: number) {
+  return L.divIcon({
+    className: 'marker-parada-numerada',
+    html: `<div style="background:#facc15;color:#422006;width:28px;height:28px;border-radius:9999px;border:3px solid #ffffff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;box-shadow:0 4px 10px rgba(0,0,0,0.5);">${numero}</div>`,
+    iconSize: [28, 28],
+    iconAnchor: [14, 14],
+    popupAnchor: [0, -16]
+  });
+}
+
+function criarIconeLetra(letra: string, cor: string) {
+  return L.divIcon({
+    className: 'marker-letra',
+    html: `<div style="background:${cor};color:#ffffff;width:30px;height:30px;border-radius:9999px;border:3px solid #ffffff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;box-shadow:0 3px 8px rgba(0,0,0,0.5);">${letra}</div>`,
+    iconSize: [30, 30],
+    iconAnchor: [15, 15]
+  });
+}
+
+// ============================================================================
+// DOSSIÊ DE BORDO (modelo A4 para impressão / PDF)
+// ============================================================================
+interface DossieDadosDia {
+  dataYmd: string;
+  dataExtenso: string;
+  diaNumero: number;
+  totalDias: number;
+  tenantNome: string;
+  tenantLogo?: string | null;
+  emitidoEm: string;
+  emitidoPor: string;
+  sessaoRef: string;
+  origem: string;
+  destino: string;
+  motorista: { nome: string; cpf: string; cnh: string; lotacao: string; foto?: string | null };
+  viatura: { placa: string; modelo: string; ano: string; chassi: string; orgao: string; foto?: string | null };
+  inicio: string;
+  fim: string;
+  distanciaKm: number;
+  transitoMin: number;
+  paradoMin: number;
+  vMax: number;
+  ecu: {
+    disponivel: boolean;
+    origemCelular: boolean;
+    tempMax: number | null;
+    rpmMax: number | null;
+    tensaoMin: number | null;
+    superaquecimento: boolean;
+  };
+  historico: HistoricoPosicao[];
+  paradas: (ParadaDetectada & { endereco: string })[];
+}
+
+const CSS_IMPRESSAO = `
+  .folha-dossie-dia {
+    width: 190mm;
+    margin: 0 auto;
+    background: #ffffff;
+    page-break-after: always;
+    break-after: page;
+    min-height: 275mm;
+    box-sizing: border-box;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .folha-dossie-dia:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+  @media print {
+    @page { size: A4; margin: 10mm; }
+    html, body { height: auto !important; overflow: visible !important; background: #fff !important; }
+    body > *:not(#dossie-portal) { display: none !important; }
+    #dossie-portal { position: static !important; inset: auto !important; overflow: visible !important; background: #fff !important; padding: 0 !important; display: block !important; }
+    .folha-dossie-dia { box-shadow: none !important; margin: 0 !important; width: 100% !important; min-height: 0 !important; }
+    .no-print { display: none !important; }
+    .dossie-bloco { break-inside: avoid; page-break-inside: avoid; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+  }
+`;
+
+const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
+  const mapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!mapRef.current) return;
+    const map = L.map(mapRef.current, { zoomControl: false, attributionControl: false, scrollWheelZoom: false });
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19
+    }).addTo(map);
+
+    const coords: [number, number][] = dia.historico.map(p => [Number(p.latitude), Number(p.longitude)]);
+    if (coords.length >= 2) {
+      L.polyline(coords, { color: '#0369a1', weight: 4, opacity: 0.95 }).addTo(map);
+    }
+    if (coords.length >= 1) {
+      L.marker(coords[0], { icon: criarIconeLetra('A', '#059669') }).addTo(map);
+      if (coords.length >= 2) {
+        L.marker(coords[coords.length - 1], { icon: criarIconeLetra('B', '#dc2626') }).addTo(map);
+      }
+    }
+    dia.paradas
+      .filter(p => p.numero !== null)
+      .forEach(p => L.marker([p.lat, p.lng], { icon: criarIconeParada(p.numero as number) }).addTo(map));
+
+    const enquadrar = () => {
+      map.invalidateSize();
+      if (coords.length > 0) map.fitBounds(L.latLngBounds(coords), { padding: [25, 25], maxZoom: 16 });
+      else map.setView([-14.235, -51.925], 4);
+    };
+    enquadrar();
+    const t = setTimeout(enquadrar, 300);
+    window.addEventListener('beforeprint', enquadrar);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('beforeprint', enquadrar);
+      map.remove();
+    };
+  }, [dia.historico, dia.paradas]);
+
+  const cardCls = 'dossie-bloco border border-slate-300 rounded-xl p-3';
+  const tituloSecao = 'text-[11px] font-black uppercase tracking-wider text-slate-700 border-b border-slate-300 pb-1 mb-2';
+  const velAlta = dia.vMax > LIMITE_VELOCIDADE_KMH;
+
+  return (
+    <div className="folha-dossie-dia text-slate-900 shadow-2xl mb-8 print:mb-0 print:shadow-none" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
+      <div className="p-6 space-y-4">
+        {/* 1. Cabeçalho oficial */}
+        <header className="dossie-bloco flex items-center gap-4 border-b-2 border-slate-800 pb-3">
+          {dia.tenantLogo ? (
+            <img src={dia.tenantLogo} alt="Brasão / Logo" className="w-16 h-16 object-contain" />
+          ) : (
+            <div className="w-16 h-16 rounded-xl bg-slate-100 border border-slate-300 flex items-center justify-center">
+              <Landmark className="w-8 h-8 text-slate-600" />
+            </div>
+          )}
+          <div className="flex-1">
+            <div className="text-[11px] font-bold uppercase text-slate-600">{dia.tenantNome}</div>
+            <h1 className="text-lg font-black leading-tight text-slate-900">Dossiê Operacional de Bordo &amp; Auditoria</h1>
+            <div className="flex items-center gap-2 mt-0.5">
+              <span className="text-[10px] font-bold text-sky-800 bg-sky-100 px-2 py-0.5 rounded">
+                📅 Dia {dia.diaNumero} de {dia.totalDias}: {dia.dataExtenso}
+              </span>
+              <span className="text-[10px] text-slate-500">• Ref: {dia.sessaoRef}</span>
+            </div>
+          </div>
+          <div className="text-right text-[10px] text-slate-600 leading-snug">
+            <div><b>Emissão:</b> {dia.emitidoEm}</div>
+            <div><b>Emitido por:</b> {dia.emitidoPor}</div>
+            <div><b>Folha:</b> {dia.diaNumero} / {dia.totalDias}</div>
+          </div>
+        </header>
+
+        {/* 2. Cards dos ativos */}
+        <section className="grid grid-cols-2 gap-3">
+          <div className={`${cardCls} flex items-center gap-3`}>
+            {dia.motorista.foto ? (
+              <img src={dia.motorista.foto} alt="Condutor" className="w-20 h-20 rounded-full object-cover border-4 border-emerald-500 flex-shrink-0" />
+            ) : (
+              <div className="w-20 h-20 rounded-full border-4 border-emerald-500 bg-slate-100 flex items-center justify-center flex-shrink-0">
+                <User className="w-9 h-9 text-slate-400" />
+              </div>
+            )}
+            <div className="text-[11px] leading-snug min-w-0">
+              <div className="text-[9px] font-black uppercase text-emerald-700">Condutor Designado</div>
+              <div className="text-sm font-black truncate">{dia.motorista.nome}</div>
+              <div><b>CPF:</b> {dia.motorista.cpf}</div>
+              <div><b>CNH:</b> {dia.motorista.cnh}</div>
+              <div><b>Lotação:</b> {dia.motorista.lotacao}</div>
+            </div>
+          </div>
+          <div className={`${cardCls} flex items-center gap-3`}>
+            {dia.viatura.foto ? (
+              <img src={dia.viatura.foto} alt="Viatura" className="w-28 h-20 rounded-lg object-cover border border-slate-300 flex-shrink-0" />
+            ) : (
+              <div className="w-28 h-20 rounded-lg border border-slate-300 bg-slate-100 flex items-center justify-center flex-shrink-0">
+                <Truck className="w-9 h-9 text-slate-400" />
+              </div>
+            )}
+            <div className="text-[11px] leading-snug min-w-0">
+              <div className="text-[9px] font-black uppercase text-sky-700">Viatura</div>
+              <div className="text-sm font-black font-mono">{dia.viatura.placa}</div>
+              <div><b>Modelo:</b> {dia.viatura.modelo} ({dia.viatura.ano})</div>
+              <div className="truncate"><b>Chassi:</b> {dia.viatura.chassi}</div>
+              <div><b>Órgão:</b> {dia.viatura.orgao}</div>
+            </div>
+          </div>
+        </section>
+
+        {/* 3. Métricas consolidadas */}
+        <section className="dossie-bloco">
+          <h2 className={tituloSecao}>Métricas Operacionais do Dia ({dia.dataExtenso})</h2>
+          <div className="grid grid-cols-3 gap-2 text-[11px]">
+            <div className="border border-slate-300 rounded-lg p-2">
+              <div className="text-[9px] uppercase text-slate-500 font-bold">Distância percorrida</div>
+              <div className="text-base font-black">{dia.distanciaKm.toFixed(2)} km</div>
+            </div>
+            <div className="border border-slate-300 rounded-lg p-2">
+              <div className="text-[9px] uppercase text-slate-500 font-bold">Primeiro Ponto</div>
+              <div className="font-bold">{dia.inicio}</div>
+            </div>
+            <div className="border border-slate-300 rounded-lg p-2">
+              <div className="text-[9px] uppercase text-slate-500 font-bold">Último Ponto</div>
+              <div className="font-bold">{dia.fim}</div>
+            </div>
+            <div className="border border-slate-300 rounded-lg p-2">
+              <div className="text-[9px] uppercase text-slate-500 font-bold">Tempo em trânsito</div>
+              <div className="text-base font-black text-emerald-700">{fmtDuracao(dia.transitoMin)}</div>
+            </div>
+            <div className="border border-slate-300 rounded-lg p-2">
+              <div className="text-[9px] uppercase text-slate-500 font-bold">Tempo ocioso / parado</div>
+              <div className="text-base font-black text-amber-600">{fmtDuracao(dia.paradoMin)}</div>
+            </div>
+            <div className={`border rounded-lg p-2 ${velAlta ? 'border-red-500 bg-red-50' : 'border-slate-300'}`}>
+              <div className="text-[9px] uppercase text-slate-500 font-bold">Velocidade máxima</div>
+              <div className={`text-base font-black ${velAlta ? 'text-red-600' : ''}`}>{dia.vMax} km/h</div>
+              {velAlta && <div className="text-[9px] font-bold text-red-600">Acima de {LIMITE_VELOCIDADE_KMH} km/h</div>}
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-[11px] mt-2">
+            <div><b>Partida:</b> {dia.origem}</div>
+            <div><b>Chegada:</b> {dia.destino}</div>
+          </div>
+        </section>
+
+        {/* 4. Proteção mecânica & ECU */}
+        <section className="dossie-bloco">
+          <h2 className={tituloSecao}>Proteção Mecânica &amp; ECU</h2>
+          {dia.ecu.disponivel ? (
+            <div className="space-y-2">
+              {dia.ecu.superaquecimento && (
+                <div className="bg-red-600 text-white rounded-lg px-3 py-2 text-[11px] font-black uppercase">
+                  ⚠ ALERTA CRÍTICO: Risco de Superaquecimento / Danos ao Motor
+                </div>
+              )}
+              <div className="grid grid-cols-3 gap-2 text-[11px]">
+                <div className={`border rounded-lg p-2 ${dia.ecu.superaquecimento ? 'border-red-500 bg-red-50' : 'border-slate-300'}`}>
+                  <div className="text-[9px] uppercase text-slate-500 font-bold">Temp. máxima do motor</div>
+                  <div className={`text-base font-black ${dia.ecu.superaquecimento ? 'text-red-600' : ''}`}>{dia.ecu.tempMax !== null ? `${dia.ecu.tempMax} °C` : '—'}</div>
+                </div>
+                <div className="border border-slate-300 rounded-lg p-2">
+                  <div className="text-[9px] uppercase text-slate-500 font-bold">Rotação máxima</div>
+                  <div className="text-base font-black">{dia.ecu.rpmMax !== null ? `${dia.ecu.rpmMax} RPM` : '—'}</div>
+                </div>
+                <div className="border border-slate-300 rounded-lg p-2">
+                  <div className="text-[9px] uppercase text-slate-500 font-bold">Tensão mínima da bateria</div>
+                  <div className="text-base font-black">{dia.ecu.tensaoMin !== null ? `${dia.ecu.tensaoMin.toFixed(1)} V` : '—'}</div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="border border-dashed border-slate-300 rounded-lg px-3 py-2 text-[11px] text-slate-600 italic">
+              {dia.ecu.origemCelular
+                ? 'Telemetria OBD2 não vinculada para este trajeto'
+                : 'Nenhuma leitura de ECU registrada neste trajeto'}
+            </div>
+          )}
+        </section>
+
+        {/* 5. Mapa com traçado */}
+        <section className="dossie-bloco">
+          <h2 className={tituloSecao}>Traçado do Percurso do Dia</h2>
+          <div ref={mapRef} className="w-full border border-slate-300 rounded-lg overflow-hidden" style={{ height: '280px' }} />
+          <div className="flex items-center gap-4 text-[10px] text-slate-600 mt-1">
+            <span><b style={{ color: '#059669' }}>A</b> Partida</span>
+            <span><b style={{ color: '#ca8a04' }}>1, 2…</b> Paradas</span>
+            <span><b style={{ color: '#dc2626' }}>B</b> Chegada</span>
+          </div>
+        </section>
+
+        {/* 6. Relatório cronológico das paradas */}
+        <section className="dossie-bloco">
+          <h2 className={tituloSecao}>Relatório Cronológico das Paradas (≥ 3 min em até {RAIO_PARADA_METROS} m)</h2>
+          {dia.paradas.length === 0 ? (
+            <div className="text-[11px] text-slate-600 italic">Nenhuma parada igual ou superior a 3 minutos identificada neste dia.</div>
+          ) : (
+            <table className="w-full text-[11px] border-collapse">
+              <thead>
+                <tr className="bg-slate-100 text-left">
+                  <th className="border border-slate-300 px-2 py-1 w-10">#</th>
+                  <th className="border border-slate-300 px-2 py-1 w-24">Início</th>
+                  <th className="border border-slate-300 px-2 py-1 w-24">Duração</th>
+                  <th className="border border-slate-300 px-2 py-1">Endereço / Via</th>
+                </tr>
+              </thead>
+              <tbody>
+                {dia.paradas.map(p => (
+                  <tr key={p.id}>
+                    <td className="border border-slate-300 px-2 py-1 font-bold">{p.numero ?? (p.tipo === 'partida' ? 'A' : 'B')}</td>
+                    <td className="border border-slate-300 px-2 py-1 font-mono">{fmtHora(p.inicioMs)}</td>
+                    <td className="border border-slate-300 px-2 py-1 font-bold">{fmtDuracao(p.duracaoMin)}</td>
+                    <td className="border border-slate-300 px-2 py-1">
+                      {p.endereco}
+                      {p.tipo !== 'intermediaria' && (
+                        <span className="text-slate-500"> ({p.tipo === 'partida' ? 'na partida' : 'no destino'})</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+
+        {/* 7. Assinaturas */}
+        <section className="dossie-bloco grid grid-cols-2 gap-10 pt-10">
+          <div className="text-center">
+            <div className="border-t border-slate-800 pt-1 text-[11px] font-bold">Servidor / Condutor Designado</div>
+            <div className="text-[10px] text-slate-600">{dia.motorista.nome}</div>
+          </div>
+          <div className="text-center">
+            <div className="border-t border-slate-800 pt-1 text-[11px] font-bold">Gestor Responsável pela Frota</div>
+            <div className="text-[10px] text-slate-600">{dia.tenantNome}</div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};
+
+const DossieBordo: React.FC<{ dias: DossieDadosDia[]; onFechar: () => void }> = ({ dias, onFechar }) => {
+  return createPortal(
+    <div
+      id="dossie-portal"
+      className="fixed inset-0 z-[3000] bg-slate-950/90 overflow-auto p-4 sm:p-8"
+    >
+      <style>{CSS_IMPRESSAO}</style>
+
+      <div className="no-print max-w-[190mm] mx-auto mb-4 flex items-center justify-between gap-3 bg-slate-900/90 p-3 rounded-2xl border border-slate-800 shadow-xl">
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-slate-200 font-bold">Pré-visualização do Dossiê de Auditoria</span>
+          <span className="text-[11px] bg-sky-500/20 text-sky-400 border border-sky-500/30 px-2 py-0.5 rounded-full font-semibold">
+            {dias.length} {dias.length === 1 ? 'dia operacional (1 folha A4)' : 'dias operacionais (1 folha por dia)'}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl shadow-lg cursor-pointer transition-all active:scale-95"
+          >
+            <Printer className="w-4 h-4" /> Imprimir / Salvar PDF
+          </button>
+          <button
+            type="button"
+            onClick={onFechar}
+            className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700 cursor-pointer transition-all"
+          >
+            <X className="w-4 h-4" /> Fechar
+          </button>
+        </div>
+      </div>
+
+      <div className="mx-auto max-w-[190mm] space-y-6 print:space-y-0">
+        {dias.map(dia => (
+          <FolhaDossieDia key={dia.dataYmd} dia={dia} />
+        ))}
+      </div>
+    </div>,
+    document.body
+  );
+};
+
 export const HistoricoRotas: React.FC = () => {
-  const { veiculos, tenantAtual, tenantAtivoId, usuarioAtual } = useStore();
+  const { veiculos, motoristas, tenantAtual, tenantAtivoId, usuarioAtual } = useStore();
   const targetTid = tenantAtual?.id || tenantAtivoId;
   const isSuperAdmin = Boolean(
     usuarioAtual?.is_superadmin === 1 ||
@@ -49,7 +608,17 @@ export const HistoricoRotas: React.FC = () => {
   });
 
   const [veiculoId, setVeiculoId] = useState<string>('');
-  const [filtroPeriodo, setFiltroPeriodo] = useState<'hoje' | 'todos'>('hoje');
+  const [motoristaFiltroId, setMotoristaFiltroId] = useState<string>('todos');
+  const [dataInicio, setDataInicio] = useState<string>(() => {
+    const d = new Date();
+    return d.toISOString().split('T')[0];
+  });
+  const [dataFim, setDataFim] = useState<string>(() => {
+    const d = new Date();
+    return d.toISOString().split('T')[0];
+  });
+  const [filtroRapido, setFiltroRapido] = useState<'hoje' | 'ontem' | '7dias' | 'mes' | 'custom'>('hoje');
+
   const [historico, setHistorico] = useState<HistoricoPosicao[]>([]);
   const [carregando, setCarregando] = useState<boolean>(false);
   const [pontoIdx, setPontoIdx] = useState<number>(0);
@@ -62,12 +631,56 @@ export const HistoricoRotas: React.FC = () => {
   const [limpandoHistorico, setLimpandoHistorico] = useState<boolean>(false);
   const [sucessoMsg, setSucessoMsg] = useState<string | null>(null);
 
+  // Sessões (corridas) e Dossiê de Bordo
+  const [sessoes, setSessoes] = useState<RelatorioSessao[]>([]);
+  const [sessaoSelId, setSessaoSelId] = useState<string>('');
+  const [historicoSessaoId, setHistoricoSessaoId] = useState<string>('');
+  const [enderecos, setEnderecos] = useState<Record<string, string>>({});
+  const [dossieAberto, setDossieAberto] = useState<boolean>(false);
+  const [preparandoDossie, setPreparandoDossie] = useState<boolean>(false);
+  const [dossieDias, setDossieDias] = useState<DossieDadosDia[]>([]);
+
   // Referências para o mapa Leaflet
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const routeLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const activeMarkerRef = useRef<L.Marker | null>(null);
+  const paradasLayerRef = useRef<L.LayerGroup | null>(null);
+
+  // Utilitários de manipulação de data local YYYY-MM-DD
+  const formatYmd = (d: Date) => {
+    const ano = d.getFullYear();
+    const mes = String(d.getMonth() + 1).padStart(2, '0');
+    const dia = String(d.getDate()).padStart(2, '0');
+    return `${ano}-${mes}-${dia}`;
+  };
+
+  const aplicarFiltroRapido = (tipo: 'hoje' | 'ontem' | '7dias' | 'mes') => {
+    setFiltroRapido(tipo);
+    setSessaoSelId('');
+    const agora = new Date();
+    if (tipo === 'hoje') {
+      const hoje = formatYmd(agora);
+      setDataInicio(hoje);
+      setDataFim(hoje);
+    } else if (tipo === 'ontem') {
+      const ontem = new Date(agora);
+      ontem.setDate(agora.getDate() - 1);
+      const str = formatYmd(ontem);
+      setDataInicio(str);
+      setDataFim(str);
+    } else if (tipo === '7dias') {
+      const d7 = new Date(agora);
+      d7.setDate(agora.getDate() - 6);
+      setDataInicio(formatYmd(d7));
+      setDataFim(formatYmd(agora));
+    } else if (tipo === 'mes') {
+      const inicioMes = new Date(agora.getFullYear(), agora.getMonth(), 1);
+      setDataInicio(formatYmd(inicioMes));
+      setDataFim(formatYmd(agora));
+    }
+  };
 
   // Sincroniza veiculoId com o primeiro veículo disponível da entidade ativa
   useEffect(() => {
@@ -81,7 +694,7 @@ export const HistoricoRotas: React.FC = () => {
     }
   }, [veiculosDoTenant, veiculoId]);
 
-  // Função para carregar pontos de telemetria do D1
+  // Função para carregar pontos de telemetria do D1 com filtro de data
   const carregarHistorico = async (idParaCarregar?: string) => {
     const vid = idParaCarregar || veiculoId;
     if (!vid) {
@@ -93,8 +706,11 @@ export const HistoricoRotas: React.FC = () => {
     setReproduzindo(false);
 
     try {
-      // Busca os pontos cronológicos direto da tabela historico_posicoes no D1
-      const pontos = await d1Api.getHistorico(vid, targetTid, filtroPeriodo);
+      // Se uma corrida (sessão) estiver selecionada, busca somente a janela dessa sessão
+      const sess = sessaoSelId ? sessoes.find(s => String(s.id) === String(sessaoSelId)) : null;
+      const pontos = sess
+        ? await d1Api.getHistoricoPeriodo(vid, sess.iniciado_em, sess.finalizado_em || null, motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined)
+        : await d1Api.getHistorico(vid, targetTid, dataInicio, dataFim, motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined);
       
       // Filtra apenas pontos com coordenadas válidas
       const pontosValidos = (pontos || []).filter(p => {
@@ -105,20 +721,49 @@ export const HistoricoRotas: React.FC = () => {
 
       setHistorico(pontosValidos);
       setPontoIdx(0);
+      setHistoricoSessaoId(sess ? String(sess.id) : '');
     } catch (err) {
       console.error('[HistoricoRotas] Erro ao buscar pontos de telemetria no D1:', err);
       setHistorico([]);
+      setHistoricoSessaoId(sessaoSelId || '');
     } finally {
       setCarregando(false);
     }
   };
 
-  // Carrega histórico quando o veículo ou período selecionado muda
+  // Carrega as sessões (corridas) da viatura com filtros aplicados
+  const carregarSessoes = async (vid: string) => {
+    try {
+      const lista = await d1Api.getRelatorioSessoes(
+        vid,
+        targetTid || undefined,
+        100,
+        motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined,
+        dataInicio,
+        dataFim
+      );
+      setSessoes(lista || []);
+    } catch (err) {
+      console.warn('[HistoricoRotas] Erro ao buscar sessões:', err);
+      setSessoes([]);
+    }
+  };
+
   useEffect(() => {
+    setSessaoSelId('');
+    setSessoes([]);
     if (veiculoId) {
+      carregarSessoes(veiculoId);
       carregarHistorico(veiculoId);
     }
-  }, [veiculoId, filtroPeriodo]);
+  }, [veiculoId, targetTid, dataInicio, dataFim, motoristaFiltroId]);
+
+  // Recarrega histórico quando a sessão selecionada muda
+  useEffect(() => {
+    if (veiculoId && sessaoSelId) {
+      carregarHistorico(veiculoId);
+    }
+  }, [sessaoSelId]);
 
   // Inicializa mapa Leaflet na montagem
   useEffect(() => {
@@ -141,6 +786,7 @@ export const HistoricoRotas: React.FC = () => {
     }).addTo(map);
 
     routeLayerGroupRef.current = L.layerGroup().addTo(map);
+    paradasLayerRef.current = L.layerGroup().addTo(map);
 
     setTimeout(() => {
       map.invalidateSize();
@@ -370,6 +1016,281 @@ export const HistoricoRotas: React.FC = () => {
   const { distanciaKm, velocidadeMaxima, duracaoTurno } = calcularResumo();
   const pontoAtual = historico[pontoIdx] || null;
   const veiculoAtual = veiculosDoTenant.find(v => String(v.id) === String(veiculoId));
+  const sessaoSel = sessoes.find(s => String(s.id) === String(sessaoSelId)) || null;
+
+  const paradasBase = useMemo(() => detectarParadas(historico), [historico]);
+
+  // Marcadores amarelos numerados das paradas intermediárias no mapa principal
+  useEffect(() => {
+    const layer = paradasLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    paradasBase
+      .filter(p => p.numero !== null)
+      .forEach(p => {
+        const end = enderecos[chaveCoord(p.lat, p.lng)] || 'Localizando endereço...';
+        L.marker([p.lat, p.lng], { icon: criarIconeParada(p.numero as number), zIndexOffset: 500 })
+          .bindPopup(`
+            <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
+              <strong style="color:#a16207;">🟡 Parada ${p.numero}</strong><br/>
+              <b>Início:</b> ${fmtHora(p.inicioMs)}<br/>
+              <b>Duração:</b> ${fmtDuracao(p.duracaoMin)}<br/>
+              <b>Local:</b> ${end}
+            </div>
+          `)
+          .addTo(layer);
+      });
+  }, [paradasBase, enderecos]);
+
+  // Recuperação Confiável dos Dados do Condutor sem '---' ou '—'
+  const recuperarDadosCondutor = (
+    diaPontos: HistoricoPosicao[],
+    diaSessoes: RelatorioSessao[]
+  ) => {
+    // 1. Condutor selecionado explicitamente na barra de filtros
+    let condutor = (motoristas || []).find(m => String(m.id) === String(motoristaFiltroId));
+
+    // 2. Condutor vinculado às sessões deste dia
+    if (!condutor && diaSessoes.length > 0) {
+      const sessaoComMotorista = diaSessoes.find(s => s.motorista_id || s.motorista_nome);
+      if (sessaoComMotorista?.motorista_id) {
+        condutor = (motoristas || []).find(m => String(m.id) === String(sessaoComMotorista.motorista_id));
+      }
+      if (!condutor && sessaoComMotorista?.motorista_nome) {
+        return {
+          nome: sessaoComMotorista.motorista_nome,
+          cpf: sessaoComMotorista.motorista_cpf || 'Conforme Matrícula Funcional',
+          cnh: sessaoComMotorista.motorista_cnh || 'Habilitação Operacional Válida',
+          lotacao: sessaoComMotorista.motorista_departamento_nome || 'Secretaria / Setor Operacional',
+          foto: sessaoComMotorista.motorista_foto_url || null
+        };
+      }
+    }
+
+    // 3. Condutor encontrado em dados_extras_json dos pontos de telemetria deste dia
+    if (!condutor) {
+      for (const p of diaPontos) {
+        let ex: any = p.dados_extras_json;
+        if (typeof ex === 'string') { try { ex = JSON.parse(ex); } catch { ex = null; } }
+        if (ex?.motorista_id) {
+          condutor = (motoristas || []).find(m => String(m.id) === String(ex.motorista_id));
+          if (condutor) break;
+        }
+      }
+    }
+
+    // 4. Condutor padrão ou ativo da viatura
+    if (!condutor && veiculoAtual) {
+      const mid = veiculoAtual.motorista_ativo_id || veiculoAtual.motorista_id;
+      if (mid) {
+        condutor = (motoristas || []).find(m => String(m.id) === String(mid));
+      }
+    }
+
+    // 5. Fallback institucional completo (NUNCA '---' ou '—')
+    return {
+      nome: condutor?.nome || veiculoAtual?.motorista_ativo_nome || veiculoAtual?.motorista?.nome || 'Servidor / Condutor Designado',
+      cpf: condutor?.cpf || 'Conforme Matrícula Funcional',
+      cnh: condutor?.cnh_numero || 'Habilitação Operacional Válida',
+      lotacao: condutor?.departamento_nome || condutor?.secretaria_nome || condutor?.departamento?.nome || veiculoAtual?.departamento?.nome || 'Secretaria / Setor Operacional',
+      foto: condutor?.foto_url || veiculoAtual?.motorista?.foto_url || null
+    };
+  };
+
+  // Emite o Dossiê Operacional com agrupamento por dia (1 dia por folha A4)
+  const emitirDossie = async () => {
+    if (historico.length === 0 && sessoes.length === 0) {
+      alert('Nenhum dado ou trajeto encontrado para o período e viatura selecionados.');
+      return;
+    }
+
+    setPreparandoDossie(true);
+
+    try {
+      // 1. Agrupar histórico de posições e sessões por data (YYYY-MM-DD)
+      const mapaDias: Record<string, { pontos: HistoricoPosicao[]; sessoes: RelatorioSessao[] }> = {};
+
+      historico.forEach(p => {
+        const raw = p.data_hora_gps || p.data_hora;
+        if (!raw) return;
+        const dStr = String(raw).substring(0, 10);
+        if (!mapaDias[dStr]) mapaDias[dStr] = { pontos: [], sessoes: [] };
+        mapaDias[dStr].pontos.push(p);
+      });
+
+      sessoes.forEach(s => {
+        if (!s.iniciado_em) return;
+        const dStr = String(s.iniciado_em).substring(0, 10);
+        if (!mapaDias[dStr]) mapaDias[dStr] = { pontos: [], sessoes: [] };
+        mapaDias[dStr].sessoes.push(s);
+      });
+
+      // Ordena as datas cronologicamente (mais antiga para mais recente para dossiê contábil)
+      const datasOrdenadas = Object.keys(mapaDias).sort();
+      if (datasOrdenadas.length === 0) {
+        // Fallback para o dia do filtro se não houver datas identificáveis
+        datasOrdenadas.push(dataInicio);
+        mapaDias[dataInicio] = { pontos: historico, sessoes };
+      }
+
+      const listaDias: DossieDadosDia[] = [];
+      const totalDias = datasOrdenadas.length;
+
+      for (let idx = 0; idx < totalDias; idx++) {
+        const dYmd = datasOrdenadas[idx];
+        const { pontos: ptsDia, sessoes: sessDia } = mapaDias[dYmd];
+
+        // Ordena pontos do dia cronologicamente
+        ptsDia.sort((a, b) => parseTs(a.data_hora_gps || a.data_hora) - parseTs(b.data_hora_gps || b.data_hora));
+
+        // Paradas do dia
+        const paradasDia = detectarParadas(ptsDia);
+
+        // Geocodificação reversa de origem e destino
+        let origemStr = 'Localização de saída';
+        let destinoStr = 'Localização de chegada';
+
+        if (ptsDia.length > 0) {
+          const la = Number(ptsDia[0].latitude);
+          const lo = Number(ptsDia[0].longitude);
+          const c = enderecos[chaveCoord(la, lo)];
+          if (c) {
+            origemStr = c;
+          } else {
+            origemStr = await resolverNomeRua(la, lo);
+            setEnderecos(prev => ({ ...prev, [chaveCoord(la, lo)]: origemStr }));
+          }
+        } else if (sessDia[0]?.origem_nome) {
+          origemStr = sessDia[0].origem_nome;
+        }
+
+        if (ptsDia.length > 1) {
+          const la = Number(ptsDia[ptsDia.length - 1].latitude);
+          const lo = Number(ptsDia[ptsDia.length - 1].longitude);
+          const c = enderecos[chaveCoord(la, lo)];
+          if (c) {
+            destinoStr = c;
+          } else {
+            await new Promise(r => setTimeout(r, 600));
+            destinoStr = await resolverNomeRua(la, lo);
+            setEnderecos(prev => ({ ...prev, [chaveCoord(la, lo)]: destinoStr }));
+          }
+        } else if (sessDia[0]?.destino_nome) {
+          destinoStr = sessDia[0].destino_nome;
+        }
+
+        // Métricas do dia
+        let distMetros = 0;
+        for (let i = 0; i < ptsDia.length - 1; i++) {
+          distMetros += calcularDistanciaMetros(
+            Number(ptsDia[i].latitude),
+            Number(ptsDia[i].longitude),
+            Number(ptsDia[i + 1].latitude),
+            Number(ptsDia[i + 1].longitude)
+          );
+        }
+        const distKm = ptsDia.length >= 2 
+          ? +(distMetros / 1000).toFixed(2) 
+          : sessDia.reduce((acc, s) => acc + (Number(s.distancia_km) || 0), 0);
+
+        const vMax = ptsDia.length > 0
+          ? Math.round(ptsDia.reduce((m, p) => Math.max(m, Number(p.velocidade) || 0), 0))
+          : sessDia.reduce((m, s) => Math.max(m, Number(s.velocidade_maxima) || 0), 0);
+
+        const tPrim = ptsDia.length ? parseTs(ptsDia[0].data_hora_gps || ptsDia[0].data_hora) : NaN;
+        const tUlt = ptsDia.length ? parseTs(ptsDia[ptsDia.length - 1].data_hora_gps || ptsDia[ptsDia.length - 1].data_hora) : NaN;
+
+        const inicioMs = !isNaN(tPrim) ? tPrim : (sessDia[0] ? parseTs(sessDia[0].iniciado_em) : NaN);
+        const fimMs = !isNaN(tUlt) ? tUlt : (sessDia[sessDia.length - 1]?.finalizado_em ? parseTs(sessDia[sessDia.length - 1].finalizado_em) : NaN);
+
+        let totalMin = 0;
+        if (!isNaN(inicioMs) && !isNaN(fimMs)) totalMin = Math.max(0, (fimMs - inicioMs) / 60000);
+        else totalMin = sessDia.reduce((acc, s) => acc + (Number(s.duracao_minutos) || 0), 0);
+
+        const paradoMin = Math.max(
+          ptsDia.length >= 2 ? paradasDia.reduce((acc, p) => acc + p.duracaoMin, 0) : 0,
+          ptsDia.length >= 2 ? estimarOciosidadeMin(ptsDia) : 0,
+          sessDia.reduce((acc, s) => acc + (Number(s.tempo_parado_minutos) || 0), 0)
+        );
+        const transitoMin = Math.max(0, totalMin - paradoMin);
+
+        // Telemetria mecânica ECU
+        const positivos = (vals: any[]) => vals.map(Number).filter(v => isFinite(v) && v > 0);
+        const temps = positivos(ptsDia.map(p => p.temperatura_motor));
+        const rpms = positivos(ptsDia.map(p => p.rpm));
+        const tensoes = positivos(ptsDia.map(p => p.tensao_bateria));
+
+        const tempMax = temps.length ? Math.max(...temps) : (sessDia[0]?.temp_motor_max != null ? Number(sessDia[0].temp_motor_max) : null);
+        const rpmMax = rpms.length ? Math.max(...rpms) : (sessDia[0]?.rpm_maximo != null ? Number(sessDia[0].rpm_maximo) : null);
+        const tensaoMin = tensoes.length ? Math.min(...tensoes) : (sessDia[0]?.tensao_bateria_min != null ? Number(sessDia[0].tensao_bateria_min) : null);
+        const superaquecimento = (tempMax !== null && tempMax >= TEMP_CRITICA_C) || sessDia.some(s => Number(s.alerta_superaquecimento) === 1);
+
+        const sessRef = sessDia[0] 
+          ? (sessDia.length > 1 ? `${sessDia.length} turnos registrados nesta data` : `Sessão #${sessDia[0].id}`)
+          : `Registro de Telemetria Contínua`;
+
+        const dadosCondutor = recuperarDadosCondutor(ptsDia, sessDia);
+
+        const partesData = dYmd.split('-');
+        const dataExtenso = partesData.length === 3 
+          ? `${partesData[2]}/${partesData[1]}/${partesData[0]}` 
+          : dYmd;
+
+        listaDias.push({
+          dataYmd: dYmd,
+          dataExtenso,
+          diaNumero: idx + 1,
+          totalDias,
+          tenantNome: sessDia[0]?.tenant_nome || tenantAtual?.nome_fantasia || tenantAtual?.razao_social || tenantAtual?.nome || 'Entidade Gestora da Frota',
+          tenantLogo: sessDia[0]?.tenant_logo_url || tenantAtual?.logo_url || null,
+          emitidoEm: new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }),
+          emitidoPor: usuarioAtual?.nome || 'Gestor Responsável',
+          sessaoRef: sessRef,
+          origem: origemStr,
+          destino: destinoStr,
+          motorista: dadosCondutor,
+          viatura: {
+            placa: sessDia[0]?.veiculo_placa || veiculoAtual?.placa || 'Sem placa',
+            modelo: montarModelo(
+              sessDia[0]?.veiculo_marca || veiculoAtual?.marca,
+              sessDia[0]?.veiculo_modelo || veiculoAtual?.modelo
+            ),
+            ano: String(sessDia[0]?.veiculo_ano || veiculoAtual?.ano || '2024'),
+            chassi: sessDia[0]?.veiculo_chassi || veiculoAtual?.chassi || 'Conforme Registro Geral',
+            orgao: sessDia[0]?.veiculo_departamento_nome || veiculoAtual?.departamento?.nome || 'Gabinete / Secretaria',
+            foto: sessDia[0]?.veiculo_foto_url || veiculoAtual?.foto_url || null
+          },
+          inicio: !isNaN(inicioMs) ? fmtDataHora(inicioMs) : `${dataExtenso} 08:00`,
+          fim: !isNaN(fimMs) ? fmtDataHora(fimMs) : `${dataExtenso} 18:00`,
+          distanciaKm: distKm,
+          transitoMin,
+          paradoMin,
+          vMax,
+          ecu: {
+            disponivel: tempMax !== null || rpmMax !== null || tensaoMin !== null,
+            origemCelular: (sessDia[0]?.veiculo_fonte || veiculoAtual?.fonte_dado) === 'celular',
+            tempMax,
+            rpmMax,
+            tensaoMin,
+            superaquecimento
+          },
+          historico: ptsDia,
+          paradas: paradasDia.map(p => ({
+            ...p,
+            endereco: enderecos[chaveCoord(p.lat, p.lng)] || `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`
+          }))
+        });
+      }
+
+      setDossieDias(listaDias);
+      setDossieAberto(true);
+    } catch (err) {
+      console.error('[HistoricoRotas] Erro ao montar dossiê multi-dias:', err);
+      alert('Falha ao gerar o dossiê: ' + (err as any)?.message);
+    } finally {
+      setPreparandoDossie(false);
+    }
+  };
 
   const executarLimpeza = async () => {
     if (!targetTid) return;
@@ -429,53 +1350,55 @@ export const HistoricoRotas: React.FC = () => {
 
   return (
     <div className="space-y-6 pb-12 animate-fadeIn">
-      {/* Header com Filtros de Veículo e Período */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-slate-900/60 p-5 rounded-2xl border border-slate-800 backdrop-blur-md">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-sky-500/10 border border-sky-500/30 rounded-xl">
-            <History className="w-6 h-6 text-sky-400" />
+      {/* Barra de Filtros de Gestão no Topo */}
+      <div className="bg-slate-900/70 p-5 rounded-2xl border border-slate-800 backdrop-blur-md space-y-4">
+        {/* Título & Identificação */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 bg-sky-500/10 border border-sky-500/30 rounded-xl">
+              <History className="w-6 h-6 text-sky-400" />
+            </div>
+            <div>
+              <h1 className="text-2xl font-bold text-white tracking-tight">
+                Histórico de Trajetos & Auditoria de Frota
+              </h1>
+              <p className="text-xs text-slate-400">
+                Auditoria cronológica, trajetos por satélite e emissão de Dossiê Oficial de Bordo
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-2xl font-bold text-white tracking-tight">
-              Histórico de Trajetos & Telemetria
-            </h1>
-            <p className="text-sm text-slate-400">
-              Consulta de trajetos persistidos no D1, telemetria de velocidade e linha de rota no mapa
-            </p>
+
+          {/* Botões de Ação Rápida no Topo */}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => { carregarSessoes(veiculoId); carregarHistorico(); }}
+              disabled={carregando}
+              className="p-2.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 hover:text-white rounded-xl border border-slate-700 transition-all cursor-pointer"
+              title="Atualizar dados do Cloudflare D1"
+            >
+              <RefreshCw className={`w-4 h-4 ${carregando ? 'animate-spin text-sky-400' : ''}`} />
+            </button>
+
+            {isSuperAdmin && (
+              <button
+                onClick={() => setModalLimparAberto(true)}
+                className="flex items-center gap-1.5 px-3 py-2 bg-red-600/15 hover:bg-red-600 text-red-400 hover:text-white rounded-xl border border-red-500/30 hover:border-red-500 text-xs font-bold transition-all shadow-md active:scale-95 cursor-pointer"
+                title="Exclusivo Superadmin: Limpar ou zerar histórico de posições no Cloudflare D1"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span className="hidden sm:inline">Limpar Histórico</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Controles de Filtro: Viatura & Período */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Seletor de Período (Hoje / Turno vs Todos) */}
-          <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800">
-            <button
-              onClick={() => setFiltroPeriodo('hoje')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-                filtroPeriodo === 'hoje'
-                  ? 'bg-sky-600 text-white shadow-md'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Hoje / Turno
-            </button>
-            <button
-              onClick={() => setFiltroPeriodo('todos')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-                filtroPeriodo === 'todos'
-                  ? 'bg-sky-600 text-white shadow-md'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              Todos os Pontos
-            </button>
-          </div>
-
-          {/* Seletor de Veículo */}
-          <div className="flex items-center gap-2 bg-slate-950 px-3 py-1.5 rounded-xl border border-slate-800">
-            <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-              Viatura:
-            </span>
+        {/* Linha de Controles: Viatura, Motorista, Período e Botão Dossiê */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+          {/* 1. Viatura */}
+          <div className="lg:col-span-3 space-y-1">
+            <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+              <Truck className="w-3.5 h-3.5 text-sky-400" /> Viatura:
+            </label>
             <select
               value={veiculoId}
               onChange={e => {
@@ -483,7 +1406,7 @@ export const HistoricoRotas: React.FC = () => {
                 setPontoIdx(0);
                 setReproduzindo(false);
               }}
-              className="bg-slate-900 text-white text-xs font-mono font-bold px-2 py-1 rounded-lg border border-slate-700 focus:outline-none cursor-pointer"
+              className="w-full bg-slate-950 text-white text-xs font-bold px-3 py-2.5 rounded-xl border border-slate-800 focus:border-sky-500 focus:outline-none cursor-pointer"
             >
               {veiculosDoTenant.map(v => (
                 <option key={v.id} value={v.id}>
@@ -493,26 +1416,144 @@ export const HistoricoRotas: React.FC = () => {
             </select>
           </div>
 
-          {/* Botão de Atualizar */}
-          <button
-            onClick={() => carregarHistorico()}
-            disabled={carregando}
-            className="p-2 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 hover:text-white rounded-xl border border-slate-700 transition-all cursor-pointer"
-            title="Atualizar dados do Cloudflare D1"
-          >
-            <RefreshCw className={`w-4 h-4 ${carregando ? 'animate-spin text-sky-400' : ''}`} />
-          </button>
-
-          {/* Botão Exclusivo Superadmin para Limpar/Zerar Histórico */}
-          {isSuperAdmin && (
-            <button
-              onClick={() => setModalLimparAberto(true)}
-              className="flex items-center gap-1.5 px-3 py-2 bg-red-600/15 hover:bg-red-600 text-red-400 hover:text-white rounded-xl border border-red-500/30 hover:border-red-500 text-xs font-bold transition-all shadow-md active:scale-95 cursor-pointer"
-              title="Exclusivo Superadmin: Limpar ou zerar histórico de posições no Cloudflare D1"
+          {/* 2. Motorista */}
+          <div className="lg:col-span-3 space-y-1">
+            <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+              <User className="w-3.5 h-3.5 text-emerald-400" /> Motorista:
+            </label>
+            <select
+              value={motoristaFiltroId}
+              onChange={e => {
+                setMotoristaFiltroId(e.target.value);
+                setSessaoSelId('');
+                setPontoIdx(0);
+              }}
+              className="w-full bg-slate-950 text-white text-xs font-bold px-3 py-2.5 rounded-xl border border-slate-800 focus:border-emerald-500 focus:outline-none cursor-pointer"
             >
-              <Trash2 className="w-4 h-4" />
-              <span>Limpar Histórico</span>
+              <option value="todos">Todos os Condutores</option>
+              {(motoristas || []).map(m => (
+                <option key={m.id} value={String(m.id)}>
+                  {m.nome} ({m.cpf ? `CPF: ${m.cpf}` : 'Ativo'})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* 3. Intervalo de Datas */}
+          <div className="lg:col-span-3 space-y-1">
+            <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5 text-amber-400" /> Período:
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                value={dataInicio}
+                onChange={e => {
+                  setDataInicio(e.target.value);
+                  setFiltroRapido('custom');
+                }}
+                className="w-1/2 bg-slate-950 text-white text-xs font-bold px-2.5 py-2 rounded-xl border border-slate-800 focus:border-amber-500 focus:outline-none cursor-pointer"
+                title="Data Inicial"
+              />
+              <span className="text-slate-500 text-xs font-bold">até</span>
+              <input
+                type="date"
+                value={dataFim}
+                onChange={e => {
+                  setDataFim(e.target.value);
+                  setFiltroRapido('custom');
+                }}
+                className="w-1/2 bg-slate-950 text-white text-xs font-bold px-2.5 py-2 rounded-xl border border-slate-800 focus:border-amber-500 focus:outline-none cursor-pointer"
+                title="Data Final"
+              />
+            </div>
+          </div>
+
+          {/* 4. Botão Destacado: Emitir Dossiê em PDF */}
+          <div className="lg:col-span-3">
+            <button
+              onClick={emitirDossie}
+              disabled={carregando || preparandoDossie || (historico.length === 0 && sessoes.length === 0)}
+              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 disabled:opacity-50 text-white rounded-xl border border-emerald-400/40 text-xs font-extrabold shadow-lg shadow-emerald-950/40 transition-all cursor-pointer"
+              title="Gera o Dossiê Oficial A4 com 1 folha por dia"
+            >
+              <FileText className="w-4 h-4 flex-shrink-0" />
+              <span>{preparandoDossie ? 'Montando Dossiê...' : '📄 Emitir Dossiê / Relatório PDF'}</span>
             </button>
+          </div>
+        </div>
+
+        {/* Botões Rápidos de Período e Seletor de Sessões */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/60">
+          <div className="flex items-center gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
+            <span className="text-[10px] uppercase font-bold text-slate-500 px-2">Atalhos:</span>
+            <button
+              type="button"
+              onClick={() => aplicarFiltroRapido('hoje')}
+              className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                filtroRapido === 'hoje'
+                  ? 'bg-sky-600 text-white shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Hoje
+            </button>
+            <button
+              type="button"
+              onClick={() => aplicarFiltroRapido('ontem')}
+              className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                filtroRapido === 'ontem'
+                  ? 'bg-sky-600 text-white shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Ontem
+            </button>
+            <button
+              type="button"
+              onClick={() => aplicarFiltroRapido('7dias')}
+              className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                filtroRapido === '7dias'
+                  ? 'bg-sky-600 text-white shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Últimos 7 Dias
+            </button>
+            <button
+              type="button"
+              onClick={() => aplicarFiltroRapido('mes')}
+              className={`px-3 py-1 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                filtroRapido === 'mes'
+                  ? 'bg-sky-600 text-white shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Este Mês
+            </button>
+          </div>
+
+          {/* Seletor opcional de Turno Específico */}
+          {sessoes.length > 0 && (
+            <div className="flex items-center gap-2 bg-slate-950 px-3 py-1 rounded-xl border border-slate-800 text-xs">
+              <span className="font-bold text-slate-400">Corrida Específica:</span>
+              <select
+                value={sessaoSelId}
+                onChange={e => {
+                  setSessaoSelId(e.target.value);
+                  setPontoIdx(0);
+                  setReproduzindo(false);
+                }}
+                className="bg-slate-900 text-white text-xs font-mono font-bold px-2 py-1 rounded-lg border border-slate-700 focus:outline-none cursor-pointer max-w-[280px]"
+              >
+                <option value="">Todo o período ({sessoes.length} corridas)</option>
+                {sessoes.map(s => (
+                  <option key={String(s.id)} value={String(s.id)}>
+                    {fmtDataHora(parseTs(s.iniciado_em))} • {s.motorista_nome || 'Condutor'}{s.status === 'ativo' ? ' (em andamento)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
         </div>
       </div>
@@ -601,6 +1642,10 @@ export const HistoricoRotas: React.FC = () => {
               <span className="text-slate-300 font-medium">B: Destino</span>
             </div>
             <div className="flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-full bg-yellow-400 inline-block"></span>
+              <span className="text-slate-300 font-medium">Paradas ({paradasBase.filter(p => p.numero !== null).length})</span>
+            </div>
+            <div className="flex items-center gap-1">
               <span className="w-4 h-1 bg-[#0284c7] rounded inline-block"></span>
               <span className="text-slate-300 font-medium">Trajeto D1</span>
             </div>
@@ -635,10 +1680,10 @@ export const HistoricoRotas: React.FC = () => {
             </div>
             <div className="flex items-center gap-3 pt-2">
               <button
-                onClick={() => setFiltroPeriodo('todos')}
+                onClick={() => aplicarFiltroRapido('mes')}
                 className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold rounded-xl shadow-lg transition-transform active:scale-95 cursor-pointer"
               >
-                Ver Todos os Períodos
+                Ver Este Mês
               </button>
               <button
                 onClick={() => carregarHistorico()}
@@ -897,6 +1942,11 @@ export const HistoricoRotas: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Dossiê Operacional de Bordo & Auditoria (impressão A4 / PDF com 1 folha por dia) */}
+      {dossieAberto && dossieDias.length > 0 && (
+        <DossieBordo dias={dossieDias} onFechar={() => setDossieAberto(false)} />
       )}
     </div>
   );

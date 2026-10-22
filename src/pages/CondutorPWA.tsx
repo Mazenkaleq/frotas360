@@ -719,7 +719,7 @@ export const CondutorPWA: React.FC = () => {
         await d1Api.enviarTelemetriaPosicao({
           veiculo_id: veiculoAtivo.id,
           tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
-          motorista_id: null,
+          motorista_id: motorista.id,
           latitude: latFinal,
           longitude: lngFinal,
           velocidade: 0,

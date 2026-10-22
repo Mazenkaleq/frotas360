@@ -98,17 +98,18 @@ export default async function handler(req: Request) {
       if (deveGravarHistorico) {
         const sqlHistorico = `
           INSERT INTO historico_posicoes (
-            tenant_id, veiculo_id, dispositivo_id, latitude, longitude,
+            tenant_id, veiculo_id, dispositivo_id, motorista_id, latitude, longitude,
             velocidade, rumo, ignicao, data_hora_gps, data_hora_servidor,
             sincronizado_em
           ) VALUES (
-            ?, ?, 'celular', ?, ?,
+            ?, ?, 'celular', ?, ?, ?,
             ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
           );
         `;
         const paramsHistorico = [
           tenant_id ? String(tenant_id) : null,
           String(veiculo_id),
+          motorista_id ? String(motorista_id) : null,
           Number(latitude),
           Number(longitude),
           Number(velocidade),

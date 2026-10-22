@@ -220,8 +220,10 @@ export interface DispositivoRastreador {
 // 7. Tabela: historico_posicoes
 export interface HistoricoPosicao {
   id: number | string;
+  tenant_id?: number | string;
   veiculo_id: number | string;
   dispositivo_id: number | string;
+  motorista_id?: number | string | null;
   latitude: number;
   longitude: number;
   velocidade: number;
@@ -303,7 +305,32 @@ export interface SessaoViatura {
   duracao_minutos?: number;
   consumo_medio_kml?: number;
   velocidade_maxima?: number;
+  tempo_parado_minutos?: number;
+  paradas_json?: string | null;
+  temp_motor_max?: number | null;
+  alerta_superaquecimento?: number | null;
+  rpm_maximo?: number | null;
+  tensao_bateria_min?: number | null;
   criado_em?: string;
+}
+
+// 7.3 Relatório consolidado de sessão (sessoes_viatura + veiculos + motoristas + departamentos + tenants)
+export interface RelatorioSessao extends SessaoViatura {
+  motorista_nome?: string | null;
+  motorista_cpf?: string | null;
+  motorista_cnh?: string | null;
+  motorista_foto_url?: string | null;
+  motorista_departamento_nome?: string | null;
+  veiculo_placa?: string | null;
+  veiculo_marca?: string | null;
+  veiculo_modelo?: string | null;
+  veiculo_ano?: number | null;
+  veiculo_chassi?: string | null;
+  veiculo_foto_url?: string | null;
+  veiculo_fonte?: string | null;
+  veiculo_departamento_nome?: string | null;
+  tenant_nome?: string | null;
+  tenant_logo_url?: string | null;
 }
 
 // 8. Tabela: eventos_alertas
