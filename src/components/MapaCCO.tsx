@@ -1,10 +1,10 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import L from 'leaflet';
 import { Veiculo, EventoAlerta } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
 import { d1Api } from '../services/d1Api';
-import { Crosshair } from 'lucide-react';
+import { Crosshair, Route, Eye, EyeOff } from 'lucide-react';
 
 interface MapaCCOProps {
   veiculos: Veiculo[];
@@ -149,10 +149,16 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const markersGroupRef = useRef<L.LayerGroup | null>(null);
   const polylineGroupRef = useRef<L.LayerGroup | null>(null);
+  const [exibirTrajeto, setExibirTrajeto] = useState<boolean>(false);
 
   // Referências para controle de auto-enquadramento de frota multi-tenant
   const ultimoTenantOuFrotaRef = useRef<string>('');
   const jaEnquadrouFrotaRef = useRef<boolean>(false);
+
+  // Reseta a exibição do trajeto ao trocar de viatura selecionada
+  useEffect(() => {
+    setExibirTrajeto(false);
+  }, [veiculoSelecionadoId]);
 
   // 3. Fallback Resiliente para Frota Nova: Centro geográfico do Brasil (sem mock de cidades)
   const obterCentroInicial = (): { center: [number, number]; zoom: number } => {
@@ -492,7 +498,14 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
     // 2. Carrega o histórico recente de coordenadas da viatura em historico_posicoes e traça o trajeto
     const carregarETraçarRota = async () => {
-      if (!veiculoSelecionadoId || !polylineGroupRef.current) return;
+      if (!polylineGroupRef.current) return;
+
+      // Se não houver viatura selecionada ou exibirTrajeto for falso, limpa as linhas imediatamente
+      if (!veiculoSelecionadoId || !exibirTrajeto) {
+        polylineGroupRef.current.clearLayers();
+        return;
+      }
+
       try {
         const vAtual = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
 
@@ -579,15 +592,18 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
     carregarETraçarRota();
 
-    // 3. Mantém atualização automática a cada 4 segundos (3 a 5s)
-    const intervalId = setInterval(() => {
-      carregarETraçarRota();
-    }, 4000);
+    // 3. Mantém atualização automática a cada 4 segundos somente se o trajeto estiver ativado
+    let intervalId: any = null;
+    if (exibirTrajeto) {
+      intervalId = setInterval(() => {
+        carregarETraçarRota();
+      }, 4000);
+    }
 
     return () => {
-      clearInterval(intervalId);
+      if (intervalId) clearInterval(intervalId);
     };
-  }, [veiculoSelecionadoId]);
+  }, [veiculoSelecionadoId, exibirTrajeto]);
 
   // Acompanhamento suave da movimentação do veículo selecionado quando as coordenadas mudarem
   useEffect(() => {
@@ -611,25 +627,52 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
     map.flyTo([focoManual.lat, focoManual.lng], 16, { animate: true, duration: 1.2 });
   }, [focoManual]);
 
+  const veiculoSelecionado = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
+
   return (
     <div className="relative w-full h-full min-h-[380px] rounded-2xl overflow-hidden border border-slate-800 shadow-2xl">
       <div ref={mapContainerRef} className="w-full h-full z-0" />
 
-      {/* Botão de Enquadramento Automático da Frota (fitBounds) */}
-      <button
-        type="button"
-        onClick={() => {
-          if (veiculoSelecionadoId) {
-            onSelecionarVeiculo(null);
-          }
-          autoEnquadrarFrota();
-        }}
-        title="Auto-enquadrar toda a frota no mapa (fitBounds)"
-        className="absolute top-3 right-3 z-[1000] bg-slate-900/90 hover:bg-slate-800 text-sky-400 hover:text-white px-3 py-1.5 rounded-xl border border-slate-700/80 shadow-lg text-xs font-semibold flex items-center gap-1.5 backdrop-blur transition active:scale-95 cursor-pointer"
-      >
-        <Crosshair className="w-3.5 h-3.5" />
-        <span>Enquadrar Frota</span>
-      </button>
+      {/* Botões de Controle no Topo Direito */}
+      <div className="absolute top-3 right-3 z-[1000] flex items-center gap-2">
+        {/* Botão Sob Demanda: Ocultar / Exibir Linha do Percurso (quando viatura selecionada) */}
+        {veiculoSelecionadoId && (
+          <button
+            type="button"
+            onClick={() => setExibirTrajeto(prev => !prev)}
+            title={exibirTrajeto ? "Ocultar linha do percurso no mapa" : "Exibir traçado do percurso desta viatura"}
+            className={`px-3 py-1.5 rounded-xl border shadow-lg text-xs font-semibold flex items-center gap-1.5 backdrop-blur transition-all active:scale-95 cursor-pointer ${
+              exibirTrajeto
+                ? 'bg-sky-600/90 hover:bg-sky-500 text-white border-sky-400/50 shadow-sky-600/30'
+                : 'bg-slate-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border-slate-700/80'
+            }`}
+          >
+            <Route className="w-3.5 h-3.5" />
+            <span>{exibirTrajeto ? 'Ocultar Trajeto' : 'Exibir Trajeto'}</span>
+            {exibirTrajeto ? (
+              <EyeOff className="w-3 h-3 text-sky-200" />
+            ) : (
+              <Eye className="w-3 h-3 text-slate-400" />
+            )}
+          </button>
+        )}
+
+        {/* Botão de Enquadramento Automático da Frota (fitBounds) */}
+        <button
+          type="button"
+          onClick={() => {
+            if (veiculoSelecionadoId) {
+              onSelecionarVeiculo(null);
+            }
+            autoEnquadrarFrota();
+          }}
+          title="Auto-enquadrar toda a frota no mapa (fitBounds)"
+          className="bg-slate-900/90 hover:bg-slate-800 text-sky-400 hover:text-white px-3 py-1.5 rounded-xl border border-slate-700/80 shadow-lg text-xs font-semibold flex items-center gap-1.5 backdrop-blur transition active:scale-95 cursor-pointer"
+        >
+          <Crosshair className="w-3.5 h-3.5" />
+          <span>Enquadrar Frota</span>
+        </button>
+      </div>
     </div>
   );
 };

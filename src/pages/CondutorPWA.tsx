@@ -25,6 +25,7 @@ import {
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
+import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
 import { Motorista, Veiculo, SessaoViatura } from '../types';
 
@@ -765,6 +766,7 @@ export const CondutorPWA: React.FC = () => {
       await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
       await d1Api.finalizarTurno(veiculoAtivo.id);
       gpsTrackerService.stopTracking();
+      await telemetriaQueue.limparTodaFila();
 
       // 4. Retorna de imediato ao ESTADO A e reseta referências de rastreamento
       ultimaPosicaoGravadaRef.current = null;

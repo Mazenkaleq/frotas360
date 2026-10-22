@@ -2,6 +2,7 @@ import { PontoOfflineFila, TipoFonteRastreamento } from '../types';
 import { d1Api } from './d1Api';
 import { obdBluetoothService } from './obdBluetoothService';
 import { telemetriaService } from './telemetriaService';
+import { telemetriaQueue } from './telemetriaQueue';
 
 export interface TrackerState {
   isTracking: boolean;
@@ -314,6 +315,9 @@ class GpsTrackerService {
     this.gpsError = null;
     this.lastMovementLat = null;
     this.lastMovementLng = null;
+    this.queue = [];
+    this.salvarFilaLocal();
+    telemetriaQueue.limparTodaFila().catch(() => {});
     this.notify();
     console.log('[GpsTrackerService] Turno de condução encerrado. Viatura liberada.');
   }
@@ -411,10 +415,11 @@ class GpsTrackerService {
 
     const isDeslocamentoReal = (velocidadeKmH >= this.velocidadeMinima) && (pos.coords.accuracy < 40);
 
-    // 1. Armazena na fila offline apenas se houver deslocamento real
+    // 1. Armazena na fila offline (IndexedDB e memória) apenas se houver deslocamento real
     if (isDeslocamentoReal) {
       this.queue.push(ponto);
       this.salvarFilaLocal();
+      telemetriaQueue.enfileirarPonto(ponto).catch(e => console.warn('[GpsTrackerService] Erro ao enfileirar no IndexedDB:', e));
     }
 
     // 2. Dispara callback para atualização instantânea no CCO
@@ -438,9 +443,10 @@ class GpsTrackerService {
         motorista_nome: this.motoristaNome,
         velocidade_minima: this.velocidadeMinima
       }).then(() => {
-        // Ponto salvo com sucesso no banco, retira da fila offline
+        // Ponto salvo com sucesso no banco, retira da fila offline e deleta do IndexedDB
         this.queue = this.queue.filter(p => p.id !== ponto.id);
         this.salvarFilaLocal();
+        telemetriaQueue.deletarPontosSincronizados([ponto.id]).catch(() => {});
       }).catch(err => {
         console.warn('[GpsTrackerService] Envio em tempo real falhou, mantendo na fila offline:', err);
       });
@@ -512,13 +518,15 @@ class GpsTrackerService {
       this.notify();
 
       const lote = this.queue.slice(0, 50);
-      const loteIds = new Set(lote.map(p => p.id));
+      const loteIds = Array.from(new Set(lote.map(p => p.id)));
 
       const sucesso = await d1Api.salvarLotePosicoes(lote);
 
       if (sucesso) {
-        this.queue = this.queue.filter(p => !loteIds.has(p.id));
+        const idSet = new Set(loteIds);
+        this.queue = this.queue.filter(p => !idSet.has(p.id));
         this.salvarFilaLocal();
+        await telemetriaQueue.deletarPontosSincronizados(loteIds);
       }
     } catch (err) {
       console.warn('[GpsTrackerService] Falha ao sincronizar lote com Cloudflare D1:', err);
