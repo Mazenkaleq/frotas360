@@ -298,13 +298,13 @@ export const CondutorPWA: React.FC = () => {
 
         // Condição de gravação em historico_posicoes:
         // - Exige velocidade real igual ou superior ao corte configurado (elimina jitter do GPS estacionário)
-        // - Throttling em movimento: no máximo 1 inserção a cada 4 segundos (ou se deslocamento >= 25 metros)
+        // - Throttling em movimento: no máximo 1 inserção a cada 3 segundos (ou se deslocamento >= 15 metros)
         const tempoDesdeUltimaGravacao = agora - (ultimaGravacaoHistoricoTimeRef.current || 0);
         const emDeslocamentoReal = velKmH >= velMinimaConfig;
 
         let deveGravarHistorico = false;
         if (emDeslocamentoReal) {
-          if (!ultimaPosicaoGravadaRef.current || tempoDesdeUltimaGravacao >= 4000 || distanciaMetros >= 25) {
+          if (!ultimaPosicaoGravadaRef.current || tempoDesdeUltimaGravacao >= 3000 || distanciaMetros >= 15) {
             deveGravarHistorico = true;
           }
         }
@@ -703,10 +703,30 @@ export const CondutorPWA: React.FC = () => {
         console.warn('[CondutorPWA] Mantendo última posição GPS conhecida:', e);
       }
 
-      // 2. Geocodificação reversa real do Destino
+      // 2. Gravar Obrigatoriamente a Coordenada Final ao Encerrar Turno
+      // Force o registro do ponto final na tabela historico_posicoes (mesmo com velocidade 0)
+      // antes de fechar a sessão, garantindo que o ponto 'B' termine exatamente onde o motorista estacionou:
+      try {
+        await d1Api.enviarTelemetriaPosicao({
+          veiculo_id: veiculoAtivo.id,
+          tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
+          motorista_id: motorista.id,
+          latitude: latFinal,
+          longitude: lngFinal,
+          velocidade: 0,
+          rumo: veiculoAtivo.ultimo_rumo || 0,
+          ignicao: 0,
+          status_operacional: 'desligado',
+          gravar_historico: true // <-- Garante que o ponto final B feche no local exato
+        });
+      } catch (e) {
+        console.warn('[CondutorPWA] Falha ao enviar ponto final de telemetria:', e);
+      }
+
+      // 3. Geocodificação reversa real do Destino
       const enderecoDestino = await obterEnderecoReverso(latFinal, lngFinal);
 
-      // 3. Atualiza sessoes_viatura (finalizado_em: datetime('now'), status: 'finalizado')
+      // 4. Atualiza sessoes_viatura (finalizado_em: datetime('now'), status: 'finalizado')
       const inicioTime = new Date(sessaoAtiva.iniciado_em).getTime();
       const duracaoMinutos = Math.max(1, Math.round((Date.now() - inicioTime) / 60000));
       const kmPercorrido = +(Math.max(1.0, (duracaoMinutos * 0.45))).toFixed(1);

@@ -3166,7 +3166,7 @@ export class D1ApiClient {
         ultima_longitude = ?,
         ultima_velocidade = ?,
         ultimo_rumo = ?,
-        ultima_ignicao = 1,
+        ultima_ignicao = ?,
         status_operacional = ?,
         motorista_id = ?,
         ultima_atualizacao = datetime('now')
@@ -3177,6 +3177,7 @@ export class D1ApiClient {
       Number(longitude),
       Number(velocidade),
       Number(rumo),
+      Number(ignicao !== undefined ? ignicao : 1),
       status_operacional,
       motorista_id ? String(motorista_id) : null,
       String(veiculo_id)
@@ -3189,7 +3190,7 @@ export class D1ApiClient {
         sincronizado_em
       ) VALUES (
         ?, ?, 'celular', ?, ?,
-        ?, ?, 1, datetime('now'), datetime('now'), datetime('now')
+        ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
       );
     `;
     const paramsHistorico = [
@@ -3198,7 +3199,8 @@ export class D1ApiClient {
       Number(latitude),
       Number(longitude),
       Number(velocidade),
-      Number(rumo)
+      Number(rumo),
+      Number(ignicao !== undefined ? ignicao : 1)
     ];
 
     if (this.isConfigured) {
@@ -3250,7 +3252,7 @@ export class D1ApiClient {
         longitude,
         velocidade,
         rumo,
-        ignicao: 1,
+        ignicao: Number(ignicao !== undefined ? ignicao : 1),
         capturado_em: new Date().toISOString(),
         fonte_dado: 'celular'
       });

@@ -73,7 +73,7 @@ export default async function handler(req: Request) {
           ultima_longitude = ?,
           ultima_velocidade = ?,
           ultimo_rumo = ?,
-          ultima_ignicao = 1,
+          ultima_ignicao = ?,
           status_operacional = ?,
           motorista_id = ?,
           ultima_atualizacao = datetime('now')
@@ -84,6 +84,7 @@ export default async function handler(req: Request) {
         Number(longitude),
         Number(velocidade),
         Number(rumo),
+        Number(ignicao !== undefined ? ignicao : 1),
         status_operacional,
         motorista_id ? String(motorista_id) : null,
         String(veiculo_id)
@@ -102,7 +103,7 @@ export default async function handler(req: Request) {
             sincronizado_em
           ) VALUES (
             ?, ?, 'celular', ?, ?,
-            ?, ?, 1, datetime('now'), datetime('now'), datetime('now')
+            ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
           );
         `;
         const paramsHistorico = [
@@ -111,7 +112,8 @@ export default async function handler(req: Request) {
           Number(latitude),
           Number(longitude),
           Number(velocidade),
-          Number(rumo)
+          Number(rumo),
+          Number(ignicao !== undefined ? ignicao : 1)
         ];
         queries.push(executarNoD1({ sql: sqlHistorico, params: paramsHistorico }));
       }
