@@ -329,13 +329,17 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
                   ? 'text-emerald-400'
                   : veiculo.status_operacional === 'parado_ligado'
                   ? 'text-amber-400'
+                  : veiculo.status_operacional === 'disponivel'
+                  ? 'text-sky-400'
                   : 'text-slate-400'
               }`}>
                 {veiculo.status_operacional === 'em_transito'
                   ? '🟢 Em Turno'
                   : veiculo.status_operacional === 'parado_ligado'
                   ? '🟡 Parado Ligado'
-                  : '🔴 Encerrado'}
+                  : veiculo.status_operacional === 'disponivel'
+                  ? '🔵 Disponível'
+                  : '🔴 Desligado'}
               </span>
             </div>
 

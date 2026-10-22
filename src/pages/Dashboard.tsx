@@ -110,9 +110,10 @@ export const Dashboard: React.FC = () => {
         });
 
         // Atualiza reativamente as cores dos botões, badges e marcadores do mapa:
-        // 🟢 Verde (Em Trânsito): Sessão ativa + velocidade > 2 km/h
-        // 🟡 Amarelo (Parado Ligado): Sessão ativa + velocidade <= 2 km/h
-        // 🔴 Vermelho / Cinza (Desligado / Encerrado): Sessão encerrada no PWA ou sem comunicação recente (> 3 minutos)
+        // 🟢 Verde (Em Trânsito): Sessão ativa + velocidade >= 2 km/h
+        // 🟡 Amarelo (Parado Ligado): Sessão ativa + velocidade < 2 km/h
+        // 🔵 Azul (Disponível): Sem motorista / liberado
+        // 🔴 Vermelho / Cinza (Desligado / Offline): Sem comunicação recente (> 3 minutos) ou desligado
         const veiculosAtualizados = veiculosBanco.map(v => {
           const sessao = mapaSessoes.get(String(v.id));
           const temSessao = Boolean(sessao || v.motorista_ativo_id);
@@ -131,23 +132,25 @@ export const Dashboard: React.FC = () => {
             }
           }
 
-          let statusOperacional: 'em_transito' | 'parado_ligado' | 'desligado' | 'sem_comunicacao' = 'desligado';
+          let statusOperacional: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | 'sem_comunicacao' = 'disponivel';
 
-          if (semComunicacao || v.status_operacional === 'desligado') {
+          if (v.status_operacional === 'disponivel' || (!temSessao && !v.motorista_ativo_id && !v.motorista_id)) {
+            statusOperacional = 'disponivel'; // 🔵 Azul / Disponível (Livre para assumir)
+          } else if (semComunicacao || v.status_operacional === 'desligado') {
             statusOperacional = 'desligado'; // Cinzento / offline (> 3 minutos sem comunicação ou desligado)
           } else if (v.status_operacional === 'em_transito' || (temSessao && vel >= 2)) {
             statusOperacional = 'em_transito'; // 🟢 Verde (Em Trânsito)
           } else if (v.status_operacional === 'parado_ligado' || (temSessao && vel < 2)) {
             statusOperacional = 'parado_ligado'; // 🟡 Amarelo (Parado Ligado)
           } else {
-            statusOperacional = 'desligado'; // Cinzento / offline
+            statusOperacional = 'disponivel';
           }
 
           return {
             ...v,
-            motorista_ativo_id: sessao ? sessao.motorista_id : v.motorista_ativo_id,
-            motorista_ativo_nome: sessao ? (sessao.motorista_nome || v.motorista_ativo_nome) : v.motorista_ativo_nome,
-            turno_iniciado_em: sessao ? (sessao.iniciado_em || v.turno_iniciado_em) : v.turno_iniciado_em,
+            motorista_ativo_id: sessao ? sessao.motorista_id : (statusOperacional === 'disponivel' ? null : v.motorista_ativo_id),
+            motorista_ativo_nome: sessao ? (sessao.motorista_nome || v.motorista_ativo_nome) : (statusOperacional === 'disponivel' ? null : v.motorista_ativo_nome),
+            turno_iniciado_em: sessao ? (sessao.iniciado_em || v.turno_iniciado_em) : (statusOperacional === 'disponivel' ? null : v.turno_iniciado_em),
             status_operacional: statusOperacional
           };
         });

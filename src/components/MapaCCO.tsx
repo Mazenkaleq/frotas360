@@ -27,6 +27,7 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
   const isSemComunicacao = statusInfo.status === 'sem_sinal' || veiculo.status_operacional === 'sem_comunicacao';
   const isEmTransito = veiculo.status_operacional === 'em_transito' && !isSemComunicacao;
   const isParadoLigado = veiculo.status_operacional === 'parado_ligado' && !isSemComunicacao;
+  const isDisponivel = (veiculo.status_operacional === 'disponivel' || (!veiculo.motorista_ativo_id && !veiculo.turno_iniciado_em)) && !isSemComunicacao;
 
   let corBorda = '#64748b'; // Cinzento / Offline
   let corFundo = '#1e293b';
@@ -37,6 +38,9 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
   } else if (isParadoLigado) {
     corBorda = '#f59e0b'; // 🟡 Amarelo
     corFundo = '#78350f';
+  } else if (isDisponivel) {
+    corBorda = '#38bdf8'; // 🔵 Azul Celeste (Disponível)
+    corFundo = '#075985';
   } else {
     corBorda = '#64748b'; // Cinzento / Offline
     corFundo = '#1e293b';
@@ -441,8 +445,8 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
             <div style="background: rgba(31, 41, 55, 0.6); padding: 5px 6px; border-radius: 6px;">
               <span style="color: #94a3b8; font-size: 9px; display: block;">Status / Turno:</span>
-              <strong style="color: ${veiculo.status_operacional === 'em_transito' ? '#34d399' : '#94a3b8'}; font-size: 11px;">
-                ${veiculo.status_operacional === 'em_transito' ? '🟢 Em Turno' : veiculo.status_operacional === 'parado_ligado' ? '🟡 Parado Ligado' : '🔴 Desligado'}
+              <strong style="color: ${veiculo.status_operacional === 'em_transito' ? '#34d399' : veiculo.status_operacional === 'parado_ligado' ? '#f59e0b' : veiculo.status_operacional === 'disponivel' ? '#38bdf8' : '#94a3b8'}; font-size: 11px;">
+                ${veiculo.status_operacional === 'em_transito' ? '🟢 Em Turno' : veiculo.status_operacional === 'parado_ligado' ? '🟡 Parado Ligado' : veiculo.status_operacional === 'disponivel' ? '🔵 Disponível' : '🔴 Desligado'}
               </strong>
             </div>
           </div>
@@ -492,17 +496,23 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
       try {
         const vAtual = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
 
-        // 1. Regra de Limpeza: Se não houver turno ativo ou se a viatura estiver desligada/encerrada,
-        // NÃO deve desenhar linhas antigas no mapa do CCO. Apenas limpa a camada e sai.
-        const estaEmTurno = vAtual?.status_operacional === 'em_transito' || vAtual?.status_operacional === 'parado_ligado';
-        const inicioTurnoMs = vAtual?.turno_iniciado_em ? new Date(vAtual.turno_iniciado_em).getTime() : 0;
+        // Regra simplificada: viatura selecionada com condutor ou turno ativo
+        const temCondutorOuTurnoAtivo = Boolean(
+          vAtual && (
+            vAtual.status_operacional === 'em_transito' ||
+            vAtual.status_operacional === 'parado_ligado' ||
+            vAtual.motorista_ativo_nome ||
+            vAtual.motorista_id ||
+            vAtual.motorista?.nome
+          )
+        );
 
-        if (!estaEmTurno || !inicioTurnoMs) {
+        if (!temCondutorOuTurnoAtivo) {
           polylineGroupRef.current.clearLayers();
           return;
         }
 
-        // 2. Se há turno ativo em andamento, busca apenas os pontos gravados HOJE durante esta sessão
+        // Busca os pontos de hoje da viatura sem filtros rígidos de fuso ou início
         const historico = await d1Api.getHistorico(veiculoSelecionadoId, undefined, 'hoje');
         const coordenadas: [number, number][] = [];
 
@@ -511,20 +521,12 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
             const lat = Number(p.latitude);
             const lng = Number(p.longitude);
             if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
-              // Descarta estritamente qualquer ponto registrado antes da abertura do turno atual
-              const dataPonto = p.data_hora_gps || p.data_hora;
-              if (dataPonto) {
-                const pontoMs = new Date(dataPonto).getTime();
-                if (!isNaN(pontoMs) && pontoMs < inicioTurnoMs - 5000) {
-                  return;
-                }
-              }
               coordenadas.push([lat, lng]);
             }
           });
         }
 
-        // 3. Conecta a posição instantânea atual do veículo se houver pelo menos 1 ponto real gravado no turno
+        // Conecta a posição instantânea atual do veículo se houver pelo menos 1 coordenada registrada
         if (vAtual && coordenadas.length > 0) {
           const latAtual = Number(vAtual.ultima_latitude);
           const lngAtual = Number(vAtual.ultima_longitude);
@@ -536,10 +538,10 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
           }
         }
 
-        polylineGroupRef.current.clearLayers();
-
-        // 4. Só desenha a rota no CCO se houver pelo menos 2 pontos de deslocamento real no turno atual
+        // Se houver 2 ou mais coordenadas, desenhe a polilinha azul e o marcador de partida imediatamente:
         if (coordenadas.length >= 2) {
+          polylineGroupRef.current.clearLayers();
+
           // Glow de fundo
           L.polyline(coordenadas, {
             color: '#38bdf8',
@@ -549,7 +551,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
             lineJoin: 'round'
           }).addTo(polylineGroupRef.current);
 
-          // Linha principal do trajeto ao vivo
+          // Polilinha azul da rota
           L.polyline(coordenadas, {
             color: '#0284c7',
             weight: 4,
@@ -558,15 +560,17 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
             lineJoin: 'round'
           }).addTo(polylineGroupRef.current);
 
-          // Ponto de partida do turno
+          // Marcador de partida do turno
           L.circleMarker(coordenadas[0], {
-            radius: 5,
+            radius: 6,
             color: '#10b981',
             fillColor: '#10b981',
             fillOpacity: 1,
             weight: 2
-          }).bindTooltip('Início do Turno', { permanent: false, direction: 'top' })
+          }).bindTooltip('Ponto de Partida', { permanent: false, direction: 'top' })
             .addTo(polylineGroupRef.current);
+        } else {
+          polylineGroupRef.current.clearLayers();
         }
       } catch (err) {
         console.warn('[MapaCCO] Erro ao carregar trajeto da viatura:', err);

@@ -11,6 +11,7 @@ export type StatusOperacionalVeiculo =
   | 'em_transito' 
   | 'parado_ligado' 
   | 'desligado' 
+  | 'disponivel'
   | 'em_manutencao' 
   | 'sem_comunicacao';
 

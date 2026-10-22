@@ -16,6 +16,7 @@ import {
   PontoOfflineFila,
   TipoFonteRastreamento,
   FonteDadoPosicao,
+  StatusOperacionalVeiculo,
   SessaoViatura,
   MODULOS_SISTEMA
 } from '../types';
@@ -653,11 +654,13 @@ class LocalD1Database {
   finalizarTurno(veiculoId: string | number): Veiculo | null {
     const v = this.veiculos.find(veic => String(veic.id) === String(veiculoId));
     if (v) {
+      v.motorista_id = null;
       v.motorista_ativo_id = null;
       v.motorista_ativo_nome = null;
       v.device_uuid_ativo = null;
       v.turno_iniciado_em = null;
-      v.status_operacional = 'desligado';
+      v.status_operacional = 'disponivel';
+      v.status = 'ativo';
       v.ultima_ignicao = 0;
       v.ultima_velocidade = 0;
       this.save('frotas360_veiculos_v2', this.veiculos);
@@ -1766,10 +1769,17 @@ export class D1ApiClient {
       try {
         const sql = `
           UPDATE veiculos SET 
-            status_operacional = 'desligado', 
+            motorista_id = NULL,
+            motorista_padrao_id = NULL,
+            motorista_ativo_id = NULL,
+            motorista_ativo_nome = NULL,
+            turno_iniciado_em = NULL,
+            status_operacional = 'disponivel', 
+            status = 'ativo',
             ultima_ignicao = 0,
             ultima_velocidade = 0,
-            ultima_atualizacao = datetime('now')
+            ultima_atualizacao = datetime('now'),
+            sincronizado_em = datetime('now')
           WHERE id = ?;
         `;
         await this.executeD1Http(sql, [String(veiculoId)]);
@@ -3137,7 +3147,7 @@ export class D1ApiClient {
     velocidade: number;
     rumo?: number;
     ignicao?: number;
-    status_operacional?: 'em_transito' | 'parado_ligado' | 'desligado';
+    status_operacional?: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | StatusOperacionalVeiculo;
     gravar_historico?: boolean;
   }): Promise<boolean> {
     const {
@@ -3268,10 +3278,17 @@ export class D1ApiClient {
   ): Promise<boolean> {
     const sqlVeiculo = `
       UPDATE veiculos SET
+        motorista_id = NULL,
+        motorista_padrao_id = NULL,
+        motorista_ativo_id = NULL,
+        motorista_ativo_nome = NULL,
+        turno_iniciado_em = NULL,
         ultima_ignicao = 0,
-        status_operacional = 'desligado',
         ultima_velocidade = 0,
-        ultima_atualizacao = datetime('now')
+        status_operacional = 'disponivel',
+        status = 'ativo',
+        ultima_atualizacao = datetime('now'),
+        sincronizado_em = datetime('now')
       WHERE id = ?;
     `;
 

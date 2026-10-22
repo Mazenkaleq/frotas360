@@ -96,8 +96,41 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
 
   const ignicaoLigada = veiculo.ultima_ignicao === 1 || veiculo.ultima_ignicao === true || String(veiculo.ultima_ignicao) === '1';
 
-  // 3. Regra Crítica CCO: se ultima_atualizacao for menor que 3 minutos e ultima_ignicao == 1,
-  // renderize o badge como 🟢 EM TRÂNSITO (ONLINE)
+  // 3. Status Operacional Disponível (Viatura liberada / sem condutor ativo)
+  if (veiculo.status_operacional === 'disponivel') {
+    return {
+      status: 'online',
+      label: 'DISPONÍVEL (LIVRE)',
+      corTexto: 'text-sky-400',
+      corBg: 'bg-sky-500/15',
+      corBorda: 'border-sky-500/40',
+      corPonto: 'bg-sky-400',
+      ultimaColetaTexto,
+      minutosAtras,
+      fonte,
+      badgeFonte,
+      tipoRastreamento
+    };
+  }
+
+  // 4. Parado Ligado em tempo real
+  if (veiculo.status_operacional === 'parado_ligado' && minutosAtras <= 3) {
+    return {
+      status: 'online',
+      label: 'PARADO LIGADO',
+      corTexto: 'text-amber-400',
+      corBg: 'bg-amber-500/15',
+      corBorda: 'border-amber-500/40',
+      corPonto: 'bg-amber-400',
+      ultimaColetaTexto: 'Sinal em tempo real',
+      minutosAtras,
+      fonte,
+      badgeFonte,
+      tipoRastreamento
+    };
+  }
+
+  // 5. Em Trânsito em tempo real
   if (minutosAtras <= 3 && ignicaoLigada) {
     return {
       status: 'online',
@@ -114,7 +147,7 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
     };
   }
 
-  // 4. Regra de Ausência de Sinal (> 3 min)
+  // 6. Regra de Ausência de Sinal (> 3 min)
   if (minutosAtras > 3 || veiculo.status_operacional === 'sem_comunicacao') {
     return {
       status: 'sem_sinal',

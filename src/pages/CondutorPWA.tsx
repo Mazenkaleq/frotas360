@@ -106,6 +106,7 @@ export const CondutorPWA: React.FC = () => {
   const ultimaPosicaoGravadaRef = useRef<{ lat: number; lng: number } | null>(null);
   const ultimoEnvioD1TimeRef = useRef<number>(0);
   const ultimaGravacaoHistoricoTimeRef = useRef<number>(0);
+  const ultimoHeadingGravadoRef = useRef<number | null>(null);
 
   // 1. Escuta do evento nativo beforeinstallprompt
   useEffect(() => {
@@ -269,7 +270,7 @@ export const CondutorPWA: React.FC = () => {
         // 1. Atualiza a velocidade instantânea no ecrã do telemóvel imediatamente (alta reatividade)
         setVelocidade(velKmH);
 
-        const statusOperacional = velKmH >= velMinimaConfig ? 'em_transito' : 'parado_ligado';
+        const statusOperacional = velKmH >= 2 ? 'em_transito' : 'parado_ligado';
 
         // Atualiza a viatura ativa na memória da tela para refletir velocidade, coordenadas e status
         setVeiculoAtivo(prev => prev ? {
@@ -296,15 +297,22 @@ export const CondutorPWA: React.FC = () => {
           distanciaMetros = 999; // Primeiro ponto do turno
         }
 
+        // Detecção de Curvas (Alinhamento Viário nas Ruas):
+        const variacaoRumo = Math.abs((heading || 0) - (ultimoHeadingGravadoRef.current || 0));
+        const fezCurva = variacaoRumo >= 15 && variacaoRumo <= 345;
+
         // Condição de gravação em historico_posicoes:
         // - Exige velocidade real igual ou superior ao corte configurado (elimina jitter do GPS estacionário)
-        // - Throttling em movimento: no máximo 1 inserção a cada 3 segundos (ou se deslocamento >= 15 metros)
+        // - Grava no histórico se:
+        //   1. Fez curva (fezCurva === true), OU
+        //   2. Percorreu mais de 15 metros, OU
+        //   3. Já se passaram 3 segundos em velocidade >= 3 km/h
         const tempoDesdeUltimaGravacao = agora - (ultimaGravacaoHistoricoTimeRef.current || 0);
         const emDeslocamentoReal = velKmH >= velMinimaConfig;
 
         let deveGravarHistorico = false;
         if (emDeslocamentoReal) {
-          if (!ultimaPosicaoGravadaRef.current || tempoDesdeUltimaGravacao >= 3000 || distanciaMetros >= 15) {
+          if (!ultimaPosicaoGravadaRef.current || fezCurva || distanciaMetros >= 15 || tempoDesdeUltimaGravacao >= 3000) {
             deveGravarHistorico = true;
           }
         }
@@ -320,6 +328,7 @@ export const CondutorPWA: React.FC = () => {
           if (deveGravarHistorico) {
             ultimaGravacaoHistoricoTimeRef.current = agora;
             ultimaPosicaoGravadaRef.current = { lat: latitude, lng: longitude };
+            ultimoHeadingGravadoRef.current = heading || 0;
           }
 
           try {
@@ -628,6 +637,7 @@ export const CondutorPWA: React.FC = () => {
       ultimaPosicaoGravadaRef.current = null;
       ultimaGravacaoHistoricoTimeRef.current = 0;
       ultimoEnvioD1TimeRef.current = Date.now();
+      ultimoHeadingGravadoRef.current = heading || 0;
 
       // Atualiza apenas a tabela 'veiculos' para o CCO saber que o motorista assumiu (sem gravar histórico inicial com carro parado)
       await d1Api.enviarTelemetriaPosicao({
@@ -703,21 +713,20 @@ export const CondutorPWA: React.FC = () => {
         console.warn('[CondutorPWA] Mantendo última posição GPS conhecida:', e);
       }
 
-      // 2. Gravar Obrigatoriamente a Coordenada Final ao Encerrar Turno
-      // Force o registro do ponto final na tabela historico_posicoes (mesmo com velocidade 0)
-      // antes de fechar a sessão, garantindo que o ponto 'B' termine exatamente onde o motorista estacionou:
+      // 2. Gravar Obrigatoriamente a Coordenada Final ao Encerrar Turno / Liberar Carro
+      // Envie imediatamente o pacote de liberação:
       try {
         await d1Api.enviarTelemetriaPosicao({
           veiculo_id: veiculoAtivo.id,
           tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
-          motorista_id: motorista.id,
+          motorista_id: null,
           latitude: latFinal,
           longitude: lngFinal,
           velocidade: 0,
-          rumo: veiculoAtivo.ultimo_rumo || 0,
+          rumo: 0,
           ignicao: 0,
-          status_operacional: 'desligado',
-          gravar_historico: true // <-- Garante que o ponto final B feche no local exato
+          status_operacional: 'disponivel',
+          gravar_historico: true
         });
       } catch (e) {
         console.warn('[CondutorPWA] Falha ao enviar ponto final de telemetria:', e);
@@ -761,6 +770,7 @@ export const CondutorPWA: React.FC = () => {
       ultimaPosicaoGravadaRef.current = null;
       ultimaGravacaoHistoricoTimeRef.current = 0;
       ultimoEnvioD1TimeRef.current = 0;
+      ultimoHeadingGravadoRef.current = null;
       setSessaoAtiva(null);
       setVeiculoAtivo(null);
     } catch (err: any) {

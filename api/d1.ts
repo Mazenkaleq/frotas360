@@ -132,10 +132,17 @@ export default async function handler(req: Request) {
 
       const sqlVeiculo = `
         UPDATE veiculos SET
+          motorista_id = NULL,
+          motorista_padrao_id = NULL,
+          motorista_ativo_id = NULL,
+          motorista_ativo_nome = NULL,
+          turno_iniciado_em = NULL,
           ultima_ignicao = 0,
-          status_operacional = 'desligado',
           ultima_velocidade = 0,
-          ultima_atualizacao = datetime('now')
+          status_operacional = 'disponivel',
+          status = 'ativo',
+          ultima_atualizacao = datetime('now'),
+          sincronizado_em = datetime('now')
         WHERE id = ?;
       `;
       const paramsVeiculo = [String(veiculo_id)];
