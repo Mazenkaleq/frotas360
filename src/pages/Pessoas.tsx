@@ -19,13 +19,16 @@ import {
   Search,
   Power,
   Key,
-  QrCode
+  QrCode,
+  Camera,
+  Upload
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { d1Api } from '../services/d1Api';
 import { Motorista, Usuario, UnidadeDepartamento } from '../types';
 import { CadastrarUsuarioModal } from '../components/CadastrarUsuarioModal';
 import { QRCodeMotoristaModal } from '../components/QRCodeMotoristaModal';
+import { compressImage } from '../utils/imageCompressor';
 
 export const Pessoas: React.FC = () => {
   const { 
@@ -71,6 +74,7 @@ export const Pessoas: React.FC = () => {
   const [motRfid, setMotRfid] = useState('');
   const [motTelefone, setMotTelefone] = useState('');
   const [motDepartamentoId, setMotDepartamentoId] = useState('');
+  const [motFotoUrl, setMotFotoUrl] = useState('');
 
   // Feedback
   const [salvando, setSalvando] = useState(false);
@@ -119,6 +123,7 @@ export const Pessoas: React.FC = () => {
     setMotRfid(`RFID-${Date.now().toString().slice(-4)}`);
     setMotTelefone('');
     setMotDepartamentoId('');
+    setMotFotoUrl('');
     setErro(null);
     setModalMotoristaAberto(true);
   };
@@ -133,6 +138,7 @@ export const Pessoas: React.FC = () => {
     setMotRfid(mot.rfid_tag);
     setMotTelefone(mot.telefone);
     setMotDepartamentoId(mot.departamento_id ? String(mot.departamento_id) : '');
+    setMotFotoUrl(mot.foto_url || '');
     setErro(null);
     setModalMotoristaAberto(true);
   };
@@ -159,7 +165,8 @@ export const Pessoas: React.FC = () => {
           cnh_validade: motCnhValidade,
           rfid_tag: motRfid.trim() || `RFID-${Date.now().toString().slice(-4)}`,
           telefone: motTelefone.trim() || '(11) 98765-4321',
-          departamento_id: motDepartamentoId || null
+          departamento_id: motDepartamentoId || null,
+          foto_url: motFotoUrl || ''
         });
         setSucesso(`Motorista "${motNome}" atualizado com sucesso no Cloudflare D1!`);
       } else {
@@ -177,7 +184,8 @@ export const Pessoas: React.FC = () => {
           cnh_validade: motCnhValidade,
           rfid_tag: motRfid.trim() || `RFID-${Date.now().toString().slice(-4)}`,
           telefone: motTelefone.trim() || '(11) 98765-4321',
-          status: 'ativo'
+          status: 'ativo',
+          foto_url: motFotoUrl || undefined
         });
         setSucesso(`Motorista "${novo.nome}" cadastrado com sucesso no Cloudflare D1!`);
       }
@@ -447,19 +455,32 @@ export const Pessoas: React.FC = () => {
                     className="bg-slate-900/70 p-5 rounded-2xl border border-slate-800 hover:border-slate-700 transition-all shadow-xl space-y-4 flex flex-col justify-between"
                   >
                     <div>
-                      <div className="flex items-start justify-between">
-                        <div>
-                          <h3 className="font-bold text-white text-base leading-tight">{m.nome}</h3>
-                          <span className="text-xs text-slate-400 font-mono">CPF: {m.cpf}</span>
-                          {depVinculado && (
-                            <div className="mt-1">
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-400 border border-sky-500/30 font-mono">
-                                🏛️ {depVinculado.sigla}
-                              </span>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          {m.foto_url ? (
+                            <img
+                              src={m.foto_url}
+                              alt={m.nome}
+                              className="w-12 h-12 rounded-full object-cover border-2 border-emerald-400/80 shadow-md flex-shrink-0"
+                            />
+                          ) : (
+                            <div className="w-12 h-12 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-sky-400 flex-shrink-0">
+                              <UserCheck className="w-6 h-6" />
                             </div>
                           )}
+                          <div>
+                            <h3 className="font-bold text-white text-base leading-tight">{m.nome}</h3>
+                            <span className="text-xs text-slate-400 font-mono">CPF: {m.cpf}</span>
+                            {depVinculado && (
+                              <div className="mt-1">
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-400 border border-sky-500/30 font-mono">
+                                  🏛️ {depVinculado.sigla}
+                                </span>
+                              </div>
+                            )}
+                          </div>
                         </div>
-                        <div className="w-9 h-9 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-bold text-sky-400 text-xs">
+                        <div className="w-9 h-9 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-bold text-sky-400 text-xs flex-shrink-0">
                           {m.cnh_categoria}
                         </div>
                       </div>
@@ -717,9 +738,10 @@ export const Pessoas: React.FC = () => {
       {/* MODAL: MOTORISTA (NOVO / EDITAR)                              */}
       {/* ============================================================== */}
       {modalMotoristaAberto && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-lg overflow-hidden shadow-2xl my-6 animate-scaleUp">
-            <div className="flex items-center justify-between p-6 border-b border-slate-800 bg-slate-950/80">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 sm:p-6 overflow-hidden">
+          <div className="bg-slate-900 border border-slate-700/80 rounded-3xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-scaleUp">
+            {/* Header Fixo */}
+            <div className="flex items-center justify-between p-5 sm:p-6 border-b border-slate-800 bg-slate-950/90 flex-shrink-0">
               <div className="flex items-center gap-2.5">
                 <UserCheck className="w-5 h-5 text-emerald-400" />
                 <h3 className="text-base font-bold text-white">
@@ -728,20 +750,80 @@ export const Pessoas: React.FC = () => {
               </div>
               <button
                 onClick={() => setModalMotoristaAberto(false)}
-                className="text-slate-400 hover:text-white cursor-pointer"
+                className="text-slate-400 hover:text-white p-2 rounded-xl hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {erro && (
-              <div className="mx-6 mt-4 p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-400 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4" />
-                <span>{erro}</span>
-              </div>
-            )}
+            <form onSubmit={handleSalvarMotorista} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+              {erro && (
+                <div className="mx-6 mt-4 p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-400 text-xs flex items-center gap-2 flex-shrink-0">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                  <span>{erro}</span>
+                </div>
+              )}
 
-            <form onSubmit={handleSalvarMotorista} className="p-6 space-y-4">
+              {/* Área com Scroll Vertical */}
+              <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
+                {/* Campo de Upload de Foto do Condutor com Pré-visualização Circular */}
+              <div className="flex flex-col sm:flex-row items-center gap-4 p-4 bg-slate-950/80 rounded-2xl border border-slate-800/90 shadow-inner">
+                <div className="relative group flex-shrink-0">
+                  {motFotoUrl ? (
+                    <img
+                      src={motFotoUrl}
+                      alt="Avatar do Condutor"
+                      className="w-20 h-20 rounded-full object-cover border-2 border-emerald-400 shadow-lg shadow-emerald-500/10"
+                    />
+                  ) : (
+                    <div className="w-20 h-20 rounded-full bg-slate-900 border-2 border-dashed border-slate-700 flex flex-col items-center justify-center text-slate-400">
+                      <Camera className="w-7 h-7 text-slate-500 mb-0.5" />
+                      <span className="text-[9px] font-semibold text-slate-500">Sem Foto</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex-1 text-center sm:text-left space-y-2">
+                  <div className="flex items-center gap-2 justify-center sm:justify-start flex-wrap">
+                    <label className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 hover:text-sky-300 text-xs font-semibold rounded-xl border border-sky-500/30 cursor-pointer transition-all shadow-sm">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{motFotoUrl ? 'Trocar Foto' : 'Carregar Foto'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            try {
+                              const compressed = await compressImage(file, { maxWidth: 240, maxHeight: 240, quality: 0.75 });
+                              setMotFotoUrl(compressed);
+                            } catch (err: any) {
+                              setErro('Falha ao processar imagem: ' + (err.message || 'Arquivo inválido'));
+                            }
+                          }
+                        }}
+                      />
+                    </label>
+
+                    {motFotoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setMotFotoUrl('')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 text-xs font-semibold rounded-xl border border-rose-500/20 cursor-pointer transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remover</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Formato quadrado <span className="text-emerald-400 font-semibold">WebP 240x240</span> ultracompacto (8-15 KB), processado via Canvas para persistência direta no D1.
+                  </p>
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">
                   Nome Completo do Condutor *
@@ -864,18 +946,21 @@ export const Pessoas: React.FC = () => {
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
+              </div>
+
+              {/* Rodapé Fixo */}
+              <div className="flex items-center justify-end gap-3 p-4 sm:p-5 border-t border-slate-800 bg-slate-950/90 flex-shrink-0">
                 <button
                   type="button"
                   onClick={() => setModalMotoristaAberto(false)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-white cursor-pointer"
+                  className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-white rounded-xl transition-colors cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={salvando}
-                  className="px-5 py-2 bg-brand-primary hover:bg-brand-primary-hover text-white text-xs font-bold rounded-xl shadow-lg transition-all cursor-pointer"
+                  className="px-5 py-2.5 bg-brand-primary hover:bg-brand-primary-hover text-white text-xs font-bold rounded-xl shadow-lg transition-all cursor-pointer flex items-center gap-2"
                 >
                   {salvando ? 'Gravando no D1...' : (motEditando ? 'Salvar Alterações' : 'Cadastrar Condutor')}
                 </button>

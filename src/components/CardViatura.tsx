@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { 
   Truck, 
   Key, 
@@ -20,6 +20,7 @@ import {
   Pencil
 } from 'lucide-react';
 import { Veiculo } from '../types';
+import { useStore } from '../store/useStore';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
 
@@ -100,64 +101,99 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
     return `${minutos} min`;
   }, [veiculo.turno_iniciado_em, (veiculo as any).sessao_iniciada_em, (veiculo as any).iniciado_em]);
 
+  const { motoristas } = useStore();
+  const [lightbox, setLightbox] = useState<{ tipo: 'condutor' | 'veiculo' } | null>(null);
+
+  // Resolução dinâmica e reativa do motorista ativo (via polling de motorista_ativo_id ou motorista_id)
+  const motoristaAtivo = useMemo(() => {
+    const motId = veiculo.motorista_ativo_id || veiculo.motorista_id || veiculo.motorista?.id;
+    if (!motId) return veiculo.motorista || null;
+    const match = motoristas.find(m => String(m.id) === String(motId));
+    return match || veiculo.motorista || null;
+  }, [veiculo.motorista_ativo_id, veiculo.motorista_id, veiculo.motorista, motoristas]);
+
+  const condutorNome = veiculo.motorista_ativo_nome || motoristaAtivo?.nome || 'Viatura Livre (Uso Compartilhado)';
+  const condutorFoto = motoristaAtivo?.foto_url;
+
   return (
     <div
       className={`w-80 md:w-96 bg-slate-950/92 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-2xl p-4 transition-all duration-300 ${
         modoTelao ? 'scale-110 origin-top-left border-sky-500/40 bg-slate-950/96' : ''
       } ${className}`}
     >
-      {/* Header do Card com Número de Patrimônio, Badges e Botão Fechar */}
-      <div className="flex items-start justify-between pb-3 border-b border-slate-800">
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-mono text-lg font-black text-white tracking-wider">
-              {veiculo.placa} - {veiculo.modelo}
-            </span>
-            <span
-              className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase border ${
-                veiculo.status_operacional === 'em_transito'
-                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                  : veiculo.status_operacional === 'parado_ligado'
-                  ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                  : veiculo.status_operacional === 'sem_comunicacao'
-                  ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
-                  : 'bg-slate-800 text-slate-400 border-slate-700'
-              }`}
-            >
-              {veiculo.status_operacional === 'em_transito' ? 'Em Trânsito' :
-               veiculo.status_operacional === 'parado_ligado' ? 'Parado Ligado' :
-               veiculo.status_operacional === 'sem_comunicacao' ? 'Sem Comunicação' : 'Desligado'}
-            </span>
+      {/* Header do Card com Miniatura da Viatura (42x42px), Dados e Badges */}
+      <div className="flex items-start justify-between pb-3 border-b border-slate-800 gap-2">
+        <div className="flex items-start gap-2.5">
+          {/* Miniatura do Veículo (42x42px arredondada) */}
+          <div
+            onClick={() => setLightbox({ tipo: 'veiculo' })}
+            className="w-[42px] h-[42px] rounded-xl overflow-hidden bg-slate-900 border border-slate-700/80 hover:border-sky-400/80 transition-all cursor-pointer flex-shrink-0 flex items-center justify-center group shadow-md"
+            title="Clique para ampliar detalhes da viatura"
+          >
+            {veiculo.foto_url ? (
+              <img
+                src={veiculo.foto_url}
+                alt={`${veiculo.marca} ${veiculo.modelo}`}
+                className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
+              />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center bg-slate-900 text-sky-400 group-hover:text-sky-300">
+                <Truck className="w-5 h-5" />
+              </div>
+            )}
           </div>
 
-          {/* Badges de Rastreamento Híbrido: Fonte & Status Real de Conexão */}
-          <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30">
-              {statusInfo.badgeFonte}
-            </span>
-
-            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border flex items-center gap-1 ${statusInfo.corBg} ${statusInfo.corTexto} ${statusInfo.corBorda}`}>
-              <span className={`w-1.5 h-1.5 rounded-full ${statusInfo.corPonto}`} />
-              {statusInfo.label}
-            </span>
-          </div>
-
-          {/* Exibição do Número de Patrimônio Público */}
-          {veiculo.numero_patrimonio && (
-            <div className="flex items-center gap-1.5 mt-1.5">
-              <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 px-1.5 py-0.2 rounded border border-amber-500/20">
-                🏛️ {veiculo.numero_patrimonio}
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-mono text-base md:text-lg font-black text-white tracking-wider">
+                {veiculo.placa} - {veiculo.modelo}
               </span>
-              {veiculo.departamento && (
-                <span className="text-[10px] font-bold text-sky-400 bg-sky-500/10 px-1.5 py-0.2 rounded border border-sky-500/20">
-                  {veiculo.departamento.sigla}
-                </span>
-              )}
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase border ${
+                  veiculo.status_operacional === 'em_transito'
+                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                    : veiculo.status_operacional === 'parado_ligado'
+                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                    : veiculo.status_operacional === 'sem_comunicacao'
+                    ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                {veiculo.status_operacional === 'em_transito' ? 'Em Trânsito' :
+                 veiculo.status_operacional === 'parado_ligado' ? 'Parado Ligado' :
+                 veiculo.status_operacional === 'sem_comunicacao' ? 'Sem Comunicação' : 'Desligado'}
+              </span>
             </div>
-          )}
 
-          <div className="text-xs text-slate-400 mt-1">
-            {veiculo.marca} ({veiculo.ano})
+            {/* Badges de Rastreamento Híbrido: Fonte & Status Real de Conexão */}
+            <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                {statusInfo.badgeFonte}
+              </span>
+
+              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border flex items-center gap-1 ${statusInfo.corBg} ${statusInfo.corTexto} ${statusInfo.corBorda}`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${statusInfo.corPonto}`} />
+                {statusInfo.label}
+              </span>
+            </div>
+
+            {/* Exibição do Número de Patrimônio Público */}
+            {veiculo.numero_patrimonio && (
+              <div className="flex items-center gap-1.5 mt-1.5">
+                <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 px-1.5 py-0.2 rounded border border-amber-500/20">
+                  🏛️ {veiculo.numero_patrimonio}
+                </span>
+                {veiculo.departamento && (
+                  <span className="text-[10px] font-bold text-sky-400 bg-sky-500/10 px-1.5 py-0.2 rounded border border-sky-500/20">
+                    {veiculo.departamento.sigla}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="text-xs text-slate-400 mt-1">
+              {veiculo.marca} ({veiculo.ano})
+            </div>
           </div>
         </div>
 
@@ -215,10 +251,28 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
         </div>
       )}
 
-      {/* Condutor Atual Ativo */}
+      {/* Condutor Atual Ativo com Miniatura Circular (36x36px) */}
       <div className="flex items-center justify-between py-2 border-b border-slate-800/80 text-xs">
-        <div className="flex items-center gap-2 text-slate-300">
-          <UserCheck className="w-4 h-4 text-sky-400" />
+        <div className="flex items-center gap-2.5 text-slate-300">
+          {/* Miniatura Circular do Condutor (36x36px com borda ciano/esmeralda) */}
+          <div
+            onClick={() => setLightbox({ tipo: 'condutor' })}
+            className="w-9 h-9 rounded-full overflow-hidden bg-slate-900 border-2 border-emerald-400/80 hover:border-cyan-400 transition-all cursor-pointer flex-shrink-0 flex items-center justify-center shadow-md group"
+            title="Clique para ampliar detalhes do condutor"
+          >
+            {condutorFoto ? (
+              <img
+                src={condutorFoto}
+                alt={condutorNome}
+                className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
+              />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center bg-slate-800 text-sky-400">
+                <UserCheck className="w-4 h-4" />
+              </div>
+            )}
+          </div>
+
           <div>
             <span className="text-[10px] text-slate-400 block font-medium">Condutor Atual:</span>
             <span className="font-bold text-white flex items-center gap-1">
@@ -228,14 +282,14 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
                   <span className="text-emerald-300">{veiculo.motorista_ativo_nome}</span>
                 </>
               ) : (
-                veiculo.motorista?.nome || 'Viatura Livre (Uso Compartilhado)'
+                condutorNome
               )}
             </span>
           </div>
         </div>
-        {veiculo.motorista && (
+        {motoristaAtivo?.cnh_categoria && (
           <span className="font-mono text-[11px] text-slate-500">
-            CNH {veiculo.motorista.cnh_categoria || 'D'}
+            CNH {motoristaAtivo.cnh_categoria}
           </span>
         )}
       </div>
@@ -583,6 +637,131 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
           </div>
         )}
       </div>
+
+      {/* Lightbox / Zoom Modal com Detalhes Ampliados */}
+      {lightbox && (
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 animate-fadeIn"
+          onClick={() => setLightbox(null)}
+        >
+          <div 
+            className="bg-slate-900 border border-slate-700/80 rounded-3xl p-6 max-w-sm w-full shadow-2xl relative space-y-4 animate-scaleUp"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                {lightbox.tipo === 'condutor' ? (
+                  <>
+                    <UserCheck className="w-4 h-4 text-emerald-400" />
+                    <span>Ficha do Condutor</span>
+                  </>
+                ) : (
+                  <>
+                    <Truck className="w-4 h-4 text-sky-400" />
+                    <span>Ficha da Viatura</span>
+                  </>
+                )}
+              </span>
+              <button
+                onClick={() => setLightbox(null)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {lightbox.tipo === 'condutor' ? (
+              <div className="space-y-4">
+                <div className="flex justify-center">
+                  {condutorFoto ? (
+                    <img
+                      src={condutorFoto}
+                      alt={condutorNome}
+                      className="w-40 h-40 rounded-full object-cover border-4 border-emerald-400/90 shadow-2xl shadow-emerald-500/20"
+                    />
+                  ) : (
+                    <div className="w-40 h-40 rounded-full bg-slate-800 border-4 border-slate-700 flex flex-col items-center justify-center text-slate-400">
+                      <UserCheck className="w-16 h-16 text-slate-500 mb-2" />
+                      <span className="text-xs text-slate-500">Foto não cadastrada</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-slate-950/80 rounded-2xl p-4 border border-slate-800 space-y-2.5 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Nome:</span>
+                    <span className="font-bold text-white text-right">{motoristaAtivo?.nome || condutorNome}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">CPF:</span>
+                    <span className="font-mono text-slate-200">{motoristaAtivo?.cpf || 'Não informado'}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">CNH:</span>
+                    <span className="font-mono text-slate-200">
+                      {motoristaAtivo?.cnh_numero ? `${motoristaAtivo.cnh_numero} (Cat. ${motoristaAtivo.cnh_categoria || 'D'})` : 'Não informada'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Lotação / Órgão:</span>
+                    <span className="font-semibold text-sky-400 text-right">
+                      {motoristaAtivo?.departamento_sigla || motoristaAtivo?.departamento_nome || veiculo.departamento?.sigla || 'Frota Geral'}
+                    </span>
+                  </div>
+                  {motoristaAtivo?.telefone && (
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Telefone:</span>
+                      <span className="font-mono text-slate-200">{motoristaAtivo.telefone}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex justify-center">
+                  {veiculo.foto_url ? (
+                    <img
+                      src={veiculo.foto_url}
+                      alt={veiculo.modelo}
+                      className="w-full h-44 rounded-2xl object-cover border-2 border-sky-400 shadow-2xl shadow-sky-500/20"
+                    />
+                  ) : (
+                    <div className="w-full h-44 rounded-2xl bg-slate-950 border-2 border-dashed border-slate-800 flex flex-col items-center justify-center text-slate-500">
+                      <Truck className="w-16 h-16 mb-2 text-slate-600" />
+                      <span className="text-xs">Foto da viatura não cadastrada</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-slate-950/80 rounded-2xl p-4 border border-slate-800 space-y-2.5 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Placa:</span>
+                    <span className="font-mono font-bold text-white text-sm">{veiculo.placa}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Modelo / Marca:</span>
+                    <span className="font-semibold text-slate-200">{veiculo.marca} {veiculo.modelo} ({veiculo.ano})</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Chassi:</span>
+                    <span className="font-mono text-slate-200">{veiculo.chassi || 'Não informado'}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Órgão / Secretaria:</span>
+                    <span className="font-semibold text-sky-400">
+                      {veiculo.departamento?.nome || (veiculo.numero_patrimonio ? `Patrimônio: ${veiculo.numero_patrimonio}` : 'Geral')}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Combustível:</span>
+                    <span className="text-slate-200">{veiculo.tipo_combustivel}</span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

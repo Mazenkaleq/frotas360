@@ -844,6 +844,7 @@ class LocalD1Database {
       telefone: motoristaData.telefone || '',
       token_acesso: motoristaData.token_acesso || `tok-${id}`,
       status: 'ativo',
+      foto_url: motoristaData.foto_url || undefined,
       criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
     };
     const idx = this.motoristas.findIndex(m => String(m.id) === String(novo.id));
@@ -1432,6 +1433,7 @@ export class D1ApiClient {
               velocidade_minima_rastreio: r.velocidade_minima_rastreio != null 
                 ? Number(r.velocidade_minima_rastreio) 
                 : (Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${r.id}`) : null) || 3.0),
+              foto_url: r.foto_url || undefined,
               departamento: dep,
               motorista: mot,
               dispositivo: disp
@@ -1504,8 +1506,8 @@ export class D1ApiClient {
             status_operacional, status, odometro_km, odometro_atual_km, tipo_fonte_rastreamento, fonte_dado, precisao_gps,
             capturado_em, sincronizado_em, criado_em, ultima_atualizacao,
             ultima_latitude, ultima_longitude, ultima_velocidade, ultimo_rumo, ultima_ignicao,
-            ultima_temperatura_motor, ultimo_rpm, ultima_tensao_bateria, dispositivo_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parado_ligado', 'ativo', ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now'), 'Agora', ?, ?, 0, 0, 1, ?, ?, ?, ?);
+            ultima_temperatura_motor, ultimo_rpm, ultima_tensao_bateria, dispositivo_id, foto_url
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parado_ligado', 'ativo', ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now'), 'Agora', ?, ?, 0, 0, 1, ?, ?, ?, ?, ?);
         `,
         params: [
           veicId, tid, departamentoId, motoristaId, motoristaId, placa, chassi, marca, modelo,
@@ -1516,7 +1518,8 @@ export class D1ApiClient {
           tipoFonte === 'celular' ? null : 84,
           tipoFonte === 'celular' ? null : 700,
           tipoFonte === 'celular' ? null : 14.2,
-          dispositivoId
+          dispositivoId,
+          veiculoData.foto_url || null
         ]
       });
 
@@ -1577,7 +1580,8 @@ export class D1ApiClient {
       capturado_em: new Date().toISOString(),
       sincronizado_em: new Date().toISOString(),
       ultima_atualizacao: 'Agora',
-      velocidade_minima_rastreio: Number(veiculoData.velocidade_minima_rastreio) || 3.0
+      velocidade_minima_rastreio: Number(veiculoData.velocidade_minima_rastreio) || 3.0,
+      foto_url: veiculoData.foto_url || undefined
     };
 
     if (typeof localStorage !== 'undefined') {
@@ -1618,6 +1622,7 @@ export class D1ApiClient {
           tipo_combustivel = ?, numero_patrimonio = ?, patrimonio_numero = ?,
           departamento_id = ?, motorista_id = ?, motorista_padrao_id = ?,
           tipo_fonte_rastreamento = ?, fonte_dado = ?, dispositivo_id = COALESCE(?, dispositivo_id, 'celular'),
+          foto_url = CASE WHEN ? = 1 THEN ? ELSE foto_url END,
           status = 'ativo',
           sincronizado_em = datetime('now')
         WHERE id = ?;
@@ -1638,6 +1643,8 @@ export class D1ApiClient {
         tipoFonte,
         fonteDado,
         dispositivoId,
+        veiculoData.foto_url !== undefined ? 1 : 0,
+        veiculoData.foto_url || null,
         id
       ]);
       if (!res.success) {
@@ -2086,6 +2093,7 @@ export class D1ApiClient {
             telefone: r.telefone || '',
             token_acesso: r.token_acesso || r.token || `tok-${r.id}`,
             status: (r.status || (r.ativo ? 'ativo' : 'inativo')) as any,
+            foto_url: r.foto_url || undefined,
             criado_em: r.criado_em || new Date().toISOString()
           }));
           localDb.setMotoristas(mots, tid);
@@ -2127,6 +2135,7 @@ export class D1ApiClient {
       telefone,
       token_acesso: tokenAcesso,
       status: 'ativo',
+      foto_url: motoristaData.foto_url || undefined,
       criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
     };
 
@@ -2134,12 +2143,13 @@ export class D1ApiClient {
       const sql = `
         INSERT OR REPLACE INTO motoristas (
           id, tenant_id, departamento_id, nome, nome_completo, cpf, cnh_numero, cnh,
-          cnh_categoria, categoria_cnh, cnh_validade, rfid_tag, tag_rfid, telefone, token_acesso, ativo, status, criado_em
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'ativo', datetime('now'));
+          cnh_categoria, categoria_cnh, cnh_validade, rfid_tag, tag_rfid, telefone, token_acesso, ativo, status, foto_url, criado_em
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'ativo', ?, datetime('now'));
       `;
       const res = await this.executeD1Http(sql, [
         id, tid, departamentoId, nome, nome, cpf, cnhNumero, cnhNumero,
-        cnhCategoria, cnhCategoria, cnhValidade, rfidTag, rfidTag, telefone, tokenAcesso
+        cnhCategoria, cnhCategoria, cnhValidade, rfidTag, rfidTag, telefone, tokenAcesso,
+        motoristaData.foto_url || null
       ]);
       if (!res.success) {
         throw new Error(`Cloudflare D1: ${res.error}`);
@@ -2180,6 +2190,7 @@ export class D1ApiClient {
             token_acesso: r.token_acesso || t,
             status: (r.status || (r.ativo ? 'ativo' : 'inativo')) as any,
             ativo: r.ativo ?? 1,
+            foto_url: r.foto_url || undefined,
             departamento_nome: r.departamento_nome || '',
             departamento_sigla: r.departamento_sigla || '',
             secretaria_nome: r.departamento_nome || '',
@@ -2371,12 +2382,16 @@ export class D1ApiClient {
         UPDATE motoristas SET 
           nome = ?, nome_completo = ?, cpf = ?, cnh_numero = ?, cnh = ?,
           cnh_categoria = ?, categoria_cnh = ?, cnh_validade = ?, rfid_tag = ?,
-          tag_rfid = ?, telefone = ?, departamento_id = ?
+          tag_rfid = ?, telefone = ?, departamento_id = ?,
+          foto_url = CASE WHEN ? = 1 THEN ? ELSE foto_url END
         WHERE id = ?;
       `;
       const res = await this.executeD1Http(sql, [
         nome, nome, cpf, cnhNumero, cnhNumero, cnhCategoria, cnhCategoria,
-        cnhValidade, rfidTag, rfidTag, telefone, departamentoId, id
+        cnhValidade, rfidTag, rfidTag, telefone, departamentoId,
+        dados.foto_url !== undefined ? 1 : 0,
+        dados.foto_url || null,
+        id
       ]);
       if (!res.success) {
         throw new Error(`Cloudflare D1: ${res.error}`);
@@ -2883,9 +2898,10 @@ export class D1ApiClient {
             ignicao,
             odometro_km,
             data_hora_gps,
-            data_hora_servidor
+            data_hora_servidor,
+            sincronizado_em
           ) VALUES (
-            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now')
+            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now'), datetime('now')
           );`,
           params: [
             tenantId,
@@ -3005,9 +3021,10 @@ export class D1ApiClient {
             ignicao,
             odometro_km,
             data_hora_gps,
-            data_hora_servidor
+            data_hora_servidor,
+            sincronizado_em
           ) VALUES (
-            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now')
+            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now'), datetime('now')
           );
         `;
         const paramsHist = [
@@ -3090,6 +3107,7 @@ export class D1ApiClient {
     rumo?: number;
     ignicao?: number;
     status_operacional?: 'em_transito' | 'parado_ligado' | 'desligado';
+    gravar_historico?: boolean;
   }): Promise<boolean> {
     const {
       veiculo_id,
@@ -3100,8 +3118,13 @@ export class D1ApiClient {
       velocidade = 0,
       rumo = 0,
       ignicao = 1,
-      status_operacional = (velocidade >= 2 ? 'em_transito' : 'parado_ligado')
+      status_operacional = (velocidade >= 2 ? 'em_transito' : 'parado_ligado'),
+      gravar_historico
     } = dados;
+
+    const deveGravarHistorico = gravar_historico !== undefined
+      ? Boolean(gravar_historico)
+      : (Number(velocidade) >= 2);
 
     const sqlVeiculo = `
       UPDATE veiculos SET
@@ -3128,10 +3151,11 @@ export class D1ApiClient {
     const sqlHistorico = `
       INSERT INTO historico_posicoes (
         tenant_id, veiculo_id, dispositivo_id, latitude, longitude,
-        velocidade, rumo, ignicao, data_hora_gps, data_hora_servidor
+        velocidade, rumo, ignicao, data_hora_gps, data_hora_servidor,
+        sincronizado_em
       ) VALUES (
         ?, ?, 'celular', ?, ?,
-        ?, ?, 1, datetime('now'), datetime('now')
+        ?, ?, 1, datetime('now'), datetime('now'), datetime('now')
       );
     `;
     const paramsHistorico = [
@@ -3162,15 +3186,17 @@ export class D1ApiClient {
             velocidade,
             rumo,
             ignicao,
-            status_operacional
+            status_operacional,
+            gravar_historico: deveGravarHistorico
           })
         });
 
         if (!res.ok) {
-          await this.batch([
-            { sql: sqlVeiculo, params: paramsVeiculo },
-            { sql: sqlHistorico, params: paramsHistorico }
-          ]);
+          const batchStmts = [{ sql: sqlVeiculo, params: paramsVeiculo }];
+          if (deveGravarHistorico) {
+            batchStmts.push({ sql: sqlHistorico, params: paramsHistorico });
+          }
+          await this.batch(batchStmts);
         }
       } catch (err) {
         console.warn('[D1 API] Erro ao enviar telemetria posição, mantendo persistência local:', err);
@@ -3178,19 +3204,23 @@ export class D1ApiClient {
     }
 
     localDb.atualizarLocalizacaoVeiculo(veiculo_id, latitude, longitude, velocidade, rumo);
-    const pontoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}`;
-    localDb.adicionarPontoHistorico({
-      id: pontoId,
-      veiculo_id,
-      motorista_id: motorista_id || null,
-      latitude,
-      longitude,
-      velocidade,
-      rumo,
-      ignicao: 1,
-      capturado_em: new Date().toISOString(),
-      fonte_dado: 'celular'
-    });
+
+    // Só adiciona ao histórico local se deve gravar histórico (deslocamento real)
+    if (deveGravarHistorico) {
+      const pontoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}`;
+      localDb.adicionarPontoHistorico({
+        id: pontoId,
+        veiculo_id,
+        motorista_id: motorista_id || null,
+        latitude,
+        longitude,
+        velocidade,
+        rumo,
+        ignicao: 1,
+        capturado_em: new Date().toISOString(),
+        fonte_dado: 'celular'
+      });
+    }
 
     return true;
   }

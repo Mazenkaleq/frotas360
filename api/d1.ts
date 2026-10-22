@@ -59,8 +59,13 @@ export default async function handler(req: Request) {
         velocidade = 0,
         rumo = 0,
         ignicao = 1,
-        status_operacional = (velocidade >= 2 ? 'em_transito' : 'parado_ligado')
+        status_operacional = (velocidade >= 2 ? 'em_transito' : 'parado_ligado'),
+        gravar_historico
       } = body;
+
+      const deveGravarHistorico = gravar_historico !== undefined
+        ? Boolean(gravar_historico)
+        : (Number(velocidade) >= 2);
 
       const sqlVeiculo = `
         UPDATE veiculos SET
@@ -84,30 +89,36 @@ export default async function handler(req: Request) {
         String(veiculo_id)
       ];
 
-      const sqlHistorico = `
-        INSERT INTO historico_posicoes (
-          tenant_id, veiculo_id, dispositivo_id, latitude, longitude,
-          velocidade, rumo, ignicao, data_hora_gps, data_hora_servidor
-        ) VALUES (
-          ?, ?, 'celular', ?, ?,
-          ?, ?, 1, datetime('now'), datetime('now')
-        );
-      `;
-      const paramsHistorico = [
-        tenant_id ? String(tenant_id) : null,
-        String(veiculo_id),
-        Number(latitude),
-        Number(longitude),
-        Number(velocidade),
-        Number(rumo)
+      const queries: Promise<any>[] = [
+        executarNoD1({ sql: sqlVeiculo, params: paramsVeiculo })
       ];
 
-      const [resVeiculo, resHist] = await Promise.all([
-        executarNoD1({ sql: sqlVeiculo, params: paramsVeiculo }),
-        executarNoD1({ sql: sqlHistorico, params: paramsHistorico })
-      ]);
+      // Só insere no histórico se houver deslocamento real ou solicitado (filtro inteligente)
+      if (deveGravarHistorico) {
+        const sqlHistorico = `
+          INSERT INTO historico_posicoes (
+            tenant_id, veiculo_id, dispositivo_id, latitude, longitude,
+            velocidade, rumo, ignicao, data_hora_gps, data_hora_servidor,
+            sincronizado_em
+          ) VALUES (
+            ?, ?, 'celular', ?, ?,
+            ?, ?, 1, datetime('now'), datetime('now'), datetime('now')
+          );
+        `;
+        const paramsHistorico = [
+          tenant_id ? String(tenant_id) : null,
+          String(veiculo_id),
+          Number(latitude),
+          Number(longitude),
+          Number(velocidade),
+          Number(rumo)
+        ];
+        queries.push(executarNoD1({ sql: sqlHistorico, params: paramsHistorico }));
+      }
 
-      return new Response(JSON.stringify({ success: true, result: [resVeiculo, resHist] }), {
+      const results = await Promise.all(queries);
+
+      return new Response(JSON.stringify({ success: true, result: results }), {
         status: 200,
         headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
       });

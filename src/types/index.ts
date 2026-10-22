@@ -190,6 +190,7 @@ export interface Veiculo {
   device_uuid_ativo?: string | null; // UUID do smartphone ativo no turno
   turno_iniciado_em?: string | null; // Data/hora do início da condução
   velocidade_minima_rastreio?: number; // km/h mínima para registrar pontos no histórico (ex: 1.5 a pé, 4.0 veículo)
+  foto_url?: string; // DataURL WebP ou URL da foto da viatura
   
   // Relações resolvidas em tempo de execução
   motorista?: Motorista;

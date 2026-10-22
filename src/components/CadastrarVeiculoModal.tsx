@@ -10,11 +10,15 @@ import {
   Radio, 
   Smartphone, 
   Plus,
-  ShieldCheck
+  ShieldCheck,
+  Camera,
+  Upload,
+  Trash2
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService } from '../services/gpsTrackerService';
+import { compressImage } from '../utils/imageCompressor';
 import { 
   Veiculo, 
   DispositivoRastreador, 
@@ -66,6 +70,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
   const [operadoraChip, setOperadoraChip] = useState('Vivo M2M 4G LTE');
   const [protocolo, setProtocolo] = useState<ProtocoloRastreador>('teltonika');
   const [velocidadeMinima, setVelocidadeMinima] = useState<number>(3.0);
+  const [fotoUrl, setFotoUrl] = useState('');
 
   // Bloco 3: Vínculo do Motorista
   const [motoristaId, setMotoristaId] = useState('');
@@ -92,6 +97,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         setNomeBluetooth(veiculoParaEditar.nome_bluetooth || 'OBDII');
         setUsoCompartilhado(veiculoParaEditar.uso_compartilhado === 1 || veiculoParaEditar.uso_compartilhado === true);
         setVelocidadeMinima(veiculoParaEditar.velocidade_minima_rastreio ?? 3.0);
+        setFotoUrl(veiculoParaEditar.foto_url || '');
         setImei(veiculoParaEditar.dispositivo?.imei || '');
         setModeloHardware(veiculoParaEditar.dispositivo?.modelo_hardware || 'Teltonika FMB920 4G');
         setOperadoraChip(veiculoParaEditar.dispositivo?.operadora || 'Vivo M2M 4G LTE');
@@ -111,6 +117,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         setNomeBluetooth('OBDII');
         setUsoCompartilhado(true);
         setVelocidadeMinima(3.0);
+        setFotoUrl('');
         setImei('');
         setIncluirRastreador(true);
       }
@@ -183,7 +190,8 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         odometro_km: veiculoParaEditar?.odometro_km || 0,
         nome_bluetooth: tipoFonteFinal === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : null,
         uso_compartilhado: usoCompartilhado ? 1 : 0,
-        velocidade_minima_rastreio: Number(velocidadeMinima) || 3.0
+        velocidade_minima_rastreio: Number(velocidadeMinima) || 3.0,
+        foto_url: fotoUrl || undefined
       };
 
       const dispositivoPayload: Partial<DispositivoRastreador> | undefined = incluirRastreador ? {
@@ -209,7 +217,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         await inicializar();
         setSucesso(`Viatura ${veiculoPayload.placa} atualizada com sucesso no D1!`);
         if (onSuccess) {
-          onSuccess({ ...veiculoParaEditar, ...veiculoPayload } as Veiculo);
+          onSuccess({ ...veiculoParaEditar, ...veiculoPayload, foto_url: fotoUrl || undefined } as Veiculo);
         }
         setTimeout(() => {
           onClose();
@@ -247,10 +255,10 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-3xl w-full max-w-3xl overflow-hidden shadow-2xl my-6 animate-scaleUp">
-        {/* Header do Assistente */}
-        <div className="flex items-center justify-between p-6 border-b border-slate-800 bg-slate-950/80">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 sm:p-6 overflow-hidden">
+      <div className="bg-slate-900 border border-slate-700/80 rounded-3xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-scaleUp">
+        {/* Header do Assistente (Fixo no topo) */}
+        <div className="flex items-center justify-between p-5 sm:p-6 border-b border-slate-800 bg-slate-950/90 flex-shrink-0">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-brand-primary/10 border border-brand-primary/30 text-brand-primary">
               <Truck className="w-6 h-6" />
@@ -281,28 +289,88 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
           </button>
         </div>
 
-        {/* Toasts / Feedback */}
-        {sucesso && (
-          <div className="mx-6 mt-4 p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl text-emerald-400 text-xs flex items-center gap-2.5 animate-fadeIn">
-            <CheckCircle2 className="w-5 h-5 flex-shrink-0" />
-            <span className="font-semibold">{sucesso}</span>
-          </div>
-        )}
+        {/* Formulário com Scroll Interno e Rodapé Fixo */}
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+          {/* Toasts / Feedback */}
+          {sucesso && (
+            <div className="mx-6 mt-4 p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl text-emerald-400 text-xs flex items-center gap-2.5 animate-fadeIn flex-shrink-0">
+              <CheckCircle2 className="w-5 h-5 flex-shrink-0" />
+              <span className="font-semibold">{sucesso}</span>
+            </div>
+          )}
 
-        {erro && (
-          <div className="mx-6 mt-4 p-4 bg-rose-500/10 border border-rose-500/30 rounded-2xl text-rose-400 text-xs flex items-center gap-2.5 animate-fadeIn">
-            <AlertCircle className="w-5 h-5 flex-shrink-0" />
-            <span>{erro}</span>
-          </div>
-        )}
+          {erro && (
+            <div className="mx-6 mt-4 p-4 bg-rose-500/10 border border-rose-500/30 rounded-2xl text-rose-400 text-xs flex items-center gap-2.5 animate-fadeIn flex-shrink-0">
+              <AlertCircle className="w-5 h-5 flex-shrink-0" />
+              <span>{erro}</span>
+            </div>
+          )}
 
-        {/* Formulário em 3 Blocos */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-6">
-          {/* BLOCO 1: Identificação do Veículo */}
-          <div className="bg-slate-950/70 p-5 rounded-2xl border border-slate-800/80 space-y-4">
-            <div className="flex items-center gap-2 pb-2 border-b border-slate-800/80 text-xs font-bold text-white uppercase tracking-wider">
-              <Truck className="w-4 h-4 text-sky-400" />
-              <span>Bloco 1: Identificação do Veículo / Viatura</span>
+          {/* Área com Scroll Vertical dos Blocos de Cadastro */}
+          <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
+            {/* BLOCO 1: Identificação do Veículo */}
+            <div className="bg-slate-950/70 p-5 rounded-2xl border border-slate-800/80 space-y-4">
+              <div className="flex items-center gap-2 pb-2 border-b border-slate-800/80 text-xs font-bold text-white uppercase tracking-wider">
+                <Truck className="w-4 h-4 text-sky-400" />
+                <span>Bloco 1: Identificação do Veículo / Viatura</span>
+              </div>
+
+            {/* Upload de Foto da Viatura com Pré-visualização Retangular */}
+            <div className="flex flex-col sm:flex-row items-center gap-4 p-4 bg-slate-900/80 rounded-2xl border border-slate-800 shadow-inner">
+              <div className="relative group flex-shrink-0">
+                {fotoUrl ? (
+                  <img
+                    src={fotoUrl}
+                    alt="Foto da Viatura"
+                    className="w-28 h-20 sm:w-32 sm:h-22 rounded-xl object-cover border-2 border-sky-400 shadow-lg shadow-sky-500/10"
+                  />
+                ) : (
+                  <div className="w-28 h-20 sm:w-32 sm:h-22 rounded-xl bg-slate-950 border-2 border-dashed border-slate-700 flex flex-col items-center justify-center text-slate-400">
+                    <Truck className="w-7 h-7 text-slate-500 mb-1" />
+                    <span className="text-[9px] font-semibold text-slate-500">Sem Foto</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex-1 text-center sm:text-left space-y-2">
+                <div className="flex items-center gap-2 justify-center sm:justify-start flex-wrap">
+                  <label className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 hover:text-sky-300 text-xs font-semibold rounded-xl border border-sky-500/30 cursor-pointer transition-all shadow-sm">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{fotoUrl ? 'Trocar Foto' : 'Carregar Foto da Viatura'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (file) {
+                          try {
+                            const compressed = await compressImage(file, { maxWidth: 240, maxHeight: 240, quality: 0.75 });
+                            setFotoUrl(compressed);
+                          } catch (err: any) {
+                            setErro('Falha ao processar imagem: ' + (err.message || 'Arquivo inválido'));
+                          }
+                        }
+                      }}
+                    />
+                  </label>
+
+                  {fotoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setFotoUrl('')}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 text-xs font-semibold rounded-xl border border-rose-500/20 cursor-pointer transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remover</span>
+                    </button>
+                  )}
+                </div>
+
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Foto frontal ou lateral da viatura. Compressão automática <span className="text-sky-400 font-semibold">WebP 240x240</span> ultraleve (8-15 KB) para exibição instantânea no painel CCO.
+                </p>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
@@ -799,8 +867,10 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
             </div>
           )}
 
-          {/* Ações / Footer */}
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
+          </div>
+
+          {/* Rodapé Fixo com Botões de Ação */}
+          <div className="flex items-center justify-end gap-3 p-4 sm:p-5 border-t border-slate-800 bg-slate-950/90 flex-shrink-0">
             <button
               type="button"
               onClick={onClose}

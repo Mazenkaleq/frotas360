@@ -634,28 +634,37 @@ export const Dashboard: React.FC = () => {
                         : 'hover:bg-slate-900/80 border border-transparent'
                     }`}
                   >
-                    <div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className={`w-2 h-2 rounded-full ${vStatus.corPonto}`} title={vStatus.label} />
-                        <span className="font-mono text-xs font-bold text-white">{v.placa}</span>
-                        {/* Badge da Fonte: 📱 Celular GPS | 🔵 OBD2 Bluetooth + Celular | 🔌 OBD2 4G Nativo */}
-                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                          {vStatus.badgeFonte}
-                        </span>
-                        {v.numero_patrimonio && (
-                          <span className="text-[9px] font-mono text-amber-300 bg-amber-500/10 px-1 rounded">
-                            {String(v.numero_patrimonio || '').split('-').slice(-1)[0]}
+                    <div className="flex items-center gap-2.5">
+                      {v.foto_url ? (
+                        <img
+                          src={v.foto_url}
+                          alt={v.placa}
+                          className="w-8 h-8 rounded-lg object-cover border border-slate-700/80 flex-shrink-0"
+                        />
+                      ) : null}
+                      <div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`w-2 h-2 rounded-full ${vStatus.corPonto}`} title={vStatus.label} />
+                          <span className="font-mono text-xs font-bold text-white">{v.placa}</span>
+                          {/* Badge da Fonte: 📱 Celular GPS | 🔵 OBD2 Bluetooth + Celular | 🔌 OBD2 4G Nativo */}
+                          <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                            {vStatus.badgeFonte}
                           </span>
-                        )}
-                        {temAlerta && (
-                          <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
-                        )}
-                      </div>
-                      <div className="text-[11px] text-slate-400 truncate max-w-[170px] mt-0.5 flex items-center gap-1">
-                        <span>{v.modelo}</span>
-                        {v.motorista_ativo_nome && (
-                          <span className="text-[9px] text-emerald-400 font-semibold truncate">• {v.motorista_ativo_nome}</span>
-                        )}
+                          {v.numero_patrimonio && (
+                            <span className="text-[9px] font-mono text-amber-300 bg-amber-500/10 px-1 rounded">
+                              {String(v.numero_patrimonio || '').split('-').slice(-1)[0]}
+                            </span>
+                          )}
+                          {temAlerta && (
+                            <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate max-w-[170px] mt-0.5 flex items-center gap-1">
+                          <span>{v.modelo}</span>
+                          {v.motorista_ativo_nome && (
+                            <span className="text-[9px] text-emerald-400 font-semibold truncate">• {v.motorista_ativo_nome}</span>
+                          )}
+                        </div>
                       </div>
                     </div>
 

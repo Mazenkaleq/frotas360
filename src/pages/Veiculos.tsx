@@ -285,7 +285,7 @@ export const Veiculos: React.FC = () => {
                 }`}
               >
                 <div>
-                  <div className="flex items-start justify-between">
+                  <div className="flex items-start justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono text-lg font-black text-white tracking-wider">
@@ -341,8 +341,16 @@ export const Veiculos: React.FC = () => {
                       </p>
                     </div>
 
-                    <div className="p-2 bg-slate-800/80 rounded-xl border border-slate-700 text-slate-400">
-                      <Truck className="w-5 h-5 text-brand-primary" />
+                    <div className="w-12 h-12 rounded-xl overflow-hidden bg-slate-800/80 border border-slate-700 text-slate-400 flex items-center justify-center flex-shrink-0">
+                      {v.foto_url ? (
+                        <img
+                          src={v.foto_url}
+                          alt={v.placa}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Truck className="w-6 h-6 text-brand-primary" />
+                      )}
                     </div>
                   </div>
 
