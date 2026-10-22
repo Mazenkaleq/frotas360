@@ -871,8 +871,7 @@ class LocalD1Database {
         return { 
           ...s, 
           status: 'finalizado' as const, 
-          finalizado_em: agora,
-          encerrado_em: agora 
+          finalizado_em: agora
         };
       }
       return s;
@@ -885,13 +884,12 @@ class LocalD1Database {
   encerrarSessaoViatura(sessaoId: string | number, dadosFinais: Partial<SessaoViatura>): SessaoViatura | null {
     const idx = this.sessoesViatura.findIndex(s => String(s.id) === String(sessaoId));
     if (idx !== -1) {
-      const agora = dadosFinais.finalizado_em || dadosFinais.encerrado_em || new Date().toISOString();
+      const agora = dadosFinais.finalizado_em || new Date().toISOString();
       this.sessoesViatura[idx] = {
         ...this.sessoesViatura[idx],
         ...dadosFinais,
         status: 'finalizado',
-        finalizado_em: agora,
-        encerrado_em: agora
+        finalizado_em: agora
       };
       this.save('frotas360_sessoes_viatura_v2', this.sessoesViatura);
       return this.sessoesViatura[idx];
@@ -1774,7 +1772,7 @@ export class D1ApiClient {
             ultima_atualizacao = datetime('now')
           WHERE id = ?;
         `;
-        await this.executeD1Http(sql, [veiculoId]);
+        await this.executeD1Http(sql, [String(veiculoId)]);
       } catch (err) {
         console.warn('[D1ApiClient] Falha ao registrar término de turno no D1:', err);
       }
@@ -2209,7 +2207,7 @@ export class D1ApiClient {
     if (this.isConfigured) {
       try {
         await this.executeD1Http(
-          `UPDATE sessoes_viatura SET status = 'finalizado', finalizado_em = datetime('now'), encerrado_em = datetime('now') WHERE (motorista_id = ? OR veiculo_id = ?) AND status = 'ativo';`,
+          `UPDATE sessoes_viatura SET status = 'finalizado', finalizado_em = datetime('now') WHERE (motorista_id = ? OR veiculo_id = ?) AND status = 'ativo';`,
           [sessao.motorista_id, sessao.veiculo_id]
         );
         const sql = `
@@ -2238,7 +2236,6 @@ export class D1ApiClient {
           UPDATE sessoes_viatura SET 
             status = 'finalizado',
             finalizado_em = datetime('now'),
-            encerrado_em = datetime('now'),
             destino_nome = ?,
             destino_lat = ?,
             destino_lng = ?,
@@ -3266,7 +3263,8 @@ export class D1ApiClient {
    */
   public async encerrarTurnoCondutor(
     veiculoId: string | number,
-    motoristaId?: string | number | null
+    motoristaId?: string | number | null,
+    dadosFinais?: Partial<SessaoViatura>
   ): Promise<boolean> {
     const sqlVeiculo = `
       UPDATE veiculos SET
@@ -3276,38 +3274,26 @@ export class D1ApiClient {
         ultima_atualizacao = datetime('now')
       WHERE id = ?;
     `;
-    const paramsVeiculo = [String(veiculoId)];
 
     const sqlSessao = `
       UPDATE sessoes_viatura SET
+        status = 'finalizado',
         finalizado_em = datetime('now'),
-        status = 'finalizado'
+        destino_nome = ?,
+        destino_lat = ?,
+        destino_lng = ?
       WHERE veiculo_id = ? AND status = 'ativo';
     `;
-    const paramsSessao = [String(veiculoId)];
 
     if (this.isConfigured) {
       try {
-        const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
-        const res = await fetch(D1_ENDPOINT, {
-          method: 'POST',
-          headers: {
-            ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            action: 'encerrarTurnoCondutor',
-            veiculo_id: veiculoId,
-            motorista_id: motoristaId || null
-          })
-        });
-
-        if (!res.ok) {
-          await this.batch([
-            { sql: sqlVeiculo, params: paramsVeiculo },
-            { sql: sqlSessao, params: paramsSessao }
-          ]);
-        }
+        await this.executeD1Http(sqlVeiculo, [String(veiculoId)]);
+        await this.executeD1Http(sqlSessao, [
+          dadosFinais?.destino_nome || null,
+          dadosFinais?.destino_lat || null,
+          dadosFinais?.destino_lng || null,
+          String(veiculoId)
+        ]);
       } catch (err) {
         console.warn('[D1 API] Erro ao encerrar turno condutor no D1:', err);
       }
@@ -3317,6 +3303,7 @@ export class D1ApiClient {
     const sAtiva = localDb.getSessaoAtivaVeiculo(veiculoId);
     if (sAtiva) {
       localDb.encerrarSessaoViatura(sAtiva.id, {
+        ...dadosFinais,
         status: 'finalizado',
         finalizado_em: new Date().toISOString()
       });
@@ -3472,5 +3459,9 @@ export class D1ApiClient {
 export const d1Api = D1ApiClient.getInstance();
 export const enviarPosicaoReal = (dados: Parameters<typeof d1Api.enviarPosicaoReal>[0]) => d1Api.enviarPosicaoReal(dados);
 export const enviarTelemetriaPosicao = (dados: Parameters<typeof d1Api.enviarTelemetriaPosicao>[0]) => d1Api.enviarTelemetriaPosicao(dados);
-export const encerrarTurnoCondutor = (veiculoId: string | number, motoristaId?: string | number | null) => d1Api.encerrarTurnoCondutor(veiculoId, motoristaId);
+export const encerrarTurnoCondutor = (
+  veiculoId: string | number,
+  motoristaId?: string | number | null,
+  dadosFinais?: Partial<SessaoViatura>
+) => d1Api.encerrarTurnoCondutor(veiculoId, motoristaId, dadosFinais);
 export const limparHistoricoPosicoes = (params: Parameters<typeof d1Api.limparHistoricoPosicoes>[0]) => d1Api.limparHistoricoPosicoes(params);

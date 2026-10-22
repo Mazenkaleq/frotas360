@@ -734,7 +734,6 @@ export const CondutorPWA: React.FC = () => {
 
       const dadosFechamento: Partial<SessaoViatura> = {
         finalizado_em: new Date().toISOString(),
-        encerrado_em: new Date().toISOString(),
         status: 'finalizado',
         destino_nome: enderecoDestino,
         destino_lat: latFinal,
@@ -753,7 +752,7 @@ export const CondutorPWA: React.FC = () => {
       setVelocidade(0);
 
       // Dispara o encerramento do turno do condutor e marca viatura como desligada no D1
-      await d1Api.encerrarTurnoCondutor(veiculoAtivo.id, motorista.id);
+      await d1Api.encerrarTurnoCondutor(veiculoAtivo.id, motorista.id, dadosFechamento);
       await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
       await d1Api.finalizarTurno(veiculoAtivo.id);
       gpsTrackerService.stopTracking();
