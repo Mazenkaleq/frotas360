@@ -737,8 +737,129 @@ export const HistoricoRotas: React.FC = () => {
     }
   }, [veiculosDoTenant, veiculoId]);
 
+  // Deriva corridas a partir de pontos de telemetria quando sessoes_viatura não tiver registros
+  const derivarCorridasDePontos = (pontosValidos: HistoricoPosicao[]): RelatorioSessao[] => {
+    if (!pontosValidos || pontosValidos.length === 0) return [];
+
+    // Agrupa por sessao_id se existir
+    const mapaSessoesId = new Map<string, HistoricoPosicao[]>();
+    const pontosSemSessao: HistoricoPosicao[] = [];
+
+    pontosValidos.forEach(p => {
+      if (p.sessao_id && String(p.sessao_id).trim() && String(p.sessao_id) !== 'sem_sessao') {
+        const sid = String(p.sessao_id).trim();
+        if (!mapaSessoesId.has(sid)) mapaSessoesId.set(sid, []);
+        mapaSessoesId.get(sid)!.push(p);
+      } else {
+        pontosSemSessao.push(p);
+      }
+    });
+
+    const corridasDerivadas: RelatorioSessao[] = [];
+
+    // Se temos sessao_id gravado nos pontos
+    if (mapaSessoesId.size > 0) {
+      mapaSessoesId.forEach((pts, sid) => {
+        if (pts.length === 0) return;
+        const pIni = pts[0];
+        const pFim = pts[pts.length - 1];
+        let distKm = 0;
+        for (let i = 0; i < pts.length - 1; i++) {
+          distKm += calcularDistanciaMetros(
+            Number(pts[i].latitude),
+            Number(pts[i].longitude),
+            Number(pts[i + 1].latitude),
+            Number(pts[i + 1].longitude)
+          ) / 1000;
+        }
+
+        const motoristaNome = (pts.find(p => (p as any).motorista_nome) as any)?.motorista_nome || veiculoAtual?.motorista?.nome || 'Condutor Operacional';
+        const motoristaId = pts.find(p => p.motorista_id)?.motorista_id || veiculoAtual?.motorista_id || '';
+
+        corridasDerivadas.push({
+          id: sid,
+          tenant_id: veiculoAtual?.tenant_id || '',
+          veiculo_id: veiculoId,
+          motorista_id: motoristaId as any,
+          motorista_nome: motoristaNome,
+          iniciado_em: pIni.data_hora_gps || pIni.data_hora || '',
+          finalizado_em: pts.length > 1 ? (pFim.data_hora_gps || pFim.data_hora || '') : null,
+          status: 'finalizado',
+          distancia_km: Number(distKm.toFixed(2)),
+          origem_nome: `Ponto Inicial (${Number(pIni.latitude).toFixed(4)}, ${Number(pIni.longitude).toFixed(4)})`,
+          destino_nome: `Ponto Final (${Number(pFim.latitude).toFixed(4)}, ${Number(pFim.longitude).toFixed(4)})`
+        });
+      });
+    }
+
+    // Se houver pontos sem sessao_id, agrupa por intervalo de interrupção > 5 minutos (300.000 ms)
+    if (pontosSemSessao.length > 0) {
+      const gruposGap: HistoricoPosicao[][] = [];
+      let grupoAtual: HistoricoPosicao[] = [pontosSemSessao[0]];
+
+      for (let i = 1; i < pontosSemSessao.length; i++) {
+        const tAnt = parseTs(pontosSemSessao[i - 1].data_hora_gps || pontosSemSessao[i - 1].data_hora);
+        const tAtual = parseTs(pontosSemSessao[i].data_hora_gps || pontosSemSessao[i].data_hora);
+        const gapMs = tAtual - tAnt;
+
+        // Se o salto de tempo for maior que 5 minutos ou se a distância for maior que 2km sem telemetria contínua
+        if (!isNaN(gapMs) && gapMs > 5 * 60000) {
+          gruposGap.push(grupoAtual);
+          grupoAtual = [pontosSemSessao[i]];
+        } else {
+          grupoAtual.push(pontosSemSessao[i]);
+        }
+      }
+      if (grupoAtual.length > 0) {
+        gruposGap.push(grupoAtual);
+      }
+
+      gruposGap.forEach((pts, gIdx) => {
+        if (pts.length < 2) return;
+        const pIni = pts[0];
+        const pFim = pts[pts.length - 1];
+        let distKm = 0;
+        for (let i = 0; i < pts.length - 1; i++) {
+          distKm += calcularDistanciaMetros(
+            Number(pts[i].latitude),
+            Number(pts[i].longitude),
+            Number(pts[i + 1].latitude),
+            Number(pts[i + 1].longitude)
+          ) / 1000;
+        }
+
+        const pseudoId = `trecho_${gIdx + 1}_${pIni.id || iDateHash(pIni.data_hora_gps || pIni.data_hora)}`;
+        const motoristaNome = (pts.find(p => (p as any).motorista_nome) as any)?.motorista_nome || veiculoAtual?.motorista?.nome || 'Condutor Operacional';
+        const motoristaId = pts.find(p => p.motorista_id)?.motorista_id || veiculoAtual?.motorista_id || '';
+
+        corridasDerivadas.push({
+          id: pseudoId,
+          tenant_id: veiculoAtual?.tenant_id || '',
+          veiculo_id: veiculoId,
+          motorista_id: motoristaId as any,
+          motorista_nome: motoristaNome,
+          iniciado_em: pIni.data_hora_gps || pIni.data_hora || '',
+          finalizado_em: pFim.data_hora_gps || pFim.data_hora || '',
+          status: 'finalizado',
+          distancia_km: Number(distKm.toFixed(2)),
+          origem_nome: `Partida (${Number(pIni.latitude).toFixed(4)}, ${Number(pIni.longitude).toFixed(4)})`,
+          destino_nome: `Chegada (${Number(pFim.latitude).toFixed(4)}, ${Number(pFim.longitude).toFixed(4)})`
+        });
+      });
+    }
+
+    // Ordena as corridas pela data/hora mais recente
+    return corridasDerivadas.sort((a, b) => {
+      const tA = parseTs(a.iniciado_em);
+      const tB = parseTs(b.iniciado_em);
+      return tB - tA;
+    });
+  };
+
+  const iDateHash = (d?: string) => (d ? d.replace(/[-:T Z.]/g, '').slice(-8) : String(Date.now()));
+
   // Função para carregar pontos de telemetria do D1 com filtro de data e sessão isolada
-  const carregarHistorico = async (idParaCarregar?: string, sessId?: string) => {
+  const carregarHistorico = async (idParaCarregar?: string, sessId?: string, sessoesBase?: RelatorioSessao[]) => {
     const vid = idParaCarregar || veiculoId;
     if (!vid) {
       setHistorico([]);
@@ -749,30 +870,62 @@ export const HistoricoRotas: React.FC = () => {
     setReproduzindo(false);
 
     const sFiltroId = sessId !== undefined ? sessId : sessaoSelecionadaId;
+    const listaSessoesAtual = sessoesBase || sessoes;
 
     try {
-      // Se uma corrida (sessão) estiver selecionada, busca somente a janela dessa sessão (com filtro estrito por sessao_id)
-      const sess = (sFiltroId && sFiltroId !== 'todas') ? sessoes.find(s => String(s.id) === String(sFiltroId)) : null;
-      const pontos = sess
-        ? await d1Api.getHistoricoPeriodo(
-            vid,
-            sess.iniciado_em,
-            sess.finalizado_em || null,
-            motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined,
-            sess.id
-          )
-        : await d1Api.getHistorico(vid, targetTid, dataInicio, dataFim, motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined);
+      // Se uma corrida (sessão) estiver selecionada, busca somente a janela dessa sessão
+      const sess = (sFiltroId && sFiltroId !== 'todas') ? listaSessoesAtual.find(s => String(s.id) === String(sFiltroId)) : null;
+      
+      let pontos: HistoricoPosicao[] = [];
+
+      if (sess && !String(sess.id).startsWith('trecho_')) {
+        pontos = await d1Api.getHistoricoPeriodo(
+          vid,
+          sess.iniciado_em,
+          sess.finalizado_em || null,
+          motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined,
+          sess.id
+        );
+      } else {
+        pontos = await d1Api.getHistorico(
+          vid, 
+          targetTid, 
+          dataInicio, 
+          dataFim, 
+          motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined
+        );
+      }
       
       // Filtra apenas pontos com coordenadas válidas
-      const pontosValidos = (pontos || []).filter(p => {
+      let pontosValidos = (pontos || []).filter(p => {
         const lat = Number(p.latitude);
         const lng = Number(p.longitude);
         return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
       });
 
+      // Se uma corrida derivada por trecho de intervalo estiver selecionada, filtra estritamente a janela
+      if (sess && String(sess.id).startsWith('trecho_')) {
+        const tIni = parseTs(sess.iniciado_em);
+        const tFim = parseTs(sess.finalizado_em || sess.iniciado_em);
+        if (!isNaN(tIni) && !isNaN(tFim)) {
+          pontosValidos = pontosValidos.filter(p => {
+            const tp = parseTs(p.data_hora_gps || p.data_hora);
+            return !isNaN(tp) && tp >= tIni && tp <= tFim;
+          });
+        }
+      }
+
       setHistorico(pontosValidos);
       setPontoIdx(0);
       setHistoricoSessaoId(sess ? String(sess.id) : '');
+
+      // DETECÇÃO HÍBRIDA: Se a busca de sessões no D1 retornou vazia, deriva automaticamente dos pontos
+      if (sFiltroId === 'todas' && listaSessoesAtual.length === 0 && pontosValidos.length > 0) {
+        const derivadas = derivarCorridasDePontos(pontosValidos);
+        if (derivadas.length > 0) {
+          setSessoes(derivadas);
+        }
+      }
     } catch (err) {
       console.error('[HistoricoRotas] Erro ao buscar pontos de telemetria no D1:', err);
       setHistorico([]);
@@ -783,7 +936,7 @@ export const HistoricoRotas: React.FC = () => {
   };
 
   // Carrega as sessões (corridas) da viatura com filtros aplicados
-  const carregarSessoes = async (vid: string) => {
+  const carregarSessoes = async (vid: string): Promise<RelatorioSessao[]> => {
     try {
       const lista = await d1Api.getRelatorioSessoes(
         vid,
@@ -793,10 +946,13 @@ export const HistoricoRotas: React.FC = () => {
         dataInicio,
         dataFim
       );
-      setSessoes(lista || []);
+      const resultado = lista || [];
+      setSessoes(resultado);
+      return resultado;
     } catch (err) {
       console.warn('[HistoricoRotas] Erro ao buscar sessões:', err);
       setSessoes([]);
+      return [];
     }
   };
 
@@ -804,8 +960,9 @@ export const HistoricoRotas: React.FC = () => {
     setSessaoSelecionadaId('todas');
     setSessoes([]);
     if (veiculoId) {
-      carregarSessoes(veiculoId);
-      carregarHistorico(veiculoId, 'todas');
+      carregarSessoes(veiculoId).then(sessoesCarregadas => {
+        carregarHistorico(veiculoId, 'todas', sessoesCarregadas);
+      });
     }
   }, [veiculoId, targetTid, dataInicio, dataFim, motoristaFiltroId]);
 

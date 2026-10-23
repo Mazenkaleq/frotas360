@@ -2483,10 +2483,10 @@ export class D1ApiClient {
           params.push(String(tenantId));
         }
         if (dataInicio && dataFim) {
-          sql += ' AND date(s.iniciado_em) >= date(?) AND date(s.iniciado_em) <= date(?)';
+          sql += ' AND (substr(s.iniciado_em, 1, 10) >= ? AND substr(s.iniciado_em, 1, 10) <= ?)';
           params.push(dataInicio, dataFim);
         } else if (dataInicio) {
-          sql += ' AND date(s.iniciado_em) >= date(?)';
+          sql += ' AND substr(s.iniciado_em, 1, 10) = ?';
           params.push(dataInicio);
         }
         sql += ' ORDER BY s.iniciado_em DESC LIMIT ?;';
