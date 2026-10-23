@@ -4,6 +4,7 @@ import { calcularDistanciaMetros } from './gpsTrackerService';
 export interface RouteSegment {
   tipo: 'rua' | 'original' | 'fraco';
   coordenadas: [number, number][]; // [lat, lng] para o Leaflet
+  sessaoId?: string;
 }
 
 /**
@@ -169,7 +170,10 @@ export class RouteMatchingService {
       const tAtual = parseTimestampMs(p.data_hora_gps || p.data_hora);
       const deltaSegundos = (!isNaN(tAnt) && !isNaN(tAtual)) ? Math.abs((tAtual - tAnt) / 1000) : 0;
 
-      const mudouSessao = p.sessao_id && anterior.sessao_id && String(p.sessao_id) !== String(anterior.sessao_id);
+      // Quebra estrita por sessao_id: se qualquer ponto tiver sessão diferente, ou se um tiver e outro não
+      const sessAnt = anterior.sessao_id ? String(anterior.sessao_id).trim() : '';
+      const sessAtu = p.sessao_id ? String(p.sessao_id).trim() : '';
+      const mudouSessao = (sessAnt !== '' || sessAtu !== '') && sessAnt !== sessAtu;
       const lacunaTempo = deltaSegundos > 60;
       const lacunaDistancia = distMetros > 250;
 
@@ -226,12 +230,14 @@ export class RouteMatchingService {
    */
   public static async casarSegmentoComMalha(segmento: HistoricoPosicao[]): Promise<RouteSegment> {
     const coordsOriginais: [number, number][] = segmento.map(p => [Number(p.latitude), Number(p.longitude)]);
+    const sId = segmento.find(p => p.sessao_id)?.sessao_id ? String(segmento.find(p => p.sessao_id)!.sessao_id) : undefined;
 
     // OSRM match exige pelo menos 2 pontos e máx ~100 pontos por request para evitar limites de URL
     if (segmento.length < 2) {
       return {
         tipo: 'original',
-        coordenadas: coordsOriginais
+        coordenadas: coordsOriginais,
+        sessaoId: sId
       };
     }
 
@@ -288,7 +294,8 @@ export class RouteMatchingService {
         if (coordsCasadas.length >= 2) {
           return {
             tipo: 'rua',
-            coordenadas: coordsCasadas
+            coordenadas: coordsCasadas,
+            sessaoId: sId
           };
         }
       }
@@ -296,13 +303,15 @@ export class RouteMatchingService {
       // Fallback seguro com interpolação ortogonal para não cortar quarteirões
       return {
         tipo: 'original',
-        coordenadas: this.construirTrilhaOrtogonal(segmento)
+        coordenadas: this.construirTrilhaOrtogonal(segmento),
+        sessaoId: sId
       };
     } catch (err) {
       // Fallback gracioso silencioso para trajeto ortogonal em caso de timeout / offline
       return {
         tipo: 'original',
-        coordenadas: this.construirTrilhaOrtogonal(segmento)
+        coordenadas: this.construirTrilhaOrtogonal(segmento),
+        sessaoId: sId
       };
     }
   }
@@ -315,6 +324,7 @@ export class RouteMatchingService {
     const sobreposicao = 2;
     const resultadoCoords: [number, number][] = [];
     let algumCasado = false;
+    const sId = segmento.find(p => p.sessao_id)?.sessao_id ? String(segmento.find(p => p.sessao_id)!.sessao_id) : undefined;
 
     for (let i = 0; i < segmento.length; i += (chunkTamanho - sobreposicao)) {
       const lote = segmento.slice(i, i + chunkTamanho);
@@ -331,7 +341,8 @@ export class RouteMatchingService {
 
     return {
       tipo: algumCasado ? 'rua' : 'original',
-      coordenadas: resultadoCoords.length > 0 ? resultadoCoords : this.construirTrilhaOrtogonal(segmento)
+      coordenadas: resultadoCoords.length > 0 ? resultadoCoords : this.construirTrilhaOrtogonal(segmento),
+      sessaoId: sId
     };
   }
 
@@ -383,14 +394,19 @@ export class RouteMatchingService {
       const p1 = pontos[i];
       const p2 = pontos[i + 1];
 
+      // Se mudou de sessão, não contabiliza distância de salto nem tempo de intervalo entre turnos
+      if (p1.sessao_id && p2.sessao_id && String(p1.sessao_id) !== String(p2.sessao_id)) {
+        continue;
+      }
+
       const lat1 = Number(p1.latitude);
       const lng1 = Number(p1.longitude);
       const lat2 = Number(p2.latitude);
       const lng2 = Number(p2.longitude);
 
-      if (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2)) {
-        distMetros += calcularDistanciaMetros(lat1, lng1, lat2, lng2);
-      }
+      const distEntrePontos = (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2))
+        ? calcularDistanciaMetros(lat1, lng1, lat2, lng2)
+        : 0;
 
       const t1 = parseTimestampMs(p1.data_hora_gps || p1.data_hora);
       const t2 = parseTimestampMs(p2.data_hora_gps || p2.data_hora);
@@ -399,14 +415,20 @@ export class RouteMatchingService {
         const deltaSec = (t2 - t1) / 1000;
         const vel = Number(p2.velocidade) || 0;
 
-        // Se intervalo for muito longo (> 60s), considera tempo sem sinal
-        if (deltaSec > 60) {
-          tempoSemSinalSec += deltaSec;
-        } else if (vel < 2) {
-          tempoParadoSec += deltaSec;
+        // Se intervalo for muito longo (> 60s) ou salto brusco (> 250m), desconsidera salto entre corridas/pausas
+        if (deltaSec > 60 || distEntrePontos > 250) {
+          tempoSemSinalSec += Math.min(deltaSec, 60); // Limita teto de ruído
         } else {
-          tempoTransitoSec += deltaSec;
+          distMetros += distEntrePontos;
+          // Só conta tempo parado se estiver dentro da sessão operacional e não em salto de teletransporte
+          if (vel < 2) {
+            tempoParadoSec += deltaSec;
+          } else {
+            tempoTransitoSec += deltaSec;
+          }
         }
+      } else {
+        distMetros += distEntrePontos;
       }
     }
 
@@ -416,5 +438,68 @@ export class RouteMatchingService {
       tempoParadoMin: Math.round(tempoParadoSec / 60),
       tempoSemSinalMin: Math.round(tempoSemSinalSec / 60)
     };
+  }
+
+  /**
+   * Calcula a Velocidade Máxima Real filtrando saltos absurdos e picos isolados.
+   * - Descarta qualquer salto com intervalo superior a 60s ou velocidade > 100 km/h calculada por teletransporte.
+   * - Aplica média móvel de 3 pontos consecutivos antes de atribuir o pico.
+   */
+  public static calcularVelocidadeMaximaFiltrada(pontos: HistoricoPosicao[]): number {
+    if (!pontos || pontos.length === 0) return 0;
+
+    // Filtra pontos descartando transições entre sessões diferentes ou lacunas > 60s
+    const velocidadesValidas: number[] = [];
+
+    for (let i = 0; i < pontos.length; i++) {
+      const p = pontos[i];
+      let velPonto = Number(p.velocidade) || 0;
+
+      if (i > 0) {
+        const anterior = pontos[i - 1];
+        const mudouSessao = p.sessao_id && anterior.sessao_id && String(p.sessao_id) !== String(anterior.sessao_id);
+        const tAnt = parseTimestampMs(anterior.data_hora_gps || anterior.data_hora);
+        const tAtual = parseTimestampMs(p.data_hora_gps || p.data_hora);
+        const deltaSegundos = (!isNaN(tAnt) && !isNaN(tAtual)) ? (tAtual - tAnt) / 1000 : 0;
+
+        // Se mudou de sessão ou houve salto de tempo > 60s, não herda aceleração de salto
+        if (mudouSessao || deltaSegundos > 60) {
+          velPonto = Math.min(velPonto, 30); // Limita transição
+        } else if (deltaSegundos > 0) {
+          const distM = calcularDistanciaMetros(
+            Number(anterior.latitude),
+            Number(anterior.longitude),
+            Number(p.latitude),
+            Number(p.longitude)
+          );
+          const velCalculadaKmh = (distM / deltaSegundos) * 3.6;
+          // Se o salto de posição calculada for > 100 km/h descartamos como ruído de GPS
+          if (velCalculadaKmh > 100 && velPonto > 100) {
+            continue;
+          }
+        }
+      }
+
+      if (velPonto <= 100) {
+        velocidadesValidas.push(velPonto);
+      }
+    }
+
+    if (velocidadesValidas.length === 0) return 0;
+    if (velocidadesValidas.length < 3) {
+      return Math.round(Math.max(...velocidadesValidas));
+    }
+
+    // Média móvel de 3 pontos consecutivos para filtrar picos e anomalias de 1 único frame
+    let maxMediaMovel = 0;
+    for (let i = 1; i < velocidadesValidas.length - 1; i++) {
+      const media3 = (velocidadesValidas[i - 1] + velocidadesValidas[i] + velocidadesValidas[i + 1]) / 3;
+      if (media3 > maxMediaMovel && media3 <= 100) {
+        maxMediaMovel = media3;
+      }
+    }
+
+    // Se a média móvel for representativa, usa ela, senão pega o maior valor válido até 100 km/h
+    return Math.round(maxMediaMovel > 0 ? maxMediaMovel : Math.max(...velocidadesValidas));
   }
 }

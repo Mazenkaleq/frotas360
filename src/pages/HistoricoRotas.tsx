@@ -634,7 +634,7 @@ export const HistoricoRotas: React.FC = () => {
 
   // Sessões (corridas) e Dossiê de Bordo
   const [sessoes, setSessoes] = useState<RelatorioSessao[]>([]);
-  const [sessaoSelId, setSessaoSelId] = useState<string>('');
+  const [sessaoSelecionadaId, setSessaoSelecionadaId] = useState<string>('todas');
   const [historicoSessaoId, setHistoricoSessaoId] = useState<string>('');
   const [enderecos, setEnderecos] = useState<Record<string, string>>({});
   const [dossieAberto, setDossieAberto] = useState<boolean>(false);
@@ -659,7 +659,7 @@ export const HistoricoRotas: React.FC = () => {
 
   const aplicarFiltroRapido = (tipo: 'hoje' | 'ontem' | '7dias' | 'mes') => {
     setFiltroRapido(tipo);
-    setSessaoSelId('');
+    setSessaoSelecionadaId('todas');
     const agora = new Date();
     if (tipo === 'hoje') {
       const hoje = formatYmd(agora);
@@ -695,8 +695,8 @@ export const HistoricoRotas: React.FC = () => {
     }
   }, [veiculosDoTenant, veiculoId]);
 
-  // Função para carregar pontos de telemetria do D1 com filtro de data
-  const carregarHistorico = async (idParaCarregar?: string) => {
+  // Função para carregar pontos de telemetria do D1 com filtro de data e sessão isolada
+  const carregarHistorico = async (idParaCarregar?: string, sessId?: string) => {
     const vid = idParaCarregar || veiculoId;
     if (!vid) {
       setHistorico([]);
@@ -706,9 +706,11 @@ export const HistoricoRotas: React.FC = () => {
     setCarregando(true);
     setReproduzindo(false);
 
+    const sFiltroId = sessId !== undefined ? sessId : sessaoSelecionadaId;
+
     try {
       // Se uma corrida (sessão) estiver selecionada, busca somente a janela dessa sessão (com filtro estrito por sessao_id)
-      const sess = sessaoSelId ? sessoes.find(s => String(s.id) === String(sessaoSelId)) : null;
+      const sess = (sFiltroId && sFiltroId !== 'todas') ? sessoes.find(s => String(s.id) === String(sFiltroId)) : null;
       const pontos = sess
         ? await d1Api.getHistoricoPeriodo(
             vid,
@@ -732,7 +734,7 @@ export const HistoricoRotas: React.FC = () => {
     } catch (err) {
       console.error('[HistoricoRotas] Erro ao buscar pontos de telemetria no D1:', err);
       setHistorico([]);
-      setHistoricoSessaoId(sessaoSelId || '');
+      setHistoricoSessaoId(sFiltroId && sFiltroId !== 'todas' ? sFiltroId : '');
     } finally {
       setCarregando(false);
     }
@@ -757,20 +759,20 @@ export const HistoricoRotas: React.FC = () => {
   };
 
   useEffect(() => {
-    setSessaoSelId('');
+    setSessaoSelecionadaId('todas');
     setSessoes([]);
     if (veiculoId) {
       carregarSessoes(veiculoId);
-      carregarHistorico(veiculoId);
+      carregarHistorico(veiculoId, 'todas');
     }
   }, [veiculoId, targetTid, dataInicio, dataFim, motoristaFiltroId]);
 
   // Recarrega histórico quando a sessão selecionada muda
   useEffect(() => {
-    if (veiculoId && sessaoSelId) {
-      carregarHistorico(veiculoId);
+    if (veiculoId) {
+      carregarHistorico(veiculoId, sessaoSelecionadaId);
     }
-  }, [sessaoSelId]);
+  }, [sessaoSelecionadaId]);
 
   // Inicializa mapa Leaflet na montagem
   useEffect(() => {
@@ -831,6 +833,20 @@ export const HistoricoRotas: React.FC = () => {
         let ultimoPonto: [number, number] | null = null;
         const todasCoordenadas: [number, number][] = [];
 
+        // Paleta de cores para isolar visualmente múltiplas corridas (Trajeto 01, Trajeto 02, etc.)
+        const CORES_CORRIDAS = [
+          { principal: '#0284c7', glow: '#38bdf8' }, // Azul CCO
+          { principal: '#10b981', glow: '#6ee7b7' }, // Esmeralda
+          { principal: '#8b5cf6', glow: '#c4b5fd' }, // Violeta
+          { principal: '#f59e0b', glow: '#fcd34d' }, // Âmbar
+          { principal: '#ec4899', glow: '#f472b6' }, // Rosa
+          { principal: '#06b6d4', glow: '#67e8f9' }, // Ciano
+        ];
+
+        // Mapeia sessao_id para índice de cor
+        const sessaoIndexMap = new Map<string, number>();
+        let proximoSessaoIdx = 0;
+
         segmentosProcessados.forEach((seg) => {
           if (!seg.coordenadas || seg.coordenadas.length < 2) return;
 
@@ -839,18 +855,24 @@ export const HistoricoRotas: React.FC = () => {
           ultimoPonto = seg.coordenadas[seg.coordenadas.length - 1];
           seg.coordenadas.forEach(c => todasCoordenadas.push(c));
 
+          const sKey = seg.sessaoId ? String(seg.sessaoId) : 'padrao';
+          if (!sessaoIndexMap.has(sKey)) {
+            sessaoIndexMap.set(sKey, proximoSessaoIdx++);
+          }
+          const corPar = CORES_CORRIDAS[sessaoIndexMap.get(sKey)! % CORES_CORRIDAS.length];
+
           if (seg.tipo === 'rua') {
-            // Trecho ajustado à rua: polilinha azul (#0284c7, largura 5, opacidade 0.95)
+            // Trecho ajustado à rua: polilinha estilizada com brilho e cor específica da sessão
             L.polyline(seg.coordenadas, {
-              color: '#38bdf8',
+              color: corPar.glow,
               weight: 8,
-              opacity: 0.3,
+              opacity: 0.35,
               lineCap: 'round',
               lineJoin: 'round'
             }).addTo(routeLayerGroup);
 
             L.polyline(seg.coordenadas, {
-              color: '#0284c7',
+              color: corPar.principal,
               weight: 5,
               opacity: 0.95,
               lineCap: 'round',
@@ -869,62 +891,35 @@ export const HistoricoRotas: React.FC = () => {
           }
         });
 
-        // 2. Marcador verde [🟢 Ponto de Partida] no primeiro ponto
-        const primeiroHistorico = historico[0];
-        const pontoPartidaCoord: [number, number] = primeiroPonto 
-          ? [primeiroPonto[0], primeiroPonto[1]] 
-          : [Number(primeiroHistorico.latitude), Number(primeiroHistorico.longitude)];
-
-        const iconInicio = L.divIcon({
-          className: 'marker-inicio-partida',
-          html: `
-            <div style="
-              background: #10b981;
-              color: #ffffff;
-              width: 32px;
-              height: 32px;
-              border-radius: 9999px;
-              border: 3px solid #ffffff;
-              display: flex;
-              align-items: center;
-              justify-content: center;
-              font-weight: 800;
-              font-size: 12px;
-              box-shadow: 0 4px 10px rgba(0,0,0,0.6);
-            ">
-              A
-            </div>
-          `,
-          iconSize: [32, 32],
-          iconAnchor: [16, 16],
-          popupAnchor: [0, -18]
+        // 2. Agrupamento estrito por sessao_id e renderização de Marcadores de Partida (A) e Destino (B)
+        // Identifica as sessões distintas presentes no histórico
+        const sessoesMap = new Map<string, HistoricoPosicao[]>();
+        historico.forEach(p => {
+          const sId = p.sessao_id ? String(p.sessao_id).trim() : 'sem_sessao';
+          if (!sessoesMap.has(sId)) {
+            sessoesMap.set(sId, []);
+          }
+          sessoesMap.get(sId)!.push(p);
         });
 
-        const markerInicio = L.marker(pontoPartidaCoord, {
-          icon: iconInicio,
-          title: '🟢 Ponto de Partida'
-        });
-        markerInicio.bindPopup(`
-          <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
-            <strong style="color: #059669; font-size: 13px;">🟢 Ponto de Partida</strong><br/>
-            <b>Data/Hora:</b> ${primeiroHistorico.data_hora_gps || primeiroHistorico.data_hora || 'N/D'}<br/>
-            <b>Velocidade:</b> ${primeiroHistorico.velocidade || 0} km/h
-          </div>
-        `);
-        markerInicio.addTo(routeLayerGroup);
+        const chavesSessoes = Array.from(sessoesMap.keys());
+        const temMultiplasSessoes = chavesSessoes.length > 1;
 
-        // 3. Marcador vermelho [🔴 Ponto de Chegada] no último ponto
-        if (historico.length > 1) {
-          const ultimoHistorico = historico[historico.length - 1];
-          const pontoChegadaCoord: [number, number] = ultimoPonto 
-            ? [ultimoPonto[0], ultimoPonto[1]] 
-            : [Number(ultimoHistorico.latitude), Number(ultimoHistorico.longitude)];
+        chavesSessoes.forEach((sId, sIdx) => {
+          const pontosSessao = sessoesMap.get(sId)!;
+          if (pontosSessao.length === 0) return;
 
-          const iconFim = L.divIcon({
-            className: 'marker-fim-destino',
+          const pInicio = pontosSessao[0];
+          const pFim = pontosSessao[pontosSessao.length - 1];
+          const rotuloInicio = temMultiplasSessoes ? `A${sIdx + 1}` : 'A';
+          const rotuloFim = temMultiplasSessoes ? `B${sIdx + 1}` : 'B';
+
+          // Marcador de Partida da Corrida
+          const iconInicio = L.divIcon({
+            className: 'marker-inicio-partida',
             html: `
               <div style="
-                background: #ef4444;
+                background: #10b981;
                 color: #ffffff;
                 width: 32px;
                 height: 32px;
@@ -934,10 +929,10 @@ export const HistoricoRotas: React.FC = () => {
                 align-items: center;
                 justify-content: center;
                 font-weight: 800;
-                font-size: 12px;
+                font-size: 11px;
                 box-shadow: 0 4px 10px rgba(0,0,0,0.6);
               ">
-                B
+                ${rotuloInicio}
               </div>
             `,
             iconSize: [32, 32],
@@ -945,21 +940,66 @@ export const HistoricoRotas: React.FC = () => {
             popupAnchor: [0, -18]
           });
 
-          const markerFim = L.marker(pontoChegadaCoord, {
-            icon: iconFim,
-            title: '🔴 Ponto de Chegada'
+          const mInicio = L.marker([Number(pInicio.latitude), Number(pInicio.longitude)], {
+            icon: iconInicio,
+            title: `🟢 Partida Corrida ${sIdx + 1}`
           });
-          markerFim.bindPopup(`
+          mInicio.bindPopup(`
             <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
-              <strong style="color: #dc2626; font-size: 13px;">🔴 Ponto de Chegada</strong><br/>
-              <b>Data/Hora:</b> ${ultimoHistorico.data_hora_gps || ultimoHistorico.data_hora || 'N/D'}<br/>
-              <b>Velocidade:</b> ${ultimoHistorico.velocidade || 0} km/h
+              <strong style="color: #059669; font-size: 13px;">🟢 Partida (Corrida ${sIdx + 1})</strong><br/>
+              <b>Data/Hora:</b> ${pInicio.data_hora_gps || pInicio.data_hora || 'N/D'}<br/>
+              <b>Velocidade:</b> ${pInicio.velocidade || 0} km/h
             </div>
           `);
-          markerFim.addTo(routeLayerGroup);
-        }
+          mInicio.addTo(routeLayerGroup);
 
-        // 4. Marcador interativo do Veículo em Reprodução
+          // Marcador de Chegada da Corrida
+          if (pontosSessao.length > 1) {
+            const iconFim = L.divIcon({
+              className: 'marker-fim-destino',
+              html: `
+                <div style="
+                  background: #ef4444;
+                  color: #ffffff;
+                  width: 32px;
+                  height: 32px;
+                  border-radius: 9999px;
+                  border: 3px solid #ffffff;
+                  display: flex;
+                  align-items: center;
+                  justify-content: center;
+                  font-weight: 800;
+                  font-size: 11px;
+                  box-shadow: 0 4px 10px rgba(0,0,0,0.6);
+                ">
+                  ${rotuloFim}
+                </div>
+              `,
+              iconSize: [32, 32],
+              iconAnchor: [16, 16],
+              popupAnchor: [0, -18]
+            });
+
+            const mFim = L.marker([Number(pFim.latitude), Number(pFim.longitude)], {
+              icon: iconFim,
+              title: `🔴 Chegada Corrida ${sIdx + 1}`
+            });
+            mFim.bindPopup(`
+              <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
+                <strong style="color: #dc2626; font-size: 13px;">🔴 Chegada (Corrida ${sIdx + 1})</strong><br/>
+                <b>Data/Hora:</b> ${pFim.data_hora_gps || pFim.data_hora || 'N/D'}<br/>
+                <b>Velocidade:</b> ${pFim.velocidade || 0} km/h
+              </div>
+            `);
+            mFim.addTo(routeLayerGroup);
+          }
+        });
+
+        // 3. Marcador interativo do Veículo em Reprodução
+        const pontoPartidaCoord: [number, number] = primeiroPonto 
+          ? [primeiroPonto[0], primeiroPonto[1]] 
+          : [Number(historico[0].latitude), Number(historico[0].longitude)];
+
         const iconAtual = L.divIcon({
           className: 'marker-posicao-atual',
           html: `
@@ -1052,10 +1092,8 @@ export const HistoricoRotas: React.FC = () => {
     // Métricas Auditadas via RouteMatchingService
     const metricas = RouteMatchingService.calcularMetricasAuditoria(historico);
 
-    // Velocidade Máxima (km/h)
-    const velocidadeMaxima = Math.round(
-      historico.reduce((max, p) => Math.max(max, Number(p.velocidade) || 0), 0)
-    );
+    // Velocidade Máxima Auditada (km/h) filtrando saltos absurdos e ruídos de GPS
+    const velocidadeMaxima = RouteMatchingService.calcularVelocidadeMaximaFiltrada(historico);
 
     // Duração do Turno
     let duracaoTurno = '1 min';
@@ -1087,7 +1125,9 @@ export const HistoricoRotas: React.FC = () => {
   const { distanciaKm, velocidadeMaxima, duracaoTurno, tempoTransitoMin, tempoParadoMin, tempoSemSinalMin } = calcularResumo();
   const pontoAtual = historico[pontoIdx] || null;
   const veiculoAtual = veiculosDoTenant.find(v => String(v.id) === String(veiculoId));
-  const sessaoSel = sessoes.find(s => String(s.id) === String(sessaoSelId)) || null;
+  const sessaoSel = (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas')
+    ? sessoes.find(s => String(s.id) === String(sessaoSelecionadaId)) || null
+    : null;
 
   const paradasBase = useMemo(() => detectarParadas(historico), [historico]);
 
@@ -1181,7 +1221,15 @@ export const HistoricoRotas: React.FC = () => {
       // 1. Agrupar histórico de posições e sessões por data (YYYY-MM-DD)
       const mapaDias: Record<string, { pontos: HistoricoPosicao[]; sessoes: RelatorioSessao[] }> = {};
 
-      historico.forEach(p => {
+      const pontosParaDossie = (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas')
+        ? historico.filter(p => !p.sessao_id || String(p.sessao_id) === String(sessaoSelecionadaId))
+        : historico;
+
+      const sessoesParaDossie = (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas')
+        ? sessoes.filter(s => String(s.id) === String(sessaoSelecionadaId))
+        : sessoes;
+
+      pontosParaDossie.forEach(p => {
         const raw = p.data_hora_gps || p.data_hora;
         if (!raw) return;
         const dStr = String(raw).substring(0, 10);
@@ -1189,7 +1237,7 @@ export const HistoricoRotas: React.FC = () => {
         mapaDias[dStr].pontos.push(p);
       });
 
-      sessoes.forEach(s => {
+      sessoesParaDossie.forEach(s => {
         if (!s.iniciado_em) return;
         const dStr = String(s.iniciado_em).substring(0, 10);
         if (!mapaDias[dStr]) mapaDias[dStr] = { pontos: [], sessoes: [] };
@@ -1250,22 +1298,14 @@ export const HistoricoRotas: React.FC = () => {
           destinoStr = sessDia[0].destino_nome;
         }
 
-        // Métricas do dia
-        let distMetros = 0;
-        for (let i = 0; i < ptsDia.length - 1; i++) {
-          distMetros += calcularDistanciaMetros(
-            Number(ptsDia[i].latitude),
-            Number(ptsDia[i].longitude),
-            Number(ptsDia[i + 1].latitude),
-            Number(ptsDia[i + 1].longitude)
-          );
-        }
+        // Métricas auditadas do dia
+        const metricasDia = RouteMatchingService.calcularMetricasAuditoria(ptsDia);
         const distKm = ptsDia.length >= 2 
-          ? +(distMetros / 1000).toFixed(2) 
+          ? metricasDia.distanciaKm
           : sessDia.reduce((acc, s) => acc + (Number(s.distancia_km) || 0), 0);
 
         const vMax = ptsDia.length > 0
-          ? Math.round(ptsDia.reduce((m, p) => Math.max(m, Number(p.velocidade) || 0), 0))
+          ? RouteMatchingService.calcularVelocidadeMaximaFiltrada(ptsDia)
           : sessDia.reduce((m, s) => Math.max(m, Number(s.velocidade_maxima) || 0), 0);
 
         const tPrim = ptsDia.length ? parseTs(ptsDia[0].data_hora_gps || ptsDia[0].data_hora) : NaN;
@@ -1278,12 +1318,13 @@ export const HistoricoRotas: React.FC = () => {
         if (!isNaN(inicioMs) && !isNaN(fimMs)) totalMin = Math.max(0, (fimMs - inicioMs) / 60000);
         else totalMin = sessDia.reduce((acc, s) => acc + (Number(s.duracao_minutos) || 0), 0);
 
-        const paradoMin = Math.max(
-          ptsDia.length >= 2 ? paradasDia.reduce((acc, p) => acc + p.duracaoMin, 0) : 0,
-          ptsDia.length >= 2 ? estimarOciosidadeMin(ptsDia) : 0,
-          sessDia.reduce((acc, s) => acc + (Number(s.tempo_parado_minutos) || 0), 0)
-        );
-        const transitoMin = Math.max(0, totalMin - paradoMin);
+        // O tempo parado só conta dentro de sessões operacionais (não inclui intervalos entre turnos ou almoço)
+        const paradoMin = ptsDia.length >= 2 
+          ? metricasDia.tempoParadoMin
+          : sessDia.reduce((acc, s) => acc + (Number(s.tempo_parado_minutos) || 0), 0);
+        const transitoMin = ptsDia.length >= 2
+          ? metricasDia.tempoTransitoMin
+          : Math.max(0, totalMin - paradoMin);
 
         // Telemetria mecânica ECU
         const positivos = (vals: any[]) => vals.map(Number).filter(v => isFinite(v) && v > 0);
@@ -1463,7 +1504,7 @@ export const HistoricoRotas: React.FC = () => {
           </div>
         </div>
 
-        {/* Linha de Controles: Viatura, Motorista, Período e Botão Dossiê */}
+        {/* Linha de Controles: Viatura, Motorista, Período, Corrida/Turno e Botão Dossiê */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
           {/* 1. Viatura */}
           <div className="lg:col-span-3 space-y-1">
@@ -1488,7 +1529,7 @@ export const HistoricoRotas: React.FC = () => {
           </div>
 
           {/* 2. Motorista */}
-          <div className="lg:col-span-3 space-y-1">
+          <div className="lg:col-span-2 space-y-1">
             <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
               <User className="w-3.5 h-3.5 text-emerald-400" /> Motorista:
             </label>
@@ -1496,7 +1537,7 @@ export const HistoricoRotas: React.FC = () => {
               value={motoristaFiltroId}
               onChange={e => {
                 setMotoristaFiltroId(e.target.value);
-                setSessaoSelId('');
+                setSessaoSelecionadaId('todas');
                 setPontoIdx(0);
               }}
               className="w-full bg-slate-950 text-white text-xs font-bold px-3 py-2.5 rounded-xl border border-slate-800 focus:border-emerald-500 focus:outline-none cursor-pointer"
@@ -1511,11 +1552,11 @@ export const HistoricoRotas: React.FC = () => {
           </div>
 
           {/* 3. Intervalo de Datas */}
-          <div className="lg:col-span-3 space-y-1">
+          <div className="lg:col-span-2 space-y-1">
             <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
               <Calendar className="w-3.5 h-3.5 text-amber-400" /> Período:
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <input
                 type="date"
                 value={dataInicio}
@@ -1523,10 +1564,10 @@ export const HistoricoRotas: React.FC = () => {
                   setDataInicio(e.target.value);
                   setFiltroRapido('custom');
                 }}
-                className="w-1/2 bg-slate-950 text-white text-xs font-bold px-2.5 py-2 rounded-xl border border-slate-800 focus:border-amber-500 focus:outline-none cursor-pointer"
+                className="w-1/2 bg-slate-950 text-white text-[11px] font-bold px-2 py-2.5 rounded-xl border border-slate-800 focus:border-amber-500 focus:outline-none cursor-pointer"
                 title="Data Inicial"
               />
-              <span className="text-slate-500 text-xs font-bold">até</span>
+              <span className="text-slate-500 text-[10px] font-bold">à</span>
               <input
                 type="date"
                 value={dataFim}
@@ -1534,27 +1575,58 @@ export const HistoricoRotas: React.FC = () => {
                   setDataFim(e.target.value);
                   setFiltroRapido('custom');
                 }}
-                className="w-1/2 bg-slate-950 text-white text-xs font-bold px-2.5 py-2 rounded-xl border border-slate-800 focus:border-amber-500 focus:outline-none cursor-pointer"
+                className="w-1/2 bg-slate-950 text-white text-[11px] font-bold px-2 py-2.5 rounded-xl border border-slate-800 focus:border-amber-500 focus:outline-none cursor-pointer"
                 title="Data Final"
               />
             </div>
           </div>
 
-          {/* 4. Botão Destacado: Emitir Dossiê em PDF */}
-          <div className="lg:col-span-3">
+          {/* 4. Filtro Visual: CORRIDA / TURNO */}
+          <div className="lg:col-span-3 space-y-1">
+            <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-sky-400" /> CORRIDA / TURNO:
+            </label>
+            <select
+              value={sessaoSelecionadaId}
+              onChange={e => {
+                setSessaoSelecionadaId(e.target.value);
+                setPontoIdx(0);
+                setReproduzindo(false);
+              }}
+              className="w-full bg-slate-950 text-white text-xs font-bold px-3 py-2.5 rounded-xl border border-slate-800 focus:border-sky-500 focus:outline-none cursor-pointer transition-all"
+            >
+              <option value="todas">Todas as Corridas do Dia {sessoes.length > 0 ? `(${sessoes.length})` : ''}</option>
+              {sessoes.map((s, idx) => {
+                const numCorrida = String(sessoes.length - idx).padStart(2, '0');
+                const iniHora = new Date(s.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+                const fimHora = s.finalizado_em 
+                  ? new Date(s.finalizado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+                  : 'em andamento';
+                const condutorNome = s.motorista_nome ? s.motorista_nome.split(' ')[0] : 'Condutor';
+                return (
+                  <option key={String(s.id)} value={String(s.id)}>
+                    Corrida {numCorrida} - {iniHora} às {fimHora} ({condutorNome})
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          {/* 5. Botão Destacado: Emitir Dossiê em PDF */}
+          <div className="lg:col-span-2">
             <button
               onClick={emitirDossie}
               disabled={carregando || preparandoDossie || (historico.length === 0 && sessoes.length === 0)}
-              className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 disabled:opacity-50 text-white rounded-xl border border-emerald-400/40 text-xs font-extrabold shadow-lg shadow-emerald-950/40 transition-all cursor-pointer"
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 disabled:opacity-50 text-white rounded-xl border border-emerald-400/40 text-xs font-extrabold shadow-lg shadow-emerald-950/40 transition-all cursor-pointer"
               title="Gera o Dossiê Oficial A4 com 1 folha por dia"
             >
               <FileText className="w-4 h-4 flex-shrink-0" />
-              <span>{preparandoDossie ? 'Montando Dossiê...' : '📄 Emitir Dossiê / Relatório PDF'}</span>
+              <span>{preparandoDossie ? 'Montando...' : '📄 Dossiê PDF'}</span>
             </button>
           </div>
         </div>
 
-        {/* Botões Rápidos de Período e Seletor de Sessões */}
+        {/* Botões Rápidos de Período e Resumo das Corridas */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/60">
           <div className="flex items-center gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
             <span className="text-[10px] uppercase font-bold text-slate-500 px-2">Atalhos:</span>
@@ -1604,35 +1676,19 @@ export const HistoricoRotas: React.FC = () => {
             </button>
           </div>
 
-          {/* Seletor opcional de Turno Específico */}
-          {sessoes.length > 0 && (
-            <div className="flex items-center gap-2 bg-slate-950 px-3 py-1 rounded-xl border border-slate-800 text-xs">
-              <span className="font-bold text-slate-400">Corrida Específica:</span>
-              <select
-                value={sessaoSelId}
-                onChange={e => {
-                  setSessaoSelId(e.target.value);
-                  setPontoIdx(0);
-                  setReproduzindo(false);
-                }}
-                className="bg-slate-900 text-white text-xs font-mono font-bold px-2 py-1 rounded-lg border border-slate-700 focus:outline-none cursor-pointer max-w-[280px]"
-              >
-                <option value="">Todo o período ({sessoes.length} corridas)</option>
-                {sessoes.map((s, idx) => {
-                  const iniHora = new Date(s.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-                  const fimHora = s.finalizado_em 
-                    ? new Date(s.finalizado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-                    : 'em andamento';
-                  const distKm = s.distancia_km ? `${Number(s.distancia_km).toFixed(1)} km` : '';
-                  return (
-                    <option key={String(s.id)} value={String(s.id)}>
-                      Corrida #{sessoes.length - idx} ({iniHora} às {fimHora}){distKm ? ` - ${distKm}` : ''} • {s.motorista_nome || 'Condutor'}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-          )}
+          {/* Indicador de Status do Filtro de Corrida */}
+          <div className="flex items-center gap-2 text-xs">
+            {sessaoSelecionadaId !== 'todas' ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 font-bold">
+                <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span>
+                Exibindo Corrida Isolada (#{sessaoSelecionadaId})
+              </span>
+            ) : (
+              <span className="text-slate-400 font-medium">
+                {sessoes.length > 0 ? `${sessoes.length} corrida(s) catalogada(s) no dia` : 'Nenhuma sessão finalizada'}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 

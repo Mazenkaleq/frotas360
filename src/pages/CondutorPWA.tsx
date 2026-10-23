@@ -878,7 +878,10 @@ export const CondutorPWA: React.FC = () => {
       setVelocidade(0);
 
       // Dispara o encerramento da sessão e marca viatura como disponível e desligada no D1
-      await d1Api.encerrarTurnoCondutor(veiculoAtivo.id, motorista.id, dadosFechamento);
+      const encSucesso = await d1Api.encerrarTurnoCondutor(veiculoAtivo.id, motorista.id, dadosFechamento);
+      if (!encSucesso) {
+        throw new Error('Não foi possível confirmar o encerramento no Cloudflare D1.');
+      }
       await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
       await d1Api.finalizarTurno(veiculoAtivo.id);
 
