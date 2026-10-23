@@ -225,22 +225,62 @@ function estimarOciosidadeMin(pontos: HistoricoPosicao[]): number {
   return ms / 60000;
 }
 
-function criarIconeParada(numero: number) {
+function criarIconeStatusTrajeto(texto: string, corFundo: string, corBorda: string = '#ffffff') {
   return L.divIcon({
-    className: 'marker-parada-numerada',
-    html: `<div style="background:#facc15;color:#422006;width:28px;height:28px;border-radius:9999px;border:3px solid #ffffff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;box-shadow:0 4px 10px rgba(0,0,0,0.5);">${numero}</div>`,
-    iconSize: [28, 28],
-    iconAnchor: [14, 14],
+    className: 'marker-badge-trajeto',
+    html: `
+      <div style="
+        background: ${corFundo};
+        color: #ffffff;
+        padding: 4px 10px;
+        border-radius: 9999px;
+        border: 2px solid ${corBorda};
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 800;
+        font-size: 11px;
+        font-family: sans-serif;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        white-space: nowrap;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.45);
+      ">
+        ${texto}
+      </div>
+    `,
+    iconSize: [80, 26],
+    iconAnchor: [40, 13],
     popupAnchor: [0, -16]
   });
 }
 
-function criarIconeLetra(letra: string, cor: string) {
+function criarIconeParadoNumerado(numero: number) {
   return L.divIcon({
-    className: 'marker-letra',
-    html: `<div style="background:${cor};color:#ffffff;width:30px;height:30px;border-radius:9999px;border:3px solid #ffffff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;box-shadow:0 3px 8px rgba(0,0,0,0.5);">${letra}</div>`,
-    iconSize: [30, 30],
-    iconAnchor: [15, 15]
+    className: 'marker-parado-badge',
+    html: `
+      <div style="
+        background: #facc15;
+        color: #422006;
+        padding: 3px 8px;
+        border-radius: 9999px;
+        border: 2px solid #ffffff;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 900;
+        font-size: 10px;
+        font-family: sans-serif;
+        text-transform: uppercase;
+        white-space: nowrap;
+        box-shadow: 0 4px 10px rgba(0,0,0,0.4);
+      ">
+        Parado ${numero}
+      </div>
+    `,
+    iconSize: [75, 24],
+    iconAnchor: [37, 12],
+    popupAnchor: [0, -14]
   });
 }
 
@@ -322,14 +362,14 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
       L.polyline(coords, { color: '#0369a1', weight: 4, opacity: 0.95 }).addTo(map);
     }
     if (coords.length >= 1) {
-      L.marker(coords[0], { icon: criarIconeLetra('A', '#059669') }).addTo(map);
+      L.marker(coords[0], { icon: criarIconeStatusTrajeto('INÍCIO', '#10b981') }).addTo(map);
       if (coords.length >= 2) {
-        L.marker(coords[coords.length - 1], { icon: criarIconeLetra('B', '#dc2626') }).addTo(map);
+        L.marker(coords[coords.length - 1], { icon: criarIconeStatusTrajeto('FINALIZADO', '#ef4444') }).addTo(map);
       }
     }
     dia.paradas
       .filter(p => p.numero !== null)
-      .forEach(p => L.marker([p.lat, p.lng], { icon: criarIconeParada(p.numero as number) }).addTo(map));
+      .forEach(p => L.marker([p.lat, p.lng], { icon: criarIconeParadoNumerado(p.numero as number) }).addTo(map));
 
     const enquadrar = () => {
       map.invalidateSize();
@@ -490,9 +530,9 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
           <h2 className={tituloSecao}>Traçado do Percurso do Dia</h2>
           <div ref={mapRef} className="w-full border border-slate-300 rounded-lg overflow-hidden" style={{ height: '280px' }} />
           <div className="flex items-center gap-4 text-[10px] text-slate-600 mt-1">
-            <span><b style={{ color: '#059669' }}>A</b> Partida</span>
-            <span><b style={{ color: '#ca8a04' }}>1, 2…</b> Paradas</span>
-            <span><b style={{ color: '#dc2626' }}>B</b> Chegada</span>
+            <span><b style={{ color: '#059669' }}>Início</b></span>
+            <span><b style={{ color: '#ca8a04' }}>Parado 1, 2…</b></span>
+            <span><b style={{ color: '#dc2626' }}>Finalizado</b></span>
           </div>
         </section>
 
@@ -505,7 +545,7 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
             <table className="w-full text-[11px] border-collapse">
               <thead>
                 <tr className="bg-slate-100 text-left">
-                  <th className="border border-slate-300 px-2 py-1 w-10">#</th>
+                  <th className="border border-slate-300 px-2 py-1 w-20">Rótulo</th>
                   <th className="border border-slate-300 px-2 py-1 w-24">Início</th>
                   <th className="border border-slate-300 px-2 py-1 w-24">Duração</th>
                   <th className="border border-slate-300 px-2 py-1">Endereço / Via</th>
@@ -514,13 +554,15 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
               <tbody>
                 {dia.paradas.map(p => (
                   <tr key={p.id}>
-                    <td className="border border-slate-300 px-2 py-1 font-bold">{p.numero ?? (p.tipo === 'partida' ? 'A' : 'B')}</td>
+                    <td className="border border-slate-300 px-2 py-1 font-bold">
+                      {p.numero !== null ? `Parado ${p.numero}` : (p.tipo === 'partida' ? 'Início' : 'Finalizado')}
+                    </td>
                     <td className="border border-slate-300 px-2 py-1 font-mono">{fmtHora(p.inicioMs)}</td>
                     <td className="border border-slate-300 px-2 py-1 font-bold">{fmtDuracao(p.duracaoMin)}</td>
                     <td className="border border-slate-300 px-2 py-1">
                       {p.endereco}
                       {p.tipo !== 'intermediaria' && (
-                        <span className="text-slate-500"> ({p.tipo === 'partida' ? 'na partida' : 'no destino'})</span>
+                        <span className="text-slate-500"> ({p.tipo === 'partida' ? 'no início' : 'no encerramento'})</span>
                       )}
                     </td>
                   </tr>
@@ -891,7 +933,7 @@ export const HistoricoRotas: React.FC = () => {
           }
         });
 
-        // 2. Agrupamento estrito por sessao_id e renderização de Marcadores de Partida (A) e Destino (B)
+        // 2. Agrupamento estrito por sessao_id e renderização de Marcadores de Início e Finalizado
         // Identifica as sessões distintas presentes no histórico
         const sessoesMap = new Map<string, HistoricoPosicao[]>();
         historico.forEach(p => {
@@ -911,82 +953,36 @@ export const HistoricoRotas: React.FC = () => {
 
           const pInicio = pontosSessao[0];
           const pFim = pontosSessao[pontosSessao.length - 1];
-          const rotuloInicio = temMultiplasSessoes ? `A${sIdx + 1}` : 'A';
-          const rotuloFim = temMultiplasSessoes ? `B${sIdx + 1}` : 'B';
+          const rotuloInicio = temMultiplasSessoes ? `INÍCIO ${sIdx + 1}` : 'INÍCIO';
+          const rotuloFim = temMultiplasSessoes ? `FINALIZADO ${sIdx + 1}` : 'FINALIZADO';
 
-          // Marcador de Partida da Corrida
-          const iconInicio = L.divIcon({
-            className: 'marker-inicio-partida',
-            html: `
-              <div style="
-                background: #10b981;
-                color: #ffffff;
-                width: 32px;
-                height: 32px;
-                border-radius: 9999px;
-                border: 3px solid #ffffff;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                font-weight: 800;
-                font-size: 11px;
-                box-shadow: 0 4px 10px rgba(0,0,0,0.6);
-              ">
-                ${rotuloInicio}
-              </div>
-            `,
-            iconSize: [32, 32],
-            iconAnchor: [16, 16],
-            popupAnchor: [0, -18]
-          });
+          // Marcador de Início da Corrida
+          const iconInicio = criarIconeStatusTrajeto(rotuloInicio, '#10b981');
 
           const mInicio = L.marker([Number(pInicio.latitude), Number(pInicio.longitude)], {
             icon: iconInicio,
-            title: `🟢 Partida Corrida ${sIdx + 1}`
+            title: `🟢 Início Corrida ${sIdx + 1}`
           });
           mInicio.bindPopup(`
             <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
-              <strong style="color: #059669; font-size: 13px;">🟢 Partida (Corrida ${sIdx + 1})</strong><br/>
+              <strong style="color: #059669; font-size: 13px;">🟢 Início (Corrida ${sIdx + 1})</strong><br/>
               <b>Data/Hora:</b> ${pInicio.data_hora_gps || pInicio.data_hora || 'N/D'}<br/>
               <b>Velocidade:</b> ${pInicio.velocidade || 0} km/h
             </div>
           `);
           mInicio.addTo(routeLayerGroup);
 
-          // Marcador de Chegada da Corrida
+          // Marcador de Finalizado da Corrida
           if (pontosSessao.length > 1) {
-            const iconFim = L.divIcon({
-              className: 'marker-fim-destino',
-              html: `
-                <div style="
-                  background: #ef4444;
-                  color: #ffffff;
-                  width: 32px;
-                  height: 32px;
-                  border-radius: 9999px;
-                  border: 3px solid #ffffff;
-                  display: flex;
-                  align-items: center;
-                  justify-content: center;
-                  font-weight: 800;
-                  font-size: 11px;
-                  box-shadow: 0 4px 10px rgba(0,0,0,0.6);
-                ">
-                  ${rotuloFim}
-                </div>
-              `,
-              iconSize: [32, 32],
-              iconAnchor: [16, 16],
-              popupAnchor: [0, -18]
-            });
+            const iconFim = criarIconeStatusTrajeto(rotuloFim, '#ef4444');
 
             const mFim = L.marker([Number(pFim.latitude), Number(pFim.longitude)], {
               icon: iconFim,
-              title: `🔴 Chegada Corrida ${sIdx + 1}`
+              title: `🔴 Finalizado Corrida ${sIdx + 1}`
             });
             mFim.bindPopup(`
               <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
-                <strong style="color: #dc2626; font-size: 13px;">🔴 Chegada (Corrida ${sIdx + 1})</strong><br/>
+                <strong style="color: #dc2626; font-size: 13px;">🔴 Finalizado (Corrida ${sIdx + 1})</strong><br/>
                 <b>Data/Hora:</b> ${pFim.data_hora_gps || pFim.data_hora || 'N/D'}<br/>
                 <b>Velocidade:</b> ${pFim.velocidade || 0} km/h
               </div>
@@ -1140,10 +1136,10 @@ export const HistoricoRotas: React.FC = () => {
       .filter(p => p.numero !== null)
       .forEach(p => {
         const end = enderecos[chaveCoord(p.lat, p.lng)] || 'Localizando endereço...';
-        L.marker([p.lat, p.lng], { icon: criarIconeParada(p.numero as number), zIndexOffset: 500 })
+        L.marker([p.lat, p.lng], { icon: criarIconeParadoNumerado(p.numero as number), zIndexOffset: 500 })
           .bindPopup(`
             <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
-              <strong style="color:#a16207;">🟡 Parada ${p.numero}</strong><br/>
+              <strong style="color:#a16207;">🟡 Parado ${p.numero}</strong><br/>
               <b>Início:</b> ${fmtHora(p.inicioMs)}<br/>
               <b>Duração:</b> ${fmtDuracao(p.duracaoMin)}<br/>
               <b>Local:</b> ${end}
@@ -1781,15 +1777,15 @@ export const HistoricoRotas: React.FC = () => {
           <div className="bg-slate-950/90 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-700/80 text-xs flex items-center gap-3 shadow-lg">
             <div className="flex items-center gap-1">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>
-              <span className="text-slate-300 font-medium">A: Partida</span>
+              <span className="text-slate-300 font-medium">Início</span>
             </div>
             <div className="flex items-center gap-1">
               <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>
-              <span className="text-slate-300 font-medium">B: Destino</span>
+              <span className="text-slate-300 font-medium">Finalizado</span>
             </div>
             <div className="flex items-center gap-1">
               <span className="w-2.5 h-2.5 rounded-full bg-yellow-400 inline-block"></span>
-              <span className="text-slate-300 font-medium">Paradas ({paradasBase.filter(p => p.numero !== null).length})</span>
+              <span className="text-slate-300 font-medium">Parado ({paradasBase.filter(p => p.numero !== null).length})</span>
             </div>
             <div className="flex items-center gap-1">
               <span className="w-4 h-1 bg-[#0284c7] rounded inline-block"></span>

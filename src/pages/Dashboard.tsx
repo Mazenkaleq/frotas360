@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Tv, 
   Truck, 
@@ -237,10 +237,11 @@ export const Dashboard: React.FC = () => {
     return true;
   });
 
-  // Veículo selecionado (apenas se veiculoSelecionadoId for válido, permitindo fechar o card com "X")
-  const veiculoAtivo: Veiculo | undefined = veiculoSelecionadoId
-    ? veiculosFiltrados.find(v => String(v?.id) === String(veiculoSelecionadoId))
-    : undefined;
+  // Veículo selecionado com referência fresca para atualização instantânea dos indicadores do CardViatura
+  const veiculoAtivo = useMemo(() => {
+    if (!veiculoSelecionadoId) return undefined;
+    return (veiculosFiltrados || []).find(v => String(v?.id) === String(veiculoSelecionadoId));
+  }, [veiculosFiltrados, veiculoSelecionadoId]);
 
   // Seleciona o veículo e dispara animação suave flyTo(lat, lng, 16)
   const handleSelecionarVeiculo = (veiculoId: string | number | null) => {

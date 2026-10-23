@@ -5,7 +5,7 @@ import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
 import { d1Api } from '../services/d1Api';
 import { RouteMatchingService } from '../services/routeMatchingService';
-import { Crosshair, Route, Eye, EyeOff } from 'lucide-react';
+import { Crosshair, Route, Eye, EyeOff, Navigation2, Compass } from 'lucide-react';
 
 interface MapaCCOProps {
   veiculos: Veiculo[];
@@ -153,14 +153,18 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
   const markersByIdRef = useRef<Map<string, L.Marker>>(new Map());
   const [exibirTrajeto, setExibirTrajeto] = useState<boolean>(false);
   const [mapaPronto, setMapaPronto] = useState<boolean>(false);
+  const [seguirCamera, setSeguirCamera] = useState<boolean>(true);
 
   // Referências para controle de auto-enquadramento de frota multi-tenant
   const ultimoTenantOuFrotaRef = useRef<string>('');
   const jaEnquadrouFrotaRef = useRef<boolean>(false);
 
-  // Reseta a exibição do trajeto ao trocar de viatura selecionada
+  // Ao trocar de viatura selecionada, ativa o seguidor e reseta traçado
   useEffect(() => {
     setExibirTrajeto(false);
+    if (veiculoSelecionadoId) {
+      setSeguirCamera(true);
+    }
   }, [veiculoSelecionadoId]);
 
   // 3. Fallback Resiliente para Frota Nova: Centro geográfico do Brasil (sem mock de cidades)
@@ -227,6 +231,11 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
     mapInstanceRef.current = map;
     markersGroupRef.current = L.layerGroup().addTo(map);
     polylineGroupRef.current = L.layerGroup().addTo(map);
+
+    // Se o operador arrastar o mapa manualmente, desativa temporariamente a trava de câmera
+    map.on('dragstart', () => {
+      setSeguirCamera(false);
+    });
 
     setMapaPronto(true);
     setTimeout(() => {
@@ -570,20 +579,22 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
     };
   }, [veiculoSelecionadoId, exibirTrajeto]);
 
-  // Acompanhamento suave da movimentação do veículo selecionado quando as coordenadas mudarem
+  // Modo Seguidor de Câmera Sob Demanda (Trava Cabine)
+  // Quando ativado e houver uma viatura selecionada em movimento:
+  // map.panTo([lat, lng], { animate: true, duration: 2.5, easeLinearity: 0.25 });
   useEffect(() => {
     const map = mapInstanceRef.current;
-    if (!map || !veiculoSelecionadoId) return;
+    if (!map || !veiculoSelecionadoId || !seguirCamera) return;
 
     const veiculo = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
     if (veiculo) {
       const lat = Number(veiculo.ultima_latitude);
       const lng = Number(veiculo.ultima_longitude);
       if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
-        map.panTo([lat, lng], { animate: true, duration: 1.0 });
+        map.panTo([lat, lng], { animate: true, duration: 2.5, easeLinearity: 0.25 });
       }
     }
-  }, [veiculos, veiculoSelecionadoId]);
+  }, [veiculos, veiculoSelecionadoId, seguirCamera]);
 
   // Atende a cliques manuais de foco (como na lista de viaturas) com flyTo zoom 16
   useEffect(() => {
@@ -600,6 +611,36 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
       {/* Botões de Controle no Topo Direito */}
       <div className="absolute top-3 right-3 z-[1000] flex items-center gap-2">
+        {/* Botão Flutuante Modo Seguidor de Câmera / Trava Cabine Sob Demanda */}
+        {veiculoSelecionadoId && (
+          <button
+            type="button"
+            onClick={() => {
+              setSeguirCamera(prev => {
+                const proximo = !prev;
+                if (proximo && mapInstanceRef.current && veiculoSelecionado) {
+                  const lat = Number(veiculoSelecionado.ultima_latitude);
+                  const lng = Number(veiculoSelecionado.ultima_longitude);
+                  if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
+                    mapInstanceRef.current.panTo([lat, lng], { animate: true, duration: 1.2, easeLinearity: 0.25 });
+                  }
+                }
+                return proximo;
+              });
+            }}
+            title={seguirCamera ? "Trava de câmera ligada: acompanhando o carro em tempo real (clique para pausar)" : "Centralizar no carro e ativar seguidor automático"}
+            className={`px-3 py-1.5 rounded-xl border shadow-lg text-xs font-semibold flex items-center gap-1.5 backdrop-blur transition-all active:scale-95 cursor-pointer ${
+              seguirCamera
+                ? 'bg-emerald-600/90 hover:bg-emerald-500 text-white border-emerald-400/50 shadow-emerald-600/30'
+                : 'bg-slate-900/90 hover:bg-slate-800 text-slate-300 hover:text-white border-slate-700/80'
+            }`}
+          >
+            <Navigation2 className={`w-3.5 h-3.5 transition-transform ${seguirCamera ? 'rotate-45 text-emerald-200' : 'text-slate-400'}`} />
+            <span>{seguirCamera ? 'Seguindo Carro' : 'Seguir Automático'}</span>
+            <span className={`w-2 h-2 rounded-full ${seguirCamera ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+          </button>
+        )}
+
         {/* Botão Sob Demanda: Ocultar / Exibir Linha do Percurso (quando viatura selecionada) */}
         {veiculoSelecionadoId && (
           <button
