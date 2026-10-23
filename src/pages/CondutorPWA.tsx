@@ -492,13 +492,92 @@ export const CondutorPWA: React.FC = () => {
     setErroScanner(null);
   };
 
-  // Processamento do QR Code lido (Viatura ou Crachá)
+  // Processamento do QR Code lido (Auto-detecção: Viatura ou Crachá)
   const handleQrCodeLido = async (conteudoLido: string, modo: 'viatura' | 'cracha') => {
     await fecharScanner();
+    const textoLimpo = (conteudoLido || '').trim();
 
-    if (modo === 'cracha') {
-      // Leitura do Crachá do Condutor
-      let token = conteudoLido.trim();
+    try {
+      // 1. AUTO-DETECÇÃO: VERIFICA SE É QR CODE DE VIATURA / CARRO
+      // Suporta URLs (ex: https://dominio/condutor?veiculo_id=UUID ou ?placa=ABC1234), JSON ou ID/Placa direta
+      let veiculoIdDetectado: string | null = null;
+      let placaDetectada: string | null = null;
+
+      if (textoLimpo.includes('veiculo_id=') || textoLimpo.includes('placa=') || (textoLimpo.startsWith('http') && textoLimpo.includes('/condutor'))) {
+        try {
+          const urlObj = new URL(textoLimpo.startsWith('http') ? textoLimpo : `https://frotas360.local/${textoLimpo.replace(/^\//, '')}`);
+          veiculoIdDetectado = urlObj.searchParams.get('veiculo_id') || urlObj.searchParams.get('veicId');
+          placaDetectada = urlObj.searchParams.get('placa');
+        } catch (e) {
+          const mVeic = textoLimpo.match(/[?&]veiculo_id=([^&#]+)/);
+          if (mVeic) veiculoIdDetectado = decodeURIComponent(mVeic[1]);
+          const mPlaca = textoLimpo.match(/[?&]placa=([^&#]+)/);
+          if (mPlaca) placaDetectada = decodeURIComponent(mPlaca[1]);
+        }
+      } else if (textoLimpo.startsWith('{') && textoLimpo.endsWith('}')) {
+        try {
+          const parsed = JSON.parse(textoLimpo);
+          veiculoIdDetectado = parsed.veiculo_id ? String(parsed.veiculo_id) : null;
+          placaDetectada = parsed.placa || null;
+        } catch (e) {}
+      }
+
+      // Se já temos a lista de veículos locais ou se o texto bate com um ID / placa
+      let targetVeic: Veiculo | undefined = undefined;
+
+      if (veiculoIdDetectado || placaDetectada) {
+        const veics = (veiculosDisponiveis && veiculosDisponiveis.length > 0)
+          ? veiculosDisponiveis
+          : await d1Api.getVeiculos(undefined, motorista?.tenant_id);
+
+        targetVeic = veics.find(v => 
+          (veiculoIdDetectado && String(v.id) === String(veiculoIdDetectado)) ||
+          (placaDetectada && v.placa.toUpperCase() === placaDetectada.toUpperCase())
+        );
+
+        if (!targetVeic) {
+          const todos = await d1Api.getVeiculos();
+          targetVeic = todos.find(v => 
+            (veiculoIdDetectado && String(v.id) === String(veiculoIdDetectado)) ||
+            (placaDetectada && v.placa.toUpperCase() === placaDetectada.toUpperCase())
+          );
+        }
+      } else if (modo === 'viatura' || veiculosDisponiveis.some(v => String(v.id) === textoLimpo || v.placa.toUpperCase() === textoLimpo.toUpperCase())) {
+        const veics = (veiculosDisponiveis && veiculosDisponiveis.length > 0)
+          ? veiculosDisponiveis
+          : await d1Api.getVeiculos(undefined, motorista?.tenant_id);
+
+        targetVeic = veics.find(v => 
+          String(v.id) === textoLimpo || 
+          v.placa.toUpperCase() === textoLimpo.toUpperCase()
+        );
+
+        if (!targetVeic) {
+          const todos = await d1Api.getVeiculos();
+          targetVeic = todos.find(v => 
+            String(v.id) === textoLimpo || 
+            v.placa.toUpperCase() === textoLimpo.toUpperCase()
+          );
+        }
+      }
+
+      // Se for uma viatura detectada:
+      if (targetVeic) {
+        if (!motorista) {
+          // Condutor ainda não se identificou: armazena a viatura e pede o crachá
+          sessionStorage.setItem('frotas360_pending_veiculo_id', String(targetVeic.id));
+          alert(`Viatura ${targetVeic.placa} identificada! Agora, por favor, aponte a câmera para o QR Code do seu Crachá.`);
+          setTimeout(() => abrirScanner('cracha'), 400);
+          return;
+        }
+
+        // Condutor autenticado: vincula e inicia a operação com o veículo
+        await assumirViaturaOperacional(targetVeic);
+        return;
+      }
+
+      // 2. SE NÃO FOR VIATURA, PROCESSA COMO CRACHÁ DO MOTORISTA
+      let token = textoLimpo;
       if (token.includes('token=')) {
         try {
           const u = new URL(token);
@@ -526,72 +605,28 @@ export const CondutorPWA: React.FC = () => {
             if (v) setVeiculoAtivo(v);
           }
 
-          // Se o condutor havia acabado de escanear uma viatura com a câmera nativa antes do login
+          // Se havia uma viatura pré-escaneada, assume imediatamente
           const pendingVeicId = sessionStorage.getItem('frotas360_pending_veiculo_id');
           if (pendingVeicId && (!sessao || sessao.status !== 'ativo')) {
             sessionStorage.removeItem('frotas360_pending_veiculo_id');
-            const targetVeic = (await d1Api.getVeiculos()).find(v => String(v.id) === String(pendingVeicId));
-            if (targetVeic) {
+            const target = (await d1Api.getVeiculos()).find(v => String(v.id) === String(pendingVeicId));
+            if (target) {
               setTimeout(() => {
-                assumirViaturaOperacional(targetVeic);
+                assumirViaturaOperacional(target);
               }, 400);
             }
           }
         } else {
-          alert(`Crachá não reconhecido ou condutor inativo no Cloudflare D1 (Token: ${token}).`);
+          alert(`Código não reconhecido como Viatura nem como Crachá válido no Cloudflare D1 (Lido: ${conteudoLido}).`);
         }
       } catch (e) {
-        alert('Erro ao validar token no Cloudflare D1.');
+        alert('Erro ao validar código no Cloudflare D1.');
       } finally {
         setCarregandoAuth(false);
       }
-      return;
-    }
-
-    // Leitura do QR Code da Viatura (ESTADO A -> ESTADO B)
-    let veicId: string | null = null;
-    let placa: string | null = null;
-
-    // Trata URL completa gerada pelo sistema (ex: https://dominio/condutor?veiculo_id=123)
-    if (conteudoLido.includes('veiculo_id=') || conteudoLido.includes('placa=') || conteudoLido.startsWith('http')) {
-      try {
-        const urlObj = new URL(conteudoLido.startsWith('http') ? conteudoLido : `https://frotas360.local/${conteudoLido.replace(/^\//, '')}`);
-        veicId = urlObj.searchParams.get('veiculo_id') || urlObj.searchParams.get('veicId');
-        placa = urlObj.searchParams.get('placa');
-      } catch (e) {
-        const m = conteudoLido.match(/[?&]veiculo_id=([^&#]+)/);
-        if (m) veicId = decodeURIComponent(m[1]);
-      }
-    }
-
-    if (!veicId && !placa) {
-      try {
-        const parsed = JSON.parse(conteudoLido);
-        veicId = parsed.veiculo_id ? String(parsed.veiculo_id) : null;
-        placa = parsed.placa || null;
-      } catch (e) {
-        placa = conteudoLido.trim().toUpperCase();
-      }
-    }
-
-    const veics = await d1Api.getVeiculos(undefined, motorista?.tenant_id);
-    let encontrado = veics.find(v => 
-      (veicId && String(v.id) === String(veicId)) ||
-      (placa && v.placa.toUpperCase() === placa)
-    );
-
-    if (!encontrado) {
-      const todos = await d1Api.getVeiculos();
-      encontrado = todos.find(v => 
-        (veicId && String(v.id) === String(veicId)) ||
-        (placa && v.placa.toUpperCase() === placa)
-      );
-    }
-
-    if (encontrado) {
-      await assumirViaturaOperacional(encontrado);
-    } else {
-      alert(`Viatura não cadastrada no sistema (Conteúdo lido: ${conteudoLido}).`);
+    } catch (err) {
+      console.error('Erro ao processar QR Code:', err);
+      alert('Código não reconhecido. Certifique-se de apontar para o QR Code da Viatura ou Crachá.');
     }
   };
 
