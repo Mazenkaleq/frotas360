@@ -135,10 +135,15 @@ export const Dashboard: React.FC = () => {
 
           let statusOperacional: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | 'sem_comunicacao' = 'disponivel';
 
-          if (v.status_operacional === 'disponivel' || (!temSessao && !v.motorista_id)) {
+          // Se passou mais de 3 minutos sem comunicação, a ignição física não pode ser considerada ligada
+          if (semComunicacao || v.status_operacional === 'desligado') {
+            if (temSessao) {
+              statusOperacional = 'desligado'; // Ou sem comunicação
+            } else {
+              statusOperacional = 'disponivel';
+            }
+          } else if (v.status_operacional === 'disponivel' || (!temSessao && !v.motorista_id)) {
             statusOperacional = 'disponivel'; // 🔵 Azul / Disponível (Livre para assumir)
-          } else if (semComunicacao || v.status_operacional === 'desligado') {
-            statusOperacional = 'desligado'; // Cinzento / offline (> 3 minutos sem comunicação ou desligado)
           } else if (v.status_operacional === 'em_transito' || (temSessao && vel >= 2)) {
             statusOperacional = 'em_transito'; // 🟢 Verde (Em Trânsito)
           } else if (v.status_operacional === 'parado_ligado' || (temSessao && vel < 2)) {
