@@ -1798,9 +1798,6 @@ export class D1ApiClient {
           params.push(dados.motorista_id !== null ? String(dados.motorista_id) : null);
           if (dados.motorista_id === null) {
             sets.push('motorista_padrao_id = NULL');
-            sets.push('motorista_ativo_id = NULL');
-            sets.push('motorista_ativo_nome = NULL');
-            sets.push('turno_iniciado_em = NULL');
           }
         }
         if (dados.ultima_ignicao !== undefined) {
@@ -1858,9 +1855,6 @@ export class D1ApiClient {
           UPDATE veiculos SET 
             motorista_id = NULL,
             motorista_padrao_id = NULL,
-            motorista_ativo_id = NULL,
-            motorista_ativo_nome = NULL,
-            turno_iniciado_em = NULL,
             status_operacional = 'disponivel', 
             status = 'ativo',
             ultima_ignicao = 0,
@@ -3450,95 +3444,67 @@ export class D1ApiClient {
       gravar_historico
     } = dados;
 
-    const deveGravarHistorico = gravar_historico !== undefined
-      ? Boolean(gravar_historico)
-      : (Number(velocidade) >= 2);
-
-    const sqlVeiculo = `
-      UPDATE veiculos SET
-        ultima_latitude = ?,
-        ultima_longitude = ?,
-        ultima_velocidade = ?,
-        ultimo_rumo = ?,
-        ultima_ignicao = ?,
-        status_operacional = ?,
-        motorista_id = ?,
-        ultima_atualizacao = datetime('now')
-      WHERE id = ?;
-    `;
-    const paramsVeiculo = [
-      Number(latitude),
-      Number(longitude),
-      Number(velocidade),
-      Number(rumo),
-      Number(ignicao !== undefined ? ignicao : 1),
-      status_operacional,
-      motorista_id ? String(motorista_id) : null,
-      String(veiculo_id)
-    ];
-
-    const sqlHistorico = `
-      INSERT INTO historico_posicoes (
-        tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id, latitude, longitude,
-        velocidade, rumo, ignicao, data_hora_gps, data_hora_servidor,
-        sincronizado_em
-      ) VALUES (
-        ?, ?, 'celular', ?, ?, ?, ?,
-        ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
-      );
-    `;
-    const paramsHistorico = [
-      tenant_id ? String(tenant_id) : (this.getTenantAtivoId() || 'tenant-pmcv'),
-      String(veiculo_id),
-      motorista_id ? String(motorista_id) : null,
-      sessao_id ? String(sessao_id) : null,
-      Number(latitude),
-      Number(longitude),
-      Number(velocidade),
-      Number(rumo),
-      Number(ignicao !== undefined ? ignicao : 1)
-    ];
+    const deveGravarHistorico = gravar_historico !== undefined ? Boolean(gravar_historico) : (Number(velocidade) >= 2);
 
     if (this.isConfigured) {
       try {
-        const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
-        const res = await fetch(D1_ENDPOINT, {
-          method: 'POST',
-          headers: {
-            ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            action: 'enviarTelemetriaPosicao',
-            veiculo_id,
-            tenant_id: tenant_id || this.getTenantAtivoId(),
-            motorista_id,
-            sessao_id,
-            latitude,
-            longitude,
-            velocidade,
-            rumo,
-            ignicao,
-            status_operacional,
-            gravar_historico: deveGravarHistorico
-          })
-        });
+        // 1. Atualiza a tabela veiculos usando apenas colunas padrão do banco
+        const sqlVeiculo = `
+          UPDATE veiculos SET
+            ultima_latitude = ?,
+            ultima_longitude = ?,
+            ultima_velocidade = ?,
+            ultimo_rumo = ?,
+            ultima_ignicao = ?,
+            status_operacional = ?,
+            motorista_id = ?,
+            ultima_atualizacao = datetime('now'),
+            sincronizado_em = datetime('now')
+          WHERE id = ?;
+        `;
+        await this.executeD1Http(sqlVeiculo, [
+          Number(latitude),
+          Number(longitude),
+          Number(velocidade),
+          Number(rumo),
+          Number(ignicao !== undefined ? ignicao : 1),
+          status_operacional,
+          motorista_id ? String(motorista_id) : null,
+          String(veiculo_id)
+        ]);
 
-        if (!res.ok) {
-          const batchStmts = [{ sql: sqlVeiculo, params: paramsVeiculo }];
-          if (deveGravarHistorico) {
-            batchStmts.push({ sql: sqlHistorico, params: paramsHistorico });
-          }
-          await this.batch(batchStmts);
+        // 2. Se houver deslocamento real ou fechamento, insere em historico_posicoes
+        if (deveGravarHistorico) {
+          const sqlHist = `
+            INSERT INTO historico_posicoes (
+              tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id,
+              latitude, longitude, velocidade, rumo, ignicao,
+              data_hora_gps, data_hora_servidor, sincronizado_em
+            ) VALUES (
+              ?, ?, 'celular', ?, ?,
+              ?, ?, ?, ?, ?,
+              datetime('now'), datetime('now'), datetime('now')
+            );
+          `;
+          await this.executeD1Http(sqlHist, [
+            tenant_id ? String(tenant_id) : (this.getTenantAtivoId() || 'tenant-pmcv'),
+            String(veiculo_id),
+            motorista_id ? String(motorista_id) : null,
+            sessao_id ? String(sessao_id) : null,
+            Number(latitude),
+            Number(longitude),
+            Number(velocidade),
+            Number(rumo),
+            Number(ignicao !== undefined ? ignicao : 1)
+          ]);
         }
       } catch (err) {
-        console.warn('[D1 API] Erro ao enviar telemetria posição, mantendo persistência local:', err);
+        console.warn('[D1 API] Erro ao enviar telemetria para o D1:', err);
       }
     }
 
     localDb.atualizarLocalizacaoVeiculo(veiculo_id, latitude, longitude, velocidade, rumo);
 
-    // Só adiciona ao histórico local se deve gravar histórico (deslocamento real)
     if (deveGravarHistorico) {
       const pontoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}`;
       localDb.adicionarPontoHistorico({
@@ -3571,9 +3537,6 @@ export class D1ApiClient {
       UPDATE veiculos SET
         motorista_id = NULL,
         motorista_padrao_id = NULL,
-        motorista_ativo_id = NULL,
-        motorista_ativo_nome = NULL,
-        turno_iniciado_em = NULL,
         ultima_ignicao = 0,
         ultima_velocidade = 0,
         status_operacional = 'disponivel',
