@@ -295,6 +295,7 @@ export interface SessaoViatura {
   encerrado_em?: string | null;
   finalizado_em?: string | null;
   status: 'ativo' | 'finalizado' | 'encerrado';
+  origem_rastreamento?: string;
   origem_nome?: string;
   origem_lat?: number;
   origem_lng?: number;

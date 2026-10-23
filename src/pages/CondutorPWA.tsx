@@ -27,7 +27,7 @@ import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../ser
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
-import { Motorista, Veiculo, SessaoViatura } from '../types';
+import { Motorista, Veiculo, SessaoViatura, PontoOfflineFila } from '../types';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
@@ -118,17 +118,17 @@ export const CondutorPWA: React.FC = () => {
   const ultimoPontoCalculoVelRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
   const ultimaVelocidadeRef = useRef<number>(0);
 
-  // Screen WakeLock para iPhone (iOS Safari) e dispositivos móveis
+  // Screen WakeLock para iPhone (iOS Safari) e dispositivos móveis (mantém a tela acesa no suporte)
   const wakeLockRef = useRef<any>(null);
 
   const solicitarWakeLock = async () => {
-    if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
-      try {
+    try {
+      if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
         wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
         console.log('[CondutorPWA] Screen WakeLock ativado com sucesso.');
-      } catch (e) {
-        console.warn('[CondutorPWA] Não foi possível ativar Screen WakeLock:', e);
       }
+    } catch (e) {
+      console.warn('[CondutorPWA] WakeLock bloqueado pelo aparelho:', e);
     }
   };
 
@@ -139,6 +139,31 @@ export const CondutorPWA: React.FC = () => {
         wakeLockRef.current = null;
         console.log('[CondutorPWA] Screen WakeLock liberado.');
       } catch (e) {}
+    }
+  };
+
+  // Descarregamento da Fila Offline do IndexedDB para o Cloudflare D1
+  const sincronizandoFilaRef = useRef<boolean>(false);
+  const descarregarFilaOffline = async () => {
+    if (sincronizandoFilaRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    try {
+      sincronizandoFilaRef.current = true;
+      const pontosPendentes = await telemetriaQueue.obterPontosPendentes(50);
+      if (pontosPendentes.length > 0) {
+        console.log(`[CondutorPWA] Descarregando lote de ${pontosPendentes.length} posições offline no D1...`);
+        const sucesso = await d1Api.salvarLotePosicoes(pontosPendentes);
+        if (sucesso) {
+          const idsSincronizados = pontosPendentes.map(p => p.id);
+          await telemetriaQueue.deletarPontosSincronizados(idsSincronizados);
+          console.log(`[CondutorPWA] Lote de ${pontosPendentes.length} pontos offline sincronizado com sucesso.`);
+        }
+      }
+    } catch (err) {
+      console.warn('[CondutorPWA] Falha ao descarregar fila offline no D1:', err);
+    } finally {
+      sincronizandoFilaRef.current = false;
     }
   };
 
@@ -409,10 +434,37 @@ export const CondutorPWA: React.FC = () => {
             ultimoHeadingGravadoRef.current = heading || 0;
           }
 
-          // Executa I/O de forma estritamente assíncrona desacoplada da renderização do velocímetro
+          // Executa I/O com BUFFER OFFLINE OBRIGATÓRIO (IndexedDB):
+          // Salva imediatamente na fila local antes de tentar rede para não perder pontos se 4G cair ou tela escurecer
           Promise.resolve().then(async () => {
+            const pontoFilaId = `${veiculoAtivo.id}-${sessaoAtiva.id}-${agora}-${Math.random().toString(36).substr(2, 5)}`;
+            let pontoOfflineCriado: PontoOfflineFila | null = null;
+
+            if (deveGravarHistorico) {
+              pontoOfflineCriado = {
+                id: pontoFilaId,
+                veiculo_id: veiculoAtivo.id,
+                tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
+                motorista_id: motorista.id,
+                motorista_nome: motorista.nome,
+                sessao_id: sessaoAtiva.id,
+                device_uuid: gpsTrackerService.getState().deviceUuid || 'PWA-CONDUTOR',
+                latitude,
+                longitude,
+                velocidade: velKmH,
+                rumo: heading || 0,
+                precisao: precisaoGps,
+                ignicao: 1,
+                capturado_em: new Date(agora).toISOString(),
+                fonte_dado: 'celular',
+                tentativas: 0
+              };
+              // Persistência segura prévia no IndexedDB
+              await telemetriaQueue.enfileirarPonto(pontoOfflineCriado);
+            }
+
             try {
-              await d1Api.enviarTelemetriaPosicao({
+              const resEnvio = await d1Api.enviarTelemetriaPosicao({
                 veiculo_id: veiculoAtivo.id,
                 tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
                 motorista_id: motorista.id,
@@ -425,8 +477,17 @@ export const CondutorPWA: React.FC = () => {
                 status_operacional: statusOperacional,
                 gravar_historico: deveGravarHistorico
               });
+
+              if (resEnvio && pontoOfflineCriado) {
+                // Sucesso na escrita D1: remove da fila offline
+                await telemetriaQueue.deletarPontosSincronizados([pontoFilaId]);
+              }
+
+              // Se a conexão respondeu OK, tenta descarregar quaisquer pontos pendentes que ficaram para trás
+              descarregarFilaOffline();
             } catch (err) {
-              console.error('Erro de GPS no telemóvel:', err);
+              // Conexão oscilou ou 4G caiu: o ponto PERMANECE SEGURO no IndexedDB para envio posterior
+              console.warn('[CondutorPWA] Rede instável: ponto retido no IndexedDB para sincronização posterior:', err);
             }
           });
         }
@@ -467,13 +528,30 @@ export const CondutorPWA: React.FC = () => {
         if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
           navigator.geolocation.getCurrentPosition(() => {}, () => {}, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
         }
+        // Descarrega quaisquer pontos acumulados na fila offline durante o período em segundo plano
+        descarregarFilaOffline();
       }
     };
 
+    const handleOnline = () => {
+      console.log('[CondutorPWA] Conexão restabelecida: descarregando fila offline...');
+      descarregarFilaOffline();
+    };
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
+
+    // Tentativa periódica de descarregar fila offline a cada 10 segundos
+    const syncInterval = setInterval(() => {
+      if (sessaoAtiva) {
+        descarregarFilaOffline();
+      }
+    }, 10000);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
+      clearInterval(syncInterval);
       liberarWakeLock();
     };
   }, [sessaoAtiva?.id]);
@@ -770,6 +848,7 @@ export const CondutorPWA: React.FC = () => {
         motorista_id: motorista.id,
         iniciado_em: new Date().toISOString(),
         status: 'ativo',
+        origem_rastreamento: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
         origem_nome: enderecoOrigem,
         origem_lat: lat,
         origem_lng: lng,
@@ -955,6 +1034,10 @@ export const CondutorPWA: React.FC = () => {
       });
 
       gpsTrackerService.stopTracking();
+      // Descarrega todos os pontos pendentes da fila antes de encerrar
+      try {
+        await descarregarFilaOffline();
+      } catch (e) {}
       await telemetriaQueue.limparTodaFila();
       await liberarWakeLock();
 
