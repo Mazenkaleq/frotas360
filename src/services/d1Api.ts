@@ -2303,14 +2303,19 @@ export class D1ApiClient {
         );
         const sql = `
           INSERT INTO sessoes_viatura (
-            id, tenant_id, veiculo_id, motorista_id, iniciado_em, status,
+            id, tenant_id, veiculo_id, motorista_id, origem_rastreamento, iniciado_em, status,
             origem_nome, origem_lat, origem_lng, km_inicial, criado_em
-          ) VALUES (?, ?, ?, ?, datetime('now'), 'ativo', ?, ?, ?, ?, datetime('now'));
+          ) VALUES (?, ?, ?, ?, 'celular', datetime('now'), 'ativo', ?, ?, ?, ?, datetime('now'));
         `;
         await this.executeD1Http(sql, [
-          sessao.id, sessao.tenant_id, sessao.veiculo_id, sessao.motorista_id,
-          sessao.origem_nome || null, sessao.origem_lat || null,
-          sessao.origem_lng || null, sessao.km_inicial || 0
+          sessao.id,
+          sessao.tenant_id,
+          sessao.veiculo_id,
+          sessao.motorista_id,
+          sessao.origem_nome || null,
+          sessao.origem_lat || null,
+          sessao.origem_lng || null,
+          sessao.km_inicial || 0
         ]);
       } catch (e) {
         console.warn('[D1ApiClient] Falha ao iniciar sessão de viatura no D1:', e);

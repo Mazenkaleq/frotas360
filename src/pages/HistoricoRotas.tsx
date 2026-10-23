@@ -746,7 +746,7 @@ export const HistoricoRotas: React.FC = () => {
       const lista = await d1Api.getRelatorioSessoes(
         vid,
         targetTid || undefined,
-        100,
+        50,
         motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined,
         dataInicio,
         dataFim
@@ -1595,20 +1595,28 @@ export const HistoricoRotas: React.FC = () => {
               }}
               className="w-full bg-slate-950 text-white text-xs font-bold px-3 py-2.5 rounded-xl border border-slate-800 focus:border-sky-500 focus:outline-none cursor-pointer transition-all"
             >
-              <option value="todas">Todas as Corridas do Dia {sessoes.length > 0 ? `(${sessoes.length})` : ''}</option>
-              {sessoes.map((s, idx) => {
-                const numCorrida = String(sessoes.length - idx).padStart(2, '0');
-                const iniHora = new Date(s.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-                const fimHora = s.finalizado_em 
-                  ? new Date(s.finalizado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-                  : 'em andamento';
-                const condutorNome = s.motorista_nome ? s.motorista_nome.split(' ')[0] : 'Condutor';
-                return (
-                  <option key={String(s.id)} value={String(s.id)}>
-                    Corrida {numCorrida} - {iniHora} às {fimHora} ({condutorNome})
-                  </option>
-                );
-              })}
+              {sessoes.length > 0 ? (
+                <>
+                  <option value="todas">Todas as Corridas do Dia ({sessoes.length})</option>
+                  {sessoes.map((s, idx) => {
+                    const numCorrida = String(sessoes.length - idx).padStart(2, '0');
+                    const iniHora = new Date(s.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+                    const fimHora = s.finalizado_em 
+                      ? new Date(s.finalizado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+                      : 'em andamento';
+                    const distKm = s.distancia_km ? `${Number(s.distancia_km).toFixed(1)} km` : '';
+                    const infoDist = distKm ? ` (${distKm})` : '';
+                    const condutorNome = s.motorista_nome ? ` • ${s.motorista_nome.split(' ')[0]}` : '';
+                    return (
+                      <option key={String(s.id)} value={String(s.id)}>
+                        Corrida {numCorrida} - {iniHora} até {fimHora}{infoDist}{condutorNome}
+                      </option>
+                    );
+                  })}
+                </>
+              ) : (
+                <option value="todas">Nenhuma corrida individualizada registrada nesta data</option>
+              )}
             </select>
           </div>
 

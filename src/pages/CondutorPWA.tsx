@@ -118,6 +118,30 @@ export const CondutorPWA: React.FC = () => {
   const ultimoPontoCalculoVelRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
   const ultimaVelocidadeRef = useRef<number>(0);
 
+  // Screen WakeLock para iPhone (iOS Safari) e dispositivos móveis
+  const wakeLockRef = useRef<any>(null);
+
+  const solicitarWakeLock = async () => {
+    if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
+      try {
+        wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
+        console.log('[CondutorPWA] Screen WakeLock ativado com sucesso.');
+      } catch (e) {
+        console.warn('[CondutorPWA] Não foi possível ativar Screen WakeLock:', e);
+      }
+    }
+  };
+
+  const liberarWakeLock = async () => {
+    if (wakeLockRef.current) {
+      try {
+        await wakeLockRef.current.release();
+        wakeLockRef.current = null;
+        console.log('[CondutorPWA] Screen WakeLock liberado.');
+      } catch (e) {}
+    }
+  };
+
   // 1. Escuta do evento nativo beforeinstallprompt
   useEffect(() => {
     const handleBeforeInstall = (e: any) => {
@@ -408,7 +432,7 @@ export const CondutorPWA: React.FC = () => {
         }
       },
       (err) => console.error('Erro de GPS no telemóvel:', err),
-      { enableHighAccuracy: true, timeout: 5000, maximumAge: 1000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
 
     watchIdRef.current = watchId;
@@ -420,6 +444,39 @@ export const CondutorPWA: React.FC = () => {
       watchIdRef.current = null;
     };
   }, [sessaoAtiva?.id, veiculoAtivo?.id, motorista?.id]);
+
+  // 6. Prevenção de Tela Apagada e Reativação de GPS para iPhone (iOS Safari)
+  useEffect(() => {
+    if (!sessaoAtiva) {
+      liberarWakeLock();
+      return;
+    }
+
+    // Ativa Screen WakeLock se houver sessão ativa
+    solicitarWakeLock();
+
+    const handleVisibilityChange = async () => {
+      if (document.visibilityState === 'visible' && sessaoAtiva) {
+        // Reativa o WakeLock se o iOS tiver suspendido ao alternar abas
+        if ('wakeLock' in navigator) {
+          try {
+            await (navigator as any).wakeLock.request('screen');
+          } catch (e) {}
+        }
+        // Força uma leitura imediata de posição para acordar o sensor GPS do iPhone
+        if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+          navigator.geolocation.getCurrentPosition(() => {}, () => {}, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      liberarWakeLock();
+    };
+  }, [sessaoAtiva?.id]);
 
   // Limpeza de scanner ao desmontar
   useEffect(() => {
@@ -788,6 +845,9 @@ export const CondutorPWA: React.FC = () => {
         velocidadeMinima: velMinimaVeiculo
       });
 
+      // Ativa Keep-Screen-On imediatamente ao assumir a viatura
+      await solicitarWakeLock();
+
       setSelecaoManualAberta(false);
     } catch (err: any) {
       console.error('[CondutorPWA] Erro ao assumir viatura:', err);
@@ -896,6 +956,7 @@ export const CondutorPWA: React.FC = () => {
 
       gpsTrackerService.stopTracking();
       await telemetriaQueue.limparTodaFila();
+      await liberarWakeLock();
 
       // Reset atômico e limpeza total do PWA para repouso (zerando KM, velocidade e temporizador)
       setVelocidade(0);

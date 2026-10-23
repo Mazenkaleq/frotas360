@@ -464,8 +464,12 @@ export const Pessoas: React.FC = () => {
                               className="w-12 h-12 rounded-full object-cover border-2 border-emerald-400/80 shadow-md flex-shrink-0"
                             />
                           ) : (
-                            <div className="w-12 h-12 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-sky-400 flex-shrink-0">
-                              <UserCheck className="w-6 h-6" />
+                            <div className="w-12 h-12 rounded-full bg-gradient-to-br from-emerald-600 to-teal-500 border-2 border-emerald-400/80 flex items-center justify-center text-white font-extrabold text-sm shadow-md flex-shrink-0 select-none">
+                              {(() => {
+                                const partes = (m.nome || '').trim().split(/\s+/);
+                                if (partes.length === 1) return partes[0].substring(0, 2).toUpperCase() || 'CD';
+                                return (partes[0][0] + partes[partes.length - 1][0]).toUpperCase();
+                              })()}
                             </div>
                           )}
                           <div>

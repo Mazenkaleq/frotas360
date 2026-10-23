@@ -115,6 +115,13 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
   const condutorNome = veiculo.motorista_ativo_nome || motoristaAtivo?.nome || 'Viatura Livre (Uso Compartilhado)';
   const condutorFoto = motoristaAtivo?.foto_url;
 
+  const obterIniciais = (nome?: string) => {
+    if (!nome) return 'CD';
+    const partes = nome.trim().split(/\s+/);
+    if (partes.length === 1) return partes[0].substring(0, 2).toUpperCase();
+    return (partes[0][0] + partes[partes.length - 1][0]).toUpperCase();
+  };
+
   return (
     <div
       className={`w-80 md:w-96 bg-slate-950/92 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-2xl p-4 transition-all duration-300 ${
@@ -267,8 +274,8 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
                 className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center bg-slate-800 text-sky-400">
-                <UserCheck className="w-4 h-4" />
+              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-emerald-600 to-teal-500 text-white font-extrabold text-xs shadow-inner select-none">
+                {obterIniciais(veiculo.motorista_ativo_nome || motoristaAtivo?.nome || condutorNome)}
               </div>
             )}
           </div>
@@ -684,9 +691,11 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
                       className="w-40 h-40 rounded-full object-cover border-4 border-emerald-400/90 shadow-2xl shadow-emerald-500/20"
                     />
                   ) : (
-                    <div className="w-40 h-40 rounded-full bg-slate-800 border-4 border-slate-700 flex flex-col items-center justify-center text-slate-400">
-                      <UserCheck className="w-16 h-16 text-slate-500 mb-2" />
-                      <span className="text-xs text-slate-500">Foto não cadastrada</span>
+                    <div className="w-40 h-40 rounded-full bg-gradient-to-br from-emerald-600 via-teal-600 to-cyan-500 border-4 border-emerald-400/80 flex flex-col items-center justify-center text-white shadow-2xl shadow-emerald-500/25 select-none">
+                      <span className="text-4xl font-black tracking-wider">
+                        {obterIniciais(veiculo.motorista_ativo_nome || motoristaAtivo?.nome || condutorNome)}
+                      </span>
+                      <span className="text-[11px] font-semibold text-emerald-100/90 mt-1">Foto não cadastrada</span>
                     </div>
                   )}
                 </div>
