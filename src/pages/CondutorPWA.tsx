@@ -109,6 +109,7 @@ export const CondutorPWA: React.FC = () => {
 
   const watchIdRef = useRef<number | null>(null);
   const ultimaPosicaoGravadaRef = useRef<{ lat: number; lng: number } | null>(null);
+  const ultimaPosicaoOdometroRef = useRef<{ lat: number; lng: number } | null>(null);
   const ultimoEnvioD1TimeRef = useRef<number>(0);
   const ultimaGravacaoHistoricoTimeRef = useRef<number>(0);
   const ultimoHeadingGravadoRef = useRef<number | null>(null);
@@ -320,21 +321,31 @@ export const CondutorPWA: React.FC = () => {
           ultima_atualizacao: 'Agora'
         } : null);
 
-        // 2. Acúmulo de distância percorrida na corrida atual
-        if (ultimaPosicaoGravadaRef.current) {
-          const distDelta = calcularDistanciaMetros(
-            ultimaPosicaoGravadaRef.current.lat,
-            ultimaPosicaoGravadaRef.current.lng,
+        // 2. Acúmulo de distância percorrida na corrida atual com Trava Estrita Anti-Jitter / Odômetro Parado
+        const precisaoGps = typeof pos.coords.accuracy === 'number' ? pos.coords.accuracy : 999;
+        const velocidadeAtualKmh = velKmH;
+
+        if (ultimaPosicaoOdometroRef.current) {
+          const distMetros = calcularDistanciaMetros(
+            ultimaPosicaoOdometroRef.current.lat,
+            ultimaPosicaoOdometroRef.current.lng,
             latitude,
             longitude
           );
-          if (distDelta >= 3 && distDelta < 300) {
-            setDistanciaTotal(prev => +(prev + (distDelta / 1000)).toFixed(2));
+
+          // Só acumula quilometragem se o carro estiver efetivamente em movimento real
+          if (velocidadeAtualKmh >= 2.5 && distMetros >= 6 && precisaoGps <= 25) {
+            setDistanciaTotal(prev => +(prev + (distMetros / 1000)).toFixed(2));
+            ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
           }
+        } else if (precisaoGps <= 25) {
+          ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
         }
 
-        // Atualiza array local de trajeto do mapa
-        setCoordenadasTrajeto(prev => [...prev, [latitude, longitude]]);
+        // Atualiza array local de trajeto do mapa se estiver em movimento real
+        if (velKmH >= 2.5) {
+          setCoordenadasTrajeto(prev => [...prev, [latitude, longitude]]);
+        }
 
         // 3. Filtro Inteligente de Pontos GPS e Envio D1 em Background (sem travar a UI):
         let distanciaMetros = 0;
@@ -362,8 +373,9 @@ export const CondutorPWA: React.FC = () => {
           }
         }
 
+        // Garante envio de telemetria da viatura para o CCO a cada 3 a 4 segundos (ou quando gravar histórico)
         const tempoDesdeUltimoEnvio = agora - (ultimoEnvioD1TimeRef.current || 0);
-        const deveEnviarD1 = deveGravarHistorico || (tempoDesdeUltimoEnvio >= 15000);
+        const deveEnviarD1 = deveGravarHistorico || (tempoDesdeUltimoEnvio >= 3500);
 
         if (deveEnviarD1) {
           ultimoEnvioD1TimeRef.current = agora;
@@ -711,6 +723,17 @@ export const CondutorPWA: React.FC = () => {
       await d1Api.iniciarSessaoViatura(novaSessao);
       await d1Api.assumirViatura(veiculo.id, motorista.id, motorista.nome, gpsTrackerService.getState().deviceUuid || 'PWA-CONDUTOR');
 
+      // Sincronização imediata na tabela 'veiculos' do D1
+      await d1Api.atualizarStatusVeiculo(veiculo.id, {
+        status_operacional: 'em_transito',
+        motorista_id: motorista.id,
+        ultima_ignicao: 1,
+        ultima_latitude: lat,
+        ultima_longitude: lng,
+        ultima_velocidade: 0,
+        ultima_atualizacao: new Date().toISOString()
+      });
+
       const velMinimaVeiculo = veiculo.velocidade_minima_rastreio 
         || Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${veiculo.id}`) : null) 
         || 2.0;
@@ -723,13 +746,14 @@ export const CondutorPWA: React.FC = () => {
       setVelocidade(velKmH);
 
       ultimaPosicaoGravadaRef.current = null;
+      ultimaPosicaoOdometroRef.current = { lat, lng };
       ultimaGravacaoHistoricoTimeRef.current = 0;
       ultimoEnvioD1TimeRef.current = Date.now();
       ultimoHeadingGravadoRef.current = heading || 0;
       ultimoPontoCalculoVelRef.current = { lat, lng, time: Date.now() };
       ultimaVelocidadeRef.current = velKmH;
 
-      // Atualiza apenas a tabela 'veiculos' para o CCO saber que o motorista assumiu (sem gravar histórico inicial com carro parado)
+      // Atualiza telemetria inicial
       await d1Api.enviarTelemetriaPosicao({
         veiculo_id: veiculo.id,
         tenant_id: veiculo.tenant_id || motorista.tenant_id,
@@ -857,16 +881,27 @@ export const CondutorPWA: React.FC = () => {
       await d1Api.encerrarTurnoCondutor(veiculoAtivo.id, motorista.id, dadosFechamento);
       await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
       await d1Api.finalizarTurno(veiculoAtivo.id);
+
+      // Atualização estrita e imediata na tabela 'veiculos' do D1
+      await d1Api.atualizarStatusVeiculo(veiculoAtivo.id, {
+        status_operacional: 'disponivel',
+        motorista_id: null,
+        ultima_ignicao: 0,
+        ultima_velocidade: 0,
+        ultima_atualizacao: new Date().toISOString()
+      });
+
       gpsTrackerService.stopTracking();
       await telemetriaQueue.limparTodaFila();
 
-      // Reset atômico e limpeza total do PWA para repouso
+      // Reset atômico e limpeza total do PWA para repouso (zerando KM, velocidade e temporizador)
       setVelocidade(0);
       setDistanciaTotal(0);
       setTempoParado(0);
       setDuracaoTurno('00:00:00');
       setCoordenadasTrajeto([]);
       ultimaPosicaoGravadaRef.current = null;
+      ultimaPosicaoOdometroRef.current = null;
       ultimaGravacaoHistoricoTimeRef.current = 0;
       ultimoEnvioD1TimeRef.current = 0;
       ultimoHeadingGravadoRef.current = null;

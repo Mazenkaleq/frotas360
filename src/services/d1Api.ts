@@ -1763,6 +1763,92 @@ export class D1ApiClient {
     return true;
   }
 
+  /**
+   * Atualização direta e granular de status e telemetria operacional de uma viatura na tabela veiculos
+   */
+  public async atualizarStatusVeiculo(
+    veiculoId: string | number,
+    dados: {
+      status_operacional?: string;
+      status?: string;
+      motorista_id?: string | number | null;
+      ultima_ignicao?: number;
+      ultima_latitude?: number | null;
+      ultima_longitude?: number | null;
+      ultima_velocidade?: number;
+      ultimo_rumo?: number;
+      ultima_atualizacao?: string;
+    }
+  ): Promise<boolean> {
+    if (this.isConfigured) {
+      try {
+        const sets: string[] = [];
+        const params: any[] = [];
+
+        if (dados.status_operacional !== undefined) {
+          sets.push('status_operacional = ?');
+          params.push(dados.status_operacional);
+        }
+        if (dados.status !== undefined) {
+          sets.push('status = ?');
+          params.push(dados.status);
+        }
+        if (dados.motorista_id !== undefined) {
+          sets.push('motorista_id = ?');
+          params.push(dados.motorista_id !== null ? String(dados.motorista_id) : null);
+          if (dados.motorista_id === null) {
+            sets.push('motorista_padrao_id = NULL');
+            sets.push('motorista_ativo_id = NULL');
+            sets.push('motorista_ativo_nome = NULL');
+            sets.push('turno_iniciado_em = NULL');
+          }
+        }
+        if (dados.ultima_ignicao !== undefined) {
+          sets.push('ultima_ignicao = ?');
+          params.push(Number(dados.ultima_ignicao));
+        }
+        if (dados.ultima_latitude !== undefined) {
+          sets.push('ultima_latitude = ?');
+          params.push(dados.ultima_latitude !== null ? Number(dados.ultima_latitude) : null);
+        }
+        if (dados.ultima_longitude !== undefined) {
+          sets.push('ultima_longitude = ?');
+          params.push(dados.ultima_longitude !== null ? Number(dados.ultima_longitude) : null);
+        }
+        if (dados.ultima_velocidade !== undefined) {
+          sets.push('ultima_velocidade = ?');
+          params.push(Number(dados.ultima_velocidade));
+        }
+        if (dados.ultimo_rumo !== undefined) {
+          sets.push('ultimo_rumo = ?');
+          params.push(Number(dados.ultimo_rumo));
+        }
+
+        sets.push("ultima_atualizacao = datetime('now')");
+        sets.push("sincronizado_em = datetime('now')");
+
+        params.push(String(veiculoId));
+
+        const sql = `UPDATE veiculos SET ${sets.join(', ')} WHERE id = ?;`;
+        await this.executeD1Http(sql, params);
+      } catch (err) {
+        console.warn('[D1ApiClient] Falha ao atualizarStatusVeiculo no D1:', err);
+      }
+    }
+
+    if (dados.ultima_latitude !== undefined && dados.ultima_longitude !== undefined && dados.ultima_latitude !== null && dados.ultima_longitude !== null) {
+      localDb.atualizarLocalizacaoVeiculo(
+        veiculoId,
+        dados.ultima_latitude,
+        dados.ultima_longitude,
+        dados.ultima_velocidade || 0,
+        dados.ultimo_rumo || 0
+      );
+    }
+
+    return true;
+  }
+
   public async finalizarTurno(veiculoId: string | number): Promise<boolean> {
     localDb.finalizarTurno(veiculoId);
 
