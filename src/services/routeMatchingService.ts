@@ -22,15 +22,63 @@ function parseTimestampMs(raw?: string | null): number {
 }
 
 /**
+ * Interpolação ortogonal entre dois pontos para evitar corte diagonal
+ * em esquinas e quarteirões quando o OSRM não conseguir casar diretamente.
+ */
+function interpolarCaminhoOrtogonal(p1: [number, number], p2: [number, number]): [number, number][] {
+  const dist = calcularDistanciaMetros(p1[0], p1[1], p2[0], p2[1]);
+  // Se a distância for muito curta (< 20m) ou reta paralela, traça direto
+  if (dist < 20) return [p1, p2];
+
+  const deltaLat = Math.abs(p1[0] - p2[0]);
+  const deltaLng = Math.abs(p1[1] - p2[1]);
+
+  // Se for quase uma linha reta (N-S ou L-O), mantém direto
+  if (deltaLat < 0.00015 || deltaLng < 0.00015) {
+    return [p1, p2];
+  }
+
+  // Se houver componente diagonal expressivo em esquina, insere ponto intermediário em 'L'
+  // acompanhando os eixos viários ortogonais típicos de Campo Verde
+  const pontoEsquina: [number, number] = [p1[0], p2[1]];
+  return [p1, pontoEsquina, p2];
+}
+
+/**
+ * Suavização por mediana móvel em janela de 3 pontos para amortecer
+ * flutuações de GPS que oscilem para o interior de lotes e quarteirões.
+ */
+function suavizarMediana(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
+  if (pontos.length < 3) return pontos;
+
+  const resultado: HistoricoPosicao[] = [pontos[0]];
+
+  for (let i = 1; i < pontos.length - 1; i++) {
+    const lats = [Number(pontos[i - 1].latitude), Number(pontos[i].latitude), Number(pontos[i + 1].latitude)].sort((a, b) => a - b);
+    const lngs = [Number(pontos[i - 1].longitude), Number(pontos[i].longitude), Number(pontos[i + 1].longitude)].sort((a, b) => a - b);
+
+    resultado.push({
+      ...pontos[i],
+      latitude: lats[1], // mediana
+      longitude: lngs[1] // mediana
+    });
+  }
+
+  resultado.push(pontos[pontos.length - 1]);
+  return resultado;
+}
+
+/**
  * Serviço de Map Matching (OSRM Match) e Limpeza Cinemática de Trajetos GPS.
  * Alinha as coordenadas gravadas à malha viária real, eliminando cortes de quarteirões e ruídos.
  */
 export class RouteMatchingService {
   /**
    * 1. Filtro Cinemático Pré-Renderização:
-   * - Descarte coordenadas com precisao > 35 metros.
+   * - Descarte coordenadas com precisao/accuracy > 35 metros.
    * - Ignore ruído estático de GPS quando o veículo estiver parado (distancia < 8m e velocidade < 2 km/h).
    * - Descarte saltos de satélite fisicamente impossíveis (velocidade calculada > 135 km/h).
+   * - Suavização por mediana móvel contra oscilação em lotes.
    */
   public static filtrarRuidoCinematico(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
     if (!pontos || pontos.length === 0) return [];
@@ -86,7 +134,8 @@ export class RouteMatchingService {
       filtrados.push(p);
     }
 
-    return filtrados;
+    // Aplica suavização por mediana móvel para amortecer desvios para dentro dos lotes
+    return suavizarMediana(filtrados);
   }
 
   /**
@@ -142,10 +191,38 @@ export class RouteMatchingService {
   }
 
   /**
+   * Constrói coordenadas com interpolação ortogonal para o trajeto em caso de fallback
+   * evitando linhas retas que cortem arestas nas esquinas.
+   */
+  private static construirTrilhaOrtogonal(segmento: HistoricoPosicao[]): [number, number][] {
+    if (segmento.length < 2) {
+      return segmento.map(p => [Number(p.latitude), Number(p.longitude)]);
+    }
+
+    const resultado: [number, number][] = [];
+    for (let i = 0; i < segmento.length - 1; i++) {
+      const p1: [number, number] = [Number(segmento[i].latitude), Number(segmento[i].longitude)];
+      const p2: [number, number] = [Number(segmento[i + 1].latitude), Number(segmento[i + 1].longitude)];
+
+      const sub = interpolarCaminhoOrtogonal(p1, p2);
+      if (resultado.length === 0) {
+        sub.forEach(c => resultado.push(c));
+      } else {
+        // Pula o primeiro para não duplicar ponto de conexão
+        for (let k = 1; k < sub.length; k++) {
+          resultado.push(sub[k]);
+        }
+      }
+    }
+
+    return resultado;
+  }
+
+  /**
    * 3. Casamento com a Malha Viária (OSRM Match):
-   * Submete o segmento à API OSRM Match.
+   * Submete o segmento à API OSRM Match com radiuses=35 para acomodar o GPS móvel.
    * Se der match ('Ok'), retorna as coordenadas encaixadas na via.
-   * Se der erro ou timeout, faz fallback suave para o segmento original.
+   * Se der erro ou timeout (4.5s), faz fallback seguro com interpolação ortogonal nas esquinas.
    */
   public static async casarSegmentoComMalha(segmento: HistoricoPosicao[]): Promise<RouteSegment> {
     const coordsOriginais: [number, number][] = segmento.map(p => [Number(p.latitude), Number(p.longitude)]);
@@ -173,7 +250,8 @@ export class RouteMatchingService {
       const hasTimestamps = timestamps.every(t => t !== '');
 
       const url = new URL(`https://router.project-osrm.org/match/v1/driving/${coordStr}`);
-      url.searchParams.set('radiuses', segmento.map(() => 25).join(';'));
+      // Raio de 35 metros para capturar adequadamente ruas de Campo Verde/MT
+      url.searchParams.set('radiuses', segmento.map(() => 35).join(';'));
       url.searchParams.set('overview', 'full');
       url.searchParams.set('geometries', 'geojson');
       if (hasTimestamps) {
@@ -215,16 +293,16 @@ export class RouteMatchingService {
         }
       }
 
-      // Fallback para original
+      // Fallback seguro com interpolação ortogonal para não cortar quarteirões
       return {
         tipo: 'original',
-        coordenadas: coordsOriginais
+        coordenadas: this.construirTrilhaOrtogonal(segmento)
       };
     } catch (err) {
-      // Fallback gracioso silencioso para trajeto original em caso de timeout / offline
+      // Fallback gracioso silencioso para trajeto ortogonal em caso de timeout / offline
       return {
         tipo: 'original',
-        coordenadas: coordsOriginais
+        coordenadas: this.construirTrilhaOrtogonal(segmento)
       };
     }
   }
@@ -253,15 +331,15 @@ export class RouteMatchingService {
 
     return {
       tipo: algumCasado ? 'rua' : 'original',
-      coordenadas: resultadoCoords.length > 0 ? resultadoCoords : segmento.map(p => [Number(p.latitude), Number(p.longitude)])
+      coordenadas: resultadoCoords.length > 0 ? resultadoCoords : this.construirTrilhaOrtogonal(segmento)
     };
   }
 
   /**
    * Processa o conjunto completo de coordenadas de uma sessão:
-   * 1. Filtra ruídos cinemáticos
+   * 1. Filtra ruídos cinemáticos com mediana móvel
    * 2. Segmenta por lacunas de tempo/distância
-   * 3. Aplica Map Matching (OSRM) em cada segmento
+   * 3. Aplica Map Matching (OSRM) com raio 35m e fallback ortogonal
    */
   public static async processarTrajetoCompleto(pontos: HistoricoPosicao[]): Promise<RouteSegment[]> {
     if (!pontos || pontos.length === 0) return [];
@@ -340,4 +418,3 @@ export class RouteMatchingService {
     };
   }
 }
-

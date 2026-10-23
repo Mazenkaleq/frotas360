@@ -103,11 +103,19 @@ export const CondutorPWA: React.FC = () => {
   const [trackerState, setTrackerState] = useState<TrackerState>(gpsTrackerService.getState());
   const [obdData, setObdData] = useState<ObdTelemetria>(obdBluetoothService.getTelemetria());
   const [velocidade, setVelocidade] = useState<number>(0);
+  const [distanciaTotal, setDistanciaTotal] = useState<number>(0);
+  const [tempoParado, setTempoParado] = useState<number>(0);
+  const [coordenadasTrajeto, setCoordenadasTrajeto] = useState<[number, number][]>([]);
+
   const watchIdRef = useRef<number | null>(null);
   const ultimaPosicaoGravadaRef = useRef<{ lat: number; lng: number } | null>(null);
   const ultimoEnvioD1TimeRef = useRef<number>(0);
   const ultimaGravacaoHistoricoTimeRef = useRef<number>(0);
   const ultimoHeadingGravadoRef = useRef<number | null>(null);
+
+  // Referência cinemática para cálculo amortecido de velocidade (quando coords.speed oscila)
+  const ultimoPontoCalculoVelRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
+  const ultimaVelocidadeRef = useRef<number>(0);
 
   // 1. Escuta do evento nativo beforeinstallprompt
   useEffect(() => {
@@ -264,16 +272,44 @@ export const CondutorPWA: React.FC = () => {
     console.log('[CondutorPWA] Ativando watchPosition contínuo para a viatura:', veiculoAtivo.placa, 'Velocidade Mínima de Corte:', velMinimaConfig);
 
     const watchId = navigator.geolocation.watchPosition(
-      async (pos) => {
+      (pos) => {
         const { latitude, longitude, speed, heading } = pos.coords;
-        const velKmH = speed && !isNaN(speed) && speed > 0 ? Math.round(speed * 3.6) : 0;
-        
-        // 1. Atualiza a velocidade instantânea no ecrã do telemóvel imediatamente (alta reatividade)
+        const agora = Date.now();
+
+        // 1. Cálculo de Velocidade Amortecido e Reativo (Fim do Velocímetro a Cair para Zero)
+        let velKmH = 0;
+
+        if (speed !== null && !isNaN(speed) && speed >= 0) {
+          velKmH = Math.round(speed * 3.6);
+        }
+
+        // Fallback Cinemático (quando o sensor nativo oscila para null ou 0 em andamento)
+        if (ultimoPontoCalculoVelRef.current) {
+          const ultLat = ultimoPontoCalculoVelRef.current.lat;
+          const ultLng = ultimoPontoCalculoVelRef.current.lng;
+          const ultTimestamp = ultimoPontoCalculoVelRef.current.time;
+          const distM = calcularDistanciaMetros(ultLat, ultLng, latitude, longitude);
+          const dtSeg = (agora - ultTimestamp) / 1000;
+
+          if (dtSeg > 0.5 && dtSeg < 4) {
+            const velCalculada = (distM / dtSeg) * 3.6;
+            // Se o GPS reportar 0 mas houve deslocamento real >= 3 metros
+            if (velKmH === 0 && distM >= 3 && velCalculada >= 3 && velCalculada <= 140) {
+              velKmH = Math.round(velCalculada);
+            }
+          }
+        }
+
+        // Suavização leve para transição contínua
+        ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
+        ultimaVelocidadeRef.current = velKmH;
+
+        // Atualização imediata do velocímetro na interface (60 FPS isolado de IO)
         setVelocidade(velKmH);
 
         const statusOperacional = velKmH >= 2 ? 'em_transito' : 'parado_ligado';
 
-        // Atualiza a viatura ativa na memória da tela para refletir velocidade, coordenadas e status
+        // Atualiza a viatura ativa na memória da tela
         setVeiculoAtivo(prev => prev ? {
           ...prev,
           ultima_latitude: latitude,
@@ -284,8 +320,23 @@ export const CondutorPWA: React.FC = () => {
           ultima_atualizacao: 'Agora'
         } : null);
 
-        // 2. Filtro Inteligente de Pontos GPS:
-        const agora = Date.now();
+        // 2. Acúmulo de distância percorrida na corrida atual
+        if (ultimaPosicaoGravadaRef.current) {
+          const distDelta = calcularDistanciaMetros(
+            ultimaPosicaoGravadaRef.current.lat,
+            ultimaPosicaoGravadaRef.current.lng,
+            latitude,
+            longitude
+          );
+          if (distDelta >= 3 && distDelta < 300) {
+            setDistanciaTotal(prev => +(prev + (distDelta / 1000)).toFixed(2));
+          }
+        }
+
+        // Atualiza array local de trajeto do mapa
+        setCoordenadasTrajeto(prev => [...prev, [latitude, longitude]]);
+
+        // 3. Filtro Inteligente de Pontos GPS e Envio D1 em Background (sem travar a UI):
         let distanciaMetros = 0;
         if (ultimaPosicaoGravadaRef.current) {
           distanciaMetros = calcularDistanciaMetros(
@@ -298,14 +349,9 @@ export const CondutorPWA: React.FC = () => {
           distanciaMetros = 999; // Primeiro ponto do turno
         }
 
-        // Detecção de Curvas (Alinhamento Viário nas Ruas):
         const variacaoRumo = Math.abs((heading || 0) - (ultimoHeadingGravadoRef.current || 0));
         const fezCurva = (variacaoRumo >= 12 && variacaoRumo <= 348);
 
-        // Condição de gravação em historico_posicoes de alta precisão viária:
-        // 1. A viatura se deslocou mais de 6 metros, OU
-        // 2. Passaram-se 3 segundos com velocidade >= 2 km/h, OU
-        // 3. Houve variação de rumo (curva) >= 12 graus
         const tempoDesdeUltimaGravacao = agora - (ultimaGravacaoHistoricoTimeRef.current || 0);
         const emDeslocamentoReal = velKmH >= velMinimaConfig;
 
@@ -316,9 +362,6 @@ export const CondutorPWA: React.FC = () => {
           }
         }
 
-        // Heartbeat para viatura parada:
-        // Se parado (< velMinima), NÃO insere no historico_posicoes, mas envia sinal de vida
-        // para a tabela 'veiculos' (status: 'parado_ligado') a cada 15 segundos
         const tempoDesdeUltimoEnvio = agora - (ultimoEnvioD1TimeRef.current || 0);
         const deveEnviarD1 = deveGravarHistorico || (tempoDesdeUltimoEnvio >= 15000);
 
@@ -330,23 +373,26 @@ export const CondutorPWA: React.FC = () => {
             ultimoHeadingGravadoRef.current = heading || 0;
           }
 
-          try {
-            await d1Api.enviarTelemetriaPosicao({
-              veiculo_id: veiculoAtivo.id,
-              tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
-              motorista_id: motorista.id,
-              sessao_id: sessaoAtiva.id,
-              latitude,
-              longitude,
-              velocidade: velKmH,
-              rumo: heading || 0,
-              ignicao: 1,
-              status_operacional: statusOperacional,
-              gravar_historico: deveGravarHistorico
-            });
-          } catch (err) {
-            console.error('Erro de GPS no telemóvel:', err);
-          }
+          // Executa I/O de forma estritamente assíncrona desacoplada da renderização do velocímetro
+          Promise.resolve().then(async () => {
+            try {
+              await d1Api.enviarTelemetriaPosicao({
+                veiculo_id: veiculoAtivo.id,
+                tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
+                motorista_id: motorista.id,
+                sessao_id: sessaoAtiva.id,
+                latitude,
+                longitude,
+                velocidade: velKmH,
+                rumo: heading || 0,
+                ignicao: 1,
+                status_operacional: statusOperacional,
+                gravar_historico: deveGravarHistorico
+              });
+            } catch (err) {
+              console.error('Erro de GPS no telemóvel:', err);
+            }
+          });
         }
       },
       (err) => console.error('Erro de GPS no telemóvel:', err),
@@ -611,7 +657,7 @@ export const CondutorPWA: React.FC = () => {
       const enderecoOrigem = await obterEnderecoReverso(lat, lng);
       setOrigemTexto(enderecoOrigem);
 
-      // 3. Regista a sessão na tabela sessoes_viatura
+      // 3. Regista a sessão na tabela sessoes_viatura com ID único
       const sessaoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
       const novaSessao: SessaoViatura = {
         id: sessaoId,
@@ -634,10 +680,19 @@ export const CondutorPWA: React.FC = () => {
         || Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${veiculo.id}`) : null) 
         || 2.0;
 
+      // Reset atômico de variáveis locais de corrida para iniciar limpa do zero
+      setDistanciaTotal(0);
+      setTempoParado(0);
+      setDuracaoTurno('00:00:00');
+      setCoordenadasTrajeto([[lat, lng]]);
+      setVelocidade(velKmH);
+
       ultimaPosicaoGravadaRef.current = null;
       ultimaGravacaoHistoricoTimeRef.current = 0;
       ultimoEnvioD1TimeRef.current = Date.now();
       ultimoHeadingGravadoRef.current = heading || 0;
+      ultimoPontoCalculoVelRef.current = { lat, lng, time: Date.now() };
+      ultimaVelocidadeRef.current = velKmH;
 
       // Atualiza apenas a tabela 'veiculos' para o CCO saber que o motorista assumiu (sem gravar histórico inicial com carro parado)
       await d1Api.enviarTelemetriaPosicao({
@@ -763,18 +818,27 @@ export const CondutorPWA: React.FC = () => {
       }
       setVelocidade(0);
 
-      // Dispara o encerramento do turno do condutor e marca viatura como desligada no D1
+      // Dispara o encerramento da sessão e marca viatura como disponível e desligada no D1
       await d1Api.encerrarTurnoCondutor(veiculoAtivo.id, motorista.id, dadosFechamento);
       await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
       await d1Api.finalizarTurno(veiculoAtivo.id);
       gpsTrackerService.stopTracking();
       await telemetriaQueue.limparTodaFila();
 
-      // 4. Retorna de imediato ao ESTADO A e reseta referências de rastreamento
+      // Reset atômico e limpeza total do PWA para repouso
+      setVelocidade(0);
+      setDistanciaTotal(0);
+      setTempoParado(0);
+      setDuracaoTurno('00:00:00');
+      setCoordenadasTrajeto([]);
       ultimaPosicaoGravadaRef.current = null;
       ultimaGravacaoHistoricoTimeRef.current = 0;
       ultimoEnvioD1TimeRef.current = 0;
       ultimoHeadingGravadoRef.current = null;
+      ultimoPontoCalculoVelRef.current = null;
+      ultimaVelocidadeRef.current = 0;
+
+      // Retorna de imediato ao ESTADO A (Aguardando Viatura)
       setSessaoAtiva(null);
       setVeiculoAtivo(null);
     } catch (err: any) {
@@ -1097,17 +1161,31 @@ export const CondutorPWA: React.FC = () => {
 
               {/* Telemetria (ECU & GPS) */}
               <div className="grid grid-cols-2 gap-2.5 pt-1">
-                {/* Velocidade */}
+                {/* Velocidade Instantânea */}
                 <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">
                   <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
                     <Gauge className="w-3 h-3 text-cyan-400" /> Velocidade
                   </span>
-                  <div className="font-mono text-2xl font-black text-white mt-0.5">
+                  <div className="font-mono text-3xl font-black text-white mt-0.5 tracking-tight">
                     {velocidade}
                     <span className="text-xs font-normal text-slate-400 ml-1">km/h</span>
                   </div>
                   <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">
-                    Corte Rota: {veiculoAtivo?.velocidade_minima_rastreio ?? 2.0} km/h
+                    {velocidade >= 2 ? '🟢 Em Movimento' : '🟡 Parado'}
+                  </span>
+                </div>
+
+                {/* Distância da Corrida */}
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                    <MapPin className="w-3 h-3 text-sky-400" /> Corrida Atual
+                  </span>
+                  <div className="font-mono text-3xl font-black text-sky-400 mt-0.5 tracking-tight">
+                    {distanciaTotal.toFixed(2)}
+                    <span className="text-xs font-normal text-slate-400 ml-1">km</span>
+                  </div>
+                  <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">
+                    Distância Percorrida
                   </span>
                 </div>
 

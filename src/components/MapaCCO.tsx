@@ -413,53 +413,50 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
       try {
         const vAtual = (veiculos || []).find(v => String(v.id) === String(veiculoSelecionadoId));
-
-        // Regra Estrita: Se a viatura estiver 'disponivel' ou desligada (sem condutor/sessão aberta), NÃO desenhe percurso antigo
-        const temCondutorOuTurnoAtivo = Boolean(
-          vAtual && 
-          vAtual.status_operacional !== 'disponivel' &&
-          vAtual.status_operacional !== 'desligado' &&
-          (
-            vAtual.status_operacional === 'em_transito' ||
-            vAtual.status_operacional === 'parado_ligado' ||
-            vAtual.motorista_id ||
-            vAtual.motorista?.nome
-          )
-        );
-
-        if (!temCondutorOuTurnoAtivo) {
-          polylineGroupRef.current.clearLayers();
-          return;
-        }
-
-        // Busca a sessão ATUALMENTE ATIVA para isolar estritamente os pontos da corrida em andamento
         let historico: any[] = [];
+        const hoje = new Date().toISOString().slice(0, 10);
+
+        // 1. Tenta obter a sessão ativa
         const sAtiva = await d1Api.getSessaoAtivaVeiculo(veiculoSelecionadoId);
 
-        if (sAtiva && sAtiva.status === 'ativo') {
+        if (sAtiva && sAtiva.iniciado_em) {
           historico = await d1Api.getHistoricoPeriodo(
             veiculoSelecionadoId,
             sAtiva.iniciado_em,
-            null,
+            sAtiva.finalizado_em || null,
             sAtiva.motorista_id,
             sAtiva.id
           );
-        } else {
-          // Se a viatura não tem sessão aberta ativa, não traça histórico
-          polylineGroupRef.current.clearLayers();
-          return;
         }
 
-        const coordenadas: [number, number][] = [];
-
-        if (Array.isArray(historico)) {
-          historico.forEach(p => {
-            const lat = Number(p.latitude);
-            const lng = Number(p.longitude);
-            if (!isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0)) {
-              coordenadas.push([lat, lng]);
-            }
+        // 2. Se não houver sessão ativa ou se estiver vazia, busca a última sessão finalizada da viatura no dia de hoje
+        if (!historico || historico.length === 0) {
+          const todasSessoes = await d1Api.getSessoesViatura(veiculoSelecionadoId);
+          const sessaoHoje = (todasSessoes || []).find(s => {
+            const dataSessao = (s.iniciado_em || '').slice(0, 10);
+            return dataSessao === hoje;
           });
+
+          if (sessaoHoje && sessaoHoje.iniciado_em) {
+            historico = await d1Api.getHistoricoPeriodo(
+              veiculoSelecionadoId,
+              sessaoHoje.iniciado_em,
+              sessaoHoje.finalizado_em || null,
+              sessaoHoje.motorista_id,
+              sessaoHoje.id
+            );
+          }
+        }
+
+        // 3. Caso ainda assim não haja sessões, busca o histórico de posições da data de hoje para a viatura
+        if (!historico || historico.length === 0) {
+          const tid = vAtual?.tenant_id || d1Api.getTenantAtivoId();
+          historico = await d1Api.getHistorico(veiculoSelecionadoId, tid, 'hoje');
+        }
+
+        if (!historico || historico.length === 0) {
+          polylineGroupRef.current.clearLayers();
+          return;
         }
 
         // Conecta a posição instantânea atual do veículo se houver pelo menos 1 coordenada registrada
