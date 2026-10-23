@@ -1,0 +1,343 @@
+import { HistoricoPosicao } from '../types';
+import { calcularDistanciaMetros } from './gpsTrackerService';
+
+export interface RouteSegment {
+  tipo: 'rua' | 'original' | 'fraco';
+  coordenadas: [number, number][]; // [lat, lng] para o Leaflet
+}
+
+/**
+ * Converte data para timestamp em milissegundos.
+ * Aceita strings SQLite 'YYYY-MM-DD HH:MM:SS' e ISO 8601.
+ */
+function parseTimestampMs(raw?: string | null): number {
+  if (!raw) return NaN;
+  let s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) {
+    s = s.replace(' ', 'T') + 'Z';
+  } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) {
+    s += 'Z';
+  }
+  return new Date(s).getTime();
+}
+
+/**
+ * Serviço de Map Matching (OSRM Match) e Limpeza Cinemática de Trajetos GPS.
+ * Alinha as coordenadas gravadas à malha viária real, eliminando cortes de quarteirões e ruídos.
+ */
+export class RouteMatchingService {
+  /**
+   * 1. Filtro Cinemático Pré-Renderização:
+   * - Descarte coordenadas com precisao > 35 metros.
+   * - Ignore ruído estático de GPS quando o veículo estiver parado (distancia < 8m e velocidade < 2 km/h).
+   * - Descarte saltos de satélite fisicamente impossíveis (velocidade calculada > 135 km/h).
+   */
+  public static filtrarRuidoCinematico(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
+    if (!pontos || pontos.length === 0) return [];
+
+    const filtrados: HistoricoPosicao[] = [];
+
+    for (let i = 0; i < pontos.length; i++) {
+      const p = pontos[i];
+      const lat = Number(p.latitude);
+      const lng = Number(p.longitude);
+
+      // Validação básica numérica
+      if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) continue;
+
+      // 1. Descarte de precisão fraca > 35m (accuracy ou precisao_gps)
+      const precisaoVal = (p as any).accuracy !== undefined ? Number((p as any).accuracy) : Number(p.precisao_gps);
+      if (!isNaN(precisaoVal) && precisaoVal > 35) {
+        continue;
+      }
+
+      if (filtrados.length === 0) {
+        filtrados.push(p);
+        continue;
+      }
+
+      const anterior = filtrados[filtrados.length - 1];
+      const latAnt = Number(anterior.latitude);
+      const lngAnt = Number(anterior.longitude);
+      const distMetros = calcularDistanciaMetros(latAnt, lngAnt, lat, lng);
+
+      const velRegistrada = Number(p.velocidade) || 0;
+
+      // 2. Ruído estático de GPS parado: distância insignificante (< 8m) e velocidade baixa (< 2 km/h)
+      if (distMetros < 8 && velRegistrada < 2) {
+        continue;
+      }
+
+      // 3. Salto de satélite fisicamente impossível (> 135 km/h calculado)
+      const tAtual = parseTimestampMs(p.data_hora_gps || p.data_hora);
+      const tAnt = parseTimestampMs(anterior.data_hora_gps || anterior.data_hora);
+
+      if (!isNaN(tAtual) && !isNaN(tAnt) && tAtual > tAnt) {
+        const deltaSegundos = (tAtual - tAnt) / 1000;
+        if (deltaSegundos > 0) {
+          const velCalculadaKmh = (distMetros / deltaSegundos) * 3.6;
+          if (velCalculadaKmh > 135) {
+            // Salto irreal, desconsidera coordenada aberrante
+            continue;
+          }
+        }
+      }
+
+      filtrados.push(p);
+    }
+
+    return filtrados;
+  }
+
+  /**
+   * 2. Segmentação por Lacunas (Anti-Diagonais):
+   * Se o tempo entre dois pontos for maior que 60 segundos OU a distância for superior a 250 metros
+   * sem registros intermediários (ou se pertencer a outra sessão), quebra a rota em segmentos separados.
+   */
+  public static segmentarPorLacunas(pontos: HistoricoPosicao[]): HistoricoPosicao[][] {
+    if (!pontos || pontos.length === 0) return [];
+
+    const segmentos: HistoricoPosicao[][] = [];
+    let segmentoAtual: HistoricoPosicao[] = [];
+
+    for (let i = 0; i < pontos.length; i++) {
+      const p = pontos[i];
+
+      if (segmentoAtual.length === 0) {
+        segmentoAtual.push(p);
+        continue;
+      }
+
+      const anterior = segmentoAtual[segmentoAtual.length - 1];
+      const latAnt = Number(anterior.latitude);
+      const lngAnt = Number(anterior.longitude);
+      const latAtual = Number(p.latitude);
+      const lngAtual = Number(p.longitude);
+
+      const distMetros = calcularDistanciaMetros(latAnt, lngAnt, latAtual, lngAtual);
+
+      const tAnt = parseTimestampMs(anterior.data_hora_gps || anterior.data_hora);
+      const tAtual = parseTimestampMs(p.data_hora_gps || p.data_hora);
+      const deltaSegundos = (!isNaN(tAnt) && !isNaN(tAtual)) ? Math.abs((tAtual - tAnt) / 1000) : 0;
+
+      const mudouSessao = p.sessao_id && anterior.sessao_id && String(p.sessao_id) !== String(anterior.sessao_id);
+      const lacunaTempo = deltaSegundos > 60;
+      const lacunaDistancia = distMetros > 250;
+
+      if (mudouSessao || lacunaTempo || lacunaDistancia) {
+        if (segmentoAtual.length > 0) {
+          segmentos.push(segmentoAtual);
+        }
+        segmentoAtual = [p];
+      } else {
+        segmentoAtual.push(p);
+      }
+    }
+
+    if (segmentoAtual.length > 0) {
+      segmentos.push(segmentoAtual);
+    }
+
+    return segmentos;
+  }
+
+  /**
+   * 3. Casamento com a Malha Viária (OSRM Match):
+   * Submete o segmento à API OSRM Match.
+   * Se der match ('Ok'), retorna as coordenadas encaixadas na via.
+   * Se der erro ou timeout, faz fallback suave para o segmento original.
+   */
+  public static async casarSegmentoComMalha(segmento: HistoricoPosicao[]): Promise<RouteSegment> {
+    const coordsOriginais: [number, number][] = segmento.map(p => [Number(p.latitude), Number(p.longitude)]);
+
+    // OSRM match exige pelo menos 2 pontos e máx ~100 pontos por request para evitar limites de URL
+    if (segmento.length < 2) {
+      return {
+        tipo: 'original',
+        coordenadas: coordsOriginais
+      };
+    }
+
+    // Se o segmento for muito grande para um único GET OSRM, divide em blocos de até 80 pontos com sobreposição
+    if (segmento.length > 80) {
+      return this.casarSegmentoLongo(segmento);
+    }
+
+    try {
+      // OSRM utiliza formato: lng,lat;lng,lat
+      const coordStr = segmento.map(p => `${Number(p.longitude).toFixed(6)},${Number(p.latitude).toFixed(6)}`).join(';');
+      const timestamps = segmento.map(p => {
+        const ms = parseTimestampMs(p.data_hora_gps || p.data_hora);
+        return isNaN(ms) ? '' : Math.floor(ms / 1000);
+      });
+      const hasTimestamps = timestamps.every(t => t !== '');
+
+      const url = new URL(`https://router.project-osrm.org/match/v1/driving/${coordStr}`);
+      url.searchParams.set('radiuses', segmento.map(() => 25).join(';'));
+      url.searchParams.set('overview', 'full');
+      url.searchParams.set('geometries', 'geojson');
+      if (hasTimestamps) {
+        url.searchParams.set('timestamps', timestamps.join(';'));
+      }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 4500);
+
+      const resp = await fetch(url.toString(), {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' }
+      });
+      clearTimeout(timeoutId);
+
+      if (!resp.ok) {
+        throw new Error(`OSRM HTTP ${resp.status}`);
+      }
+
+      const data = await resp.json();
+
+      if (data.code === 'Ok' && Array.isArray(data.matchings) && data.matchings.length > 0) {
+        const coordsCasadas: [number, number][] = [];
+
+        data.matchings.forEach((matching: any) => {
+          if (matching.geometry && Array.isArray(matching.geometry.coordinates)) {
+            matching.geometry.coordinates.forEach((pt: [number, number]) => {
+              // GeoJSON vem [lng, lat], Leaflet espera [lat, lng]
+              coordsCasadas.push([pt[1], pt[0]]);
+            });
+          }
+        });
+
+        if (coordsCasadas.length >= 2) {
+          return {
+            tipo: 'rua',
+            coordenadas: coordsCasadas
+          };
+        }
+      }
+
+      // Fallback para original
+      return {
+        tipo: 'original',
+        coordenadas: coordsOriginais
+      };
+    } catch (err) {
+      // Fallback gracioso silencioso para trajeto original em caso de timeout / offline
+      return {
+        tipo: 'original',
+        coordenadas: coordsOriginais
+      };
+    }
+  }
+
+  /**
+   * Trata segmentos com mais de 80 pontos quebrando em lotes para o OSRM.
+   */
+  private static async casarSegmentoLongo(segmento: HistoricoPosicao[]): Promise<RouteSegment> {
+    const chunkTamanho = 70;
+    const sobreposicao = 2;
+    const resultadoCoords: [number, number][] = [];
+    let algumCasado = false;
+
+    for (let i = 0; i < segmento.length; i += (chunkTamanho - sobreposicao)) {
+      const lote = segmento.slice(i, i + chunkTamanho);
+      if (lote.length < 2) continue;
+
+      const res = await this.casarSegmentoComMalha(lote);
+      if (res.tipo === 'rua') {
+        algumCasado = true;
+      }
+      res.coordenadas.forEach(c => resultadoCoords.push(c));
+
+      if (i + chunkTamanho >= segmento.length) break;
+    }
+
+    return {
+      tipo: algumCasado ? 'rua' : 'original',
+      coordenadas: resultadoCoords.length > 0 ? resultadoCoords : segmento.map(p => [Number(p.latitude), Number(p.longitude)])
+    };
+  }
+
+  /**
+   * Processa o conjunto completo de coordenadas de uma sessão:
+   * 1. Filtra ruídos cinemáticos
+   * 2. Segmenta por lacunas de tempo/distância
+   * 3. Aplica Map Matching (OSRM) em cada segmento
+   */
+  public static async processarTrajetoCompleto(pontos: HistoricoPosicao[]): Promise<RouteSegment[]> {
+    if (!pontos || pontos.length === 0) return [];
+
+    // 1. Filtragem cinemática
+    const pontosLimpos = this.filtrarRuidoCinematico(pontos);
+    if (pontosLimpos.length === 0) return [];
+
+    // 2. Segmentação anti-diagonais
+    const segmentosBrutos = this.segmentarPorLacunas(pontosLimpos);
+
+    // 3. Casamento de cada segmento à malha viária em paralelo
+    const promessas = segmentosBrutos.map(seg => this.casarSegmentoComMalha(seg));
+    return Promise.all(promessas);
+  }
+
+  /**
+   * Calcula métricas auditadas da rota (distância, tempo em trânsito, tempo parado, tempo sem sinal)
+   */
+  public static calcularMetricasAuditoria(pontos: HistoricoPosicao[]): {
+    distanciaKm: number;
+    tempoTransitoMin: number;
+    tempoParadoMin: number;
+    tempoSemSinalMin: number;
+  } {
+    if (!pontos || pontos.length < 2) {
+      return {
+        distanciaKm: 0,
+        tempoTransitoMin: 0,
+        tempoParadoMin: 0,
+        tempoSemSinalMin: 0
+      };
+    }
+
+    let distMetros = 0;
+    let tempoTransitoSec = 0;
+    let tempoParadoSec = 0;
+    let tempoSemSinalSec = 0;
+
+    for (let i = 0; i < pontos.length - 1; i++) {
+      const p1 = pontos[i];
+      const p2 = pontos[i + 1];
+
+      const lat1 = Number(p1.latitude);
+      const lng1 = Number(p1.longitude);
+      const lat2 = Number(p2.latitude);
+      const lng2 = Number(p2.longitude);
+
+      if (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2)) {
+        distMetros += calcularDistanciaMetros(lat1, lng1, lat2, lng2);
+      }
+
+      const t1 = parseTimestampMs(p1.data_hora_gps || p1.data_hora);
+      const t2 = parseTimestampMs(p2.data_hora_gps || p2.data_hora);
+
+      if (!isNaN(t1) && !isNaN(t2) && t2 >= t1) {
+        const deltaSec = (t2 - t1) / 1000;
+        const vel = Number(p2.velocidade) || 0;
+
+        // Se intervalo for muito longo (> 60s), considera tempo sem sinal
+        if (deltaSec > 60) {
+          tempoSemSinalSec += deltaSec;
+        } else if (vel < 2) {
+          tempoParadoSec += deltaSec;
+        } else {
+          tempoTransitoSec += deltaSec;
+        }
+      }
+    }
+
+    return {
+      distanciaKm: +(distMetros / 1000).toFixed(2),
+      tempoTransitoMin: Math.round(tempoTransitoSec / 60),
+      tempoParadoMin: Math.round(tempoParadoSec / 60),
+      tempoSemSinalMin: Math.round(tempoSemSinalSec / 60)
+    };
+  }
+}
+

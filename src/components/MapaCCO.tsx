@@ -4,6 +4,7 @@ import { Veiculo, EventoAlerta } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
 import { d1Api } from '../services/d1Api';
+import { RouteMatchingService } from '../services/routeMatchingService';
 import { Crosshair, Route, Eye, EyeOff } from 'lucide-react';
 
 interface MapaCCOProps {
@@ -462,50 +463,95 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
         }
 
         // Conecta a posição instantânea atual do veículo se houver pelo menos 1 coordenada registrada
-        if (vAtual && coordenadas.length > 0) {
+        if (vAtual && historico.length > 0) {
           const latAtual = Number(vAtual.ultima_latitude);
           const lngAtual = Number(vAtual.ultima_longitude);
           if (!isNaN(latAtual) && !isNaN(lngAtual) && (latAtual !== 0 || lngAtual !== 0)) {
-            const ultimo = coordenadas[coordenadas.length - 1];
-            if (!ultimo || ultimo[0] !== latAtual || ultimo[1] !== lngAtual) {
-              coordenadas.push([latAtual, lngAtual]);
+            const ultimo = historico[historico.length - 1];
+            if (
+              !ultimo ||
+              Number(ultimo.latitude) !== latAtual ||
+              Number(ultimo.longitude) !== lngAtual
+            ) {
+              historico.push({
+                ...ultimo,
+                latitude: latAtual,
+                longitude: lngAtual,
+                velocidade: vAtual.ultima_velocidade,
+                rumo: vAtual.ultimo_rumo,
+                data_hora_gps: new Date().toISOString()
+              });
             }
           }
         }
 
-        // Se houver 2 ou mais coordenadas, desenhe a polilinha azul e o marcador de partida imediatamente:
-        if (coordenadas.length >= 2) {
-          polylineGroupRef.current.clearLayers();
+        // Processa os pontos através do RouteMatchingService (filtro cinemático + segmentação + OSRM match)
+        const segmentosProcessados = await RouteMatchingService.processarTrajetoCompleto(historico);
 
-          // Glow de fundo
-          L.polyline(coordenadas, {
-            color: '#38bdf8',
-            weight: 7,
-            opacity: 0.35,
-            lineCap: 'round',
-            lineJoin: 'round'
-          }).addTo(polylineGroupRef.current);
+        polylineGroupRef.current.clearLayers();
 
-          // Polilinha azul da rota
-          L.polyline(coordenadas, {
-            color: '#0284c7',
-            weight: 4,
-            opacity: 0.95,
-            lineCap: 'round',
-            lineJoin: 'round'
-          }).addTo(polylineGroupRef.current);
+        let totalPontosValidos = 0;
+        let primeiroPonto: [number, number] | null = null;
+        let ultimoPonto: [number, number] | null = null;
 
-          // Marcador de partida do turno
-          L.circleMarker(coordenadas[0], {
-            radius: 6,
-            color: '#10b981',
+        segmentosProcessados.forEach((seg) => {
+          if (!seg.coordenadas || seg.coordenadas.length < 2) return;
+
+          totalPontosValidos += seg.coordenadas.length;
+          if (!primeiroPonto) primeiroPonto = seg.coordenadas[0];
+          ultimoPonto = seg.coordenadas[seg.coordenadas.length - 1];
+
+          if (seg.tipo === 'rua') {
+            // Trecho casado à malha viária: Polilinha azul #0284c7 (largura 5, opacidade 0.95)
+            L.polyline(seg.coordenadas, {
+              color: '#38bdf8',
+              weight: 8,
+              opacity: 0.3,
+              lineCap: 'round',
+              lineJoin: 'round'
+            }).addTo(polylineGroupRef.current!);
+
+            L.polyline(seg.coordenadas, {
+              color: '#0284c7',
+              weight: 5,
+              opacity: 0.95,
+              lineCap: 'round',
+              lineJoin: 'round'
+            }).addTo(polylineGroupRef.current!);
+          } else {
+            // Trechos de trilha original ou sinal fraco: linha tracejada amarela
+            L.polyline(seg.coordenadas, {
+              color: '#f59e0b',
+              weight: 4,
+              opacity: 0.9,
+              dashArray: '6, 8',
+              lineCap: 'round',
+              lineJoin: 'round'
+            }).addTo(polylineGroupRef.current!);
+          }
+        });
+
+        // Marcador verde [🟢 Ponto de Partida] no primeiro ponto e vermelho [🔴 Ponto de Chegada] no último
+        if (primeiroPonto) {
+          L.circleMarker(primeiroPonto, {
+            radius: 7,
+            color: '#ffffff',
             fillColor: '#10b981',
             fillOpacity: 1,
-            weight: 2
-          }).bindTooltip('Ponto de Partida', { permanent: false, direction: 'top' })
+            weight: 2.5
+          }).bindTooltip('🟢 Ponto de Partida', { permanent: false, direction: 'top' })
             .addTo(polylineGroupRef.current);
-        } else {
-          polylineGroupRef.current.clearLayers();
+        }
+
+        if (ultimoPonto && totalPontosValidos > 1 && (primeiroPonto![0] !== ultimoPonto[0] || primeiroPonto![1] !== ultimoPonto[1])) {
+          L.circleMarker(ultimoPonto, {
+            radius: 7,
+            color: '#ffffff',
+            fillColor: '#ef4444',
+            fillOpacity: 1,
+            weight: 2.5
+          }).bindTooltip('🔴 Ponto de Chegada', { permanent: false, direction: 'top' })
+            .addTo(polylineGroupRef.current);
         }
       } catch (err) {
         console.warn('[MapaCCO] Erro ao carregar trajeto da viatura:', err);

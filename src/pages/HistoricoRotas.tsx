@@ -34,6 +34,7 @@ import { useStore } from '../store/useStore';
 import { HistoricoPosicao, RelatorioSessao } from '../types';
 import { d1Api } from '../services/d1Api';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
+import { RouteMatchingService } from '../services/routeMatchingService';
 
 // ============================================================================
 // PARADAS / OCIOSIDADE
@@ -806,6 +807,7 @@ export const HistoricoRotas: React.FC = () => {
 
   // Renderiza a rota e os marcadores de Início e Fim sempre que o histórico for atualizado
   useEffect(() => {
+    let cancelado = false;
     const map = mapInstanceRef.current;
     const routeLayerGroup = routeLayerGroupRef.current;
     if (!map || !routeLayerGroup) return;
@@ -814,173 +816,200 @@ export const HistoricoRotas: React.FC = () => {
     routeLayerGroup.clearLayers();
     activeMarkerRef.current = null;
 
-    if (historico.length === 0) return;
+    if (!historico || historico.length === 0) return;
 
-    // 1. Trace as linhas das rotas no mapa:
-    // NUNCA conecte pontos de sessões diferentes! Agrupa por sessao_id (ou lacuna temporal > 15min)
-    const segmentos: [number, number][][] = [];
-    let segmentoAtual: [number, number][] = [];
-    let ultimaSessaoId: any = undefined;
-    let ultimoTempoMs = 0;
+    const renderizarRotaComOSRM = async () => {
+      try {
+        // 1. Processamento completo com Map Matching OSRM, filtro cinemático e corte de lacunas
+        const segmentosProcessados = await RouteMatchingService.processarTrajetoCompleto(historico);
+        if (cancelado) return;
 
-    historico.forEach((p, idx) => {
-      const lat = Number(p.latitude);
-      const lng = Number(p.longitude);
-      const sessId = p.sessao_id ?? null;
-      const tMs = parseTs(p.data_hora_gps || p.data_hora);
+        routeLayerGroup.clearLayers();
 
-      const novaSessao = (idx > 0 && sessId !== null && ultimaSessaoId !== null && sessId !== ultimaSessaoId);
-      const saltoTempo = (idx > 0 && !isNaN(tMs) && ultimoTempoMs > 0 && (tMs - ultimoTempoMs) > 15 * 60 * 1000);
+        let totalPontosValidos = 0;
+        let primeiroPonto: [number, number] | null = null;
+        let ultimoPonto: [number, number] | null = null;
+        const todasCoordenadas: [number, number][] = [];
 
-      if (novaSessao || saltoTempo) {
-        if (segmentoAtual.length > 0) {
-          segmentos.push(segmentoAtual);
-        }
-        segmentoAtual = [];
-      }
+        segmentosProcessados.forEach((seg) => {
+          if (!seg.coordenadas || seg.coordenadas.length < 2) return;
 
-      segmentoAtual.push([lat, lng]);
-      ultimaSessaoId = sessId;
-      if (!isNaN(tMs)) ultimoTempoMs = tMs;
-    });
+          totalPontosValidos += seg.coordenadas.length;
+          if (!primeiroPonto) primeiroPonto = seg.coordenadas[0];
+          ultimoPonto = seg.coordenadas[seg.coordenadas.length - 1];
+          seg.coordenadas.forEach(c => todasCoordenadas.push(c));
 
-    if (segmentoAtual.length > 0) {
-      segmentos.push(segmentoAtual);
-    }
+          if (seg.tipo === 'rua') {
+            // Trecho ajustado à rua: polilinha azul (#0284c7, largura 5, opacidade 0.95)
+            L.polyline(seg.coordenadas, {
+              color: '#38bdf8',
+              weight: 8,
+              opacity: 0.3,
+              lineCap: 'round',
+              lineJoin: 'round'
+            }).addTo(routeLayerGroup);
 
-    // Desenha cada segmento isolado sem traçar retas entre corridas
-    segmentos.forEach(seg => {
-      if (seg.length >= 2) {
-        L.polyline(seg, {
-          color: '#0284c7',
-          weight: 5,
-          opacity: 0.95,
-          lineCap: 'round',
-          lineJoin: 'round'
-        }).addTo(routeLayerGroup);
-      }
-    });
+            L.polyline(seg.coordenadas, {
+              color: '#0284c7',
+              weight: 5,
+              opacity: 0.95,
+              lineCap: 'round',
+              lineJoin: 'round'
+            }).addTo(routeLayerGroup);
+          } else {
+            // Trecho de trilha original ou sinal fraco: linha tracejada amarela (#f59e0b, dashArray: '6, 8')
+            L.polyline(seg.coordenadas, {
+              color: '#f59e0b',
+              weight: 4,
+              opacity: 0.9,
+              dashArray: '6, 8',
+              lineCap: 'round',
+              lineJoin: 'round'
+            }).addTo(routeLayerGroup);
+          }
+        });
 
-    const coords: [number, number][] = historico.map(p => [Number(p.latitude), Number(p.longitude)]);
+        // 2. Marcador verde [🟢 Ponto de Partida] no primeiro ponto
+        const primeiroHistorico = historico[0];
+        const pontoPartidaCoord: [number, number] = primeiroPonto 
+          ? [primeiroPonto[0], primeiroPonto[1]] 
+          : [Number(primeiroHistorico.latitude), Number(primeiroHistorico.longitude)];
 
-    // 2. Marcador verde de Início / Partida no primeiro ponto (coords[0])
-    const primeiroPonto = historico[0];
-    const iconInicio = L.divIcon({
-      className: 'marker-inicio-partida',
-      html: `
-        <div style="
-          background: #10b981;
-          color: #ffffff;
-          width: 32px;
-          height: 32px;
-          border-radius: 9999px;
-          border: 3px solid #ffffff;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          font-weight: 800;
-          font-size: 12px;
-          box-shadow: 0 4px 10px rgba(0,0,0,0.6);
-        ">
-          A
-        </div>
-      `,
-      iconSize: [32, 32],
-      iconAnchor: [16, 16],
-      popupAnchor: [0, -18]
-    });
+        const iconInicio = L.divIcon({
+          className: 'marker-inicio-partida',
+          html: `
+            <div style="
+              background: #10b981;
+              color: #ffffff;
+              width: 32px;
+              height: 32px;
+              border-radius: 9999px;
+              border: 3px solid #ffffff;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              font-weight: 800;
+              font-size: 12px;
+              box-shadow: 0 4px 10px rgba(0,0,0,0.6);
+            ">
+              A
+            </div>
+          `,
+          iconSize: [32, 32],
+          iconAnchor: [16, 16],
+          popupAnchor: [0, -18]
+        });
 
-    const markerInicio = L.marker([Number(primeiroPonto.latitude), Number(primeiroPonto.longitude)], {
-      icon: iconInicio,
-      title: 'Início / Partida'
-    });
-    markerInicio.bindPopup(`
-      <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
-        <strong style="color: #059669; font-size: 13px;">🟢 Início / Partida</strong><br/>
-        <b>Data/Hora:</b> ${primeiroPonto.data_hora_gps || primeiroPonto.data_hora || 'N/D'}<br/>
-        <b>Velocidade:</b> ${primeiroPonto.velocidade || 0} km/h
-      </div>
-    `);
-    markerInicio.addTo(routeLayerGroup);
-
-    // 3. Marcador vermelho de Fim / Destino no último ponto (coords[coords.length - 1])
-    if (historico.length > 1) {
-      const ultimoPonto = historico[historico.length - 1];
-      const iconFim = L.divIcon({
-        className: 'marker-fim-destino',
-        html: `
-          <div style="
-            background: #ef4444;
-            color: #ffffff;
-            width: 32px;
-            height: 32px;
-            border-radius: 9999px;
-            border: 3px solid #ffffff;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-weight: 800;
-            font-size: 12px;
-            box-shadow: 0 4px 10px rgba(0,0,0,0.6);
-          ">
-            B
+        const markerInicio = L.marker(pontoPartidaCoord, {
+          icon: iconInicio,
+          title: '🟢 Ponto de Partida'
+        });
+        markerInicio.bindPopup(`
+          <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
+            <strong style="color: #059669; font-size: 13px;">🟢 Ponto de Partida</strong><br/>
+            <b>Data/Hora:</b> ${primeiroHistorico.data_hora_gps || primeiroHistorico.data_hora || 'N/D'}<br/>
+            <b>Velocidade:</b> ${primeiroHistorico.velocidade || 0} km/h
           </div>
-        `,
-        iconSize: [32, 32],
-        iconAnchor: [16, 16],
-        popupAnchor: [0, -18]
-      });
+        `);
+        markerInicio.addTo(routeLayerGroup);
 
-      const markerFim = L.marker([Number(ultimoPonto.latitude), Number(ultimoPonto.longitude)], {
-        icon: iconFim,
-        title: 'Fim / Destino'
-      });
-      markerFim.bindPopup(`
-        <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
-          <strong style="color: #dc2626; font-size: 13px;">🔴 Fim / Destino</strong><br/>
-          <b>Data/Hora:</b> ${ultimoPonto.data_hora_gps || ultimoPonto.data_hora || 'N/D'}<br/>
-          <b>Velocidade:</b> ${ultimoPonto.velocidade || 0} km/h
-        </div>
-      `);
-      markerFim.addTo(routeLayerGroup);
-    }
+        // 3. Marcador vermelho [🔴 Ponto de Chegada] no último ponto
+        if (historico.length > 1) {
+          const ultimoHistorico = historico[historico.length - 1];
+          const pontoChegadaCoord: [number, number] = ultimoPonto 
+            ? [ultimoPonto[0], ultimoPonto[1]] 
+            : [Number(ultimoHistorico.latitude), Number(ultimoHistorico.longitude)];
 
-    // 4. Marcador interativo do Veículo em Reprodução
-    const pAtual = historico[0];
-    const iconAtual = L.divIcon({
-      className: 'marker-posicao-atual',
-      html: `
-        <div style="
-          position: relative;
-          width: 28px;
-          height: 28px;
-          background: #0284c7;
-          border: 2.5px solid #38bdf8;
-          border-radius: 9999px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          box-shadow: 0 0 14px rgba(56, 189, 248, 0.8);
-        ">
-          <div style="width: 8px; height: 8px; background: white; border-radius: 9999px;"></div>
-        </div>
-      `,
-      iconSize: [28, 28],
-      iconAnchor: [14, 14]
-    });
+          const iconFim = L.divIcon({
+            className: 'marker-fim-destino',
+            html: `
+              <div style="
+                background: #ef4444;
+                color: #ffffff;
+                width: 32px;
+                height: 32px;
+                border-radius: 9999px;
+                border: 3px solid #ffffff;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-weight: 800;
+                font-size: 12px;
+                box-shadow: 0 4px 10px rgba(0,0,0,0.6);
+              ">
+                B
+              </div>
+            `,
+            iconSize: [32, 32],
+            iconAnchor: [16, 16],
+            popupAnchor: [0, -18]
+          });
 
-    activeMarkerRef.current = L.marker([Number(pAtual.latitude), Number(pAtual.longitude)], {
-      icon: iconAtual,
-      zIndexOffset: 1000
-    }).addTo(routeLayerGroup);
+          const markerFim = L.marker(pontoChegadaCoord, {
+            icon: iconFim,
+            title: '🔴 Ponto de Chegada'
+          });
+          markerFim.bindPopup(`
+            <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
+              <strong style="color: #dc2626; font-size: 13px;">🔴 Ponto de Chegada</strong><br/>
+              <b>Data/Hora:</b> ${ultimoHistorico.data_hora_gps || ultimoHistorico.data_hora || 'N/D'}<br/>
+              <b>Velocidade:</b> ${ultimoHistorico.velocidade || 0} km/h
+            </div>
+          `);
+          markerFim.addTo(routeLayerGroup);
+        }
 
-    // Ajusta o enquadramento do mapa aos pontos retornados
-    const bounds = L.latLngBounds(coords);
-    map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
+        // 4. Marcador interativo do Veículo em Reprodução
+        const iconAtual = L.divIcon({
+          className: 'marker-posicao-atual',
+          html: `
+            <div style="
+              position: relative;
+              width: 28px;
+              height: 28px;
+              background: #0284c7;
+              border: 2.5px solid #38bdf8;
+              border-radius: 9999px;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              box-shadow: 0 0 14px rgba(56, 189, 248, 0.8);
+            ">
+              <div style="width: 8px; height: 8px; background: white; border-radius: 9999px;"></div>
+            </div>
+          `,
+          iconSize: [28, 28],
+          iconAnchor: [14, 14]
+        });
 
-    setTimeout(() => {
-      map.invalidateSize();
-    }, 200);
+        activeMarkerRef.current = L.marker(pontoPartidaCoord, {
+          icon: iconAtual,
+          zIndexOffset: 1000
+        }).addTo(routeLayerGroup);
+
+        // Ajusta o enquadramento do mapa aos pontos retornados
+        const pontosParaBounds = todasCoordenadas.length > 0
+          ? todasCoordenadas
+          : historico.map(p => [Number(p.latitude), Number(p.longitude)] as [number, number]);
+
+        if (pontosParaBounds.length > 0) {
+          const bounds = L.latLngBounds(pontosParaBounds);
+          map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
+        }
+
+        setTimeout(() => {
+          map.invalidateSize();
+        }, 200);
+      } catch (err) {
+        console.warn('[HistoricoRotas] Erro ao renderizar rota com OSRM:', err);
+      }
+    };
+
+    renderizarRotaComOSRM();
+
+    return () => {
+      cancelado = true;
+    };
   }, [historico]);
 
   // Atualiza a posição do marcador ativo conforme o slider/player percorre o histórico
@@ -1007,40 +1036,34 @@ export const HistoricoRotas: React.FC = () => {
     return () => clearInterval(timer);
   }, [reproduzindo, velocidadePlayback, historico.length]);
 
-  // Cálculos do Resumo da Viagem (Distância Total, Velocidade Máxima e Duração do Turno)
+  // Cálculos do Resumo da Viagem (Distância Total, Tempo em Trânsito, Tempo Parado e Tempo sem Sinal)
   const calcularResumo = () => {
     if (historico.length === 0) {
       return {
         distanciaKm: 0,
         velocidadeMaxima: 0,
-        duracaoTurno: '0 min'
+        duracaoTurno: '0 min',
+        tempoTransitoMin: 0,
+        tempoParadoMin: 0,
+        tempoSemSinalMin: 0
       };
     }
 
-    // 1. Distância Total Percorrida (km) via Haversine
-    let distMetros = 0;
-    for (let i = 0; i < historico.length - 1; i++) {
-      distMetros += calcularDistanciaMetros(
-        Number(historico[i].latitude),
-        Number(historico[i].longitude),
-        Number(historico[i + 1].latitude),
-        Number(historico[i + 1].longitude)
-      );
-    }
-    const distanciaKm = +(distMetros / 1000).toFixed(2);
+    // Métricas Auditadas via RouteMatchingService
+    const metricas = RouteMatchingService.calcularMetricasAuditoria(historico);
 
-    // 2. Velocidade Máxima (km/h)
+    // Velocidade Máxima (km/h)
     const velocidadeMaxima = Math.round(
       historico.reduce((max, p) => Math.max(max, Number(p.velocidade) || 0), 0)
     );
 
-    // 3. Duração do Turno
+    // Duração do Turno
     let duracaoTurno = '1 min';
     if (historico.length > 1) {
       const primeiro = historico[0];
       const ultimo = historico[historico.length - 1];
-      const t1 = new Date(primeiro.data_hora_gps || primeiro.data_hora).getTime();
-      const t2 = new Date(ultimo.data_hora_gps || ultimo.data_hora).getTime();
+      const t1 = parseTs(primeiro.data_hora_gps || primeiro.data_hora);
+      const t2 = parseTs(ultimo.data_hora_gps || ultimo.data_hora);
 
       if (!isNaN(t1) && !isNaN(t2) && t2 >= t1) {
         const diffMs = t2 - t1;
@@ -1051,10 +1074,17 @@ export const HistoricoRotas: React.FC = () => {
       }
     }
 
-    return { distanciaKm, velocidadeMaxima, duracaoTurno };
+    return {
+      distanciaKm: metricas.distanciaKm,
+      velocidadeMaxima,
+      duracaoTurno,
+      tempoTransitoMin: metricas.tempoTransitoMin,
+      tempoParadoMin: metricas.tempoParadoMin,
+      tempoSemSinalMin: metricas.tempoSemSinalMin
+    };
   };
 
-  const { distanciaKm, velocidadeMaxima, duracaoTurno } = calcularResumo();
+  const { distanciaKm, velocidadeMaxima, duracaoTurno, tempoTransitoMin, tempoParadoMin, tempoSemSinalMin } = calcularResumo();
   const pontoAtual = historico[pontoIdx] || null;
   const veiculoAtual = veiculosDoTenant.find(v => String(v.id) === String(veiculoId));
   const sessaoSel = sessoes.find(s => String(s.id) === String(sessaoSelId)) || null;
@@ -1619,9 +1649,9 @@ export const HistoricoRotas: React.FC = () => {
         </div>
       )}
 
-      {/* Resumo da Viagem (Cards de Destaque) */}
+      {/* Resumo da Viagem (Cards de Destaque com Métricas Auditadas) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Distância Total */}
+        {/* Distância Total Percorrida */}
         <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800">
           <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
             <span className="flex items-center gap-1.5 font-semibold text-slate-300">
@@ -1631,42 +1661,46 @@ export const HistoricoRotas: React.FC = () => {
           <div className="text-2xl font-black font-mono text-white">
             {distanciaKm} <span className="text-xs font-normal text-slate-400">km</span>
           </div>
+          <div className="text-[10px] text-slate-500 mt-1">Auditada via Haversine / OSRM</div>
         </div>
 
-        {/* Velocidade Máxima */}
+        {/* Tempo em Trânsito */}
         <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800">
           <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
             <span className="flex items-center gap-1.5 font-semibold text-slate-300">
-              <Gauge className="w-4 h-4 text-amber-400" /> Velocidade Máxima
-            </span>
-          </div>
-          <div className="text-2xl font-black font-mono text-amber-400">
-            {velocidadeMaxima} <span className="text-xs font-normal text-slate-400">km/h</span>
-          </div>
-        </div>
-
-        {/* Duração do Turno */}
-        <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800">
-          <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
-            <span className="flex items-center gap-1.5 font-semibold text-slate-300">
-              <Clock className="w-4 h-4 text-emerald-400" /> Duração do Turno
+              <Gauge className="w-4 h-4 text-emerald-400" /> Tempo em Trânsito
             </span>
           </div>
           <div className="text-2xl font-black font-mono text-emerald-400">
-            {duracaoTurno}
+            {fmtDuracao(tempoTransitoMin)}
           </div>
+          <div className="text-[10px] text-slate-500 mt-1">Velocidade &ge; 2 km/h</div>
         </div>
 
-        {/* Total de Pontos */}
+        {/* Tempo Parado */}
         <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800">
           <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
             <span className="flex items-center gap-1.5 font-semibold text-slate-300">
-              <Radio className="w-4 h-4 text-purple-400" /> Pontos no D1
+              <Clock className="w-4 h-4 text-amber-400" /> Tempo Parado
             </span>
           </div>
-          <div className="text-2xl font-black font-mono text-white">
-            {historico.length} <span className="text-xs font-normal text-slate-400">registros</span>
+          <div className="text-2xl font-black font-mono text-amber-400">
+            {fmtDuracao(tempoParadoMin)}
           </div>
+          <div className="text-[10px] text-slate-500 mt-1">Paradas e ociosidade no trajeto</div>
+        </div>
+
+        {/* Tempo sem Sinal */}
+        <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800">
+          <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
+            <span className="flex items-center gap-1.5 font-semibold text-slate-300">
+              <Radio className="w-4 h-4 text-rose-400" /> Tempo sem Sinal
+            </span>
+          </div>
+          <div className="text-2xl font-black font-mono text-rose-400">
+            {fmtDuracao(tempoSemSinalMin)}
+          </div>
+          <div className="text-[10px] text-slate-500 mt-1">Lacunas de telemetria (&gt; 60s)</div>
         </div>
       </div>
 
