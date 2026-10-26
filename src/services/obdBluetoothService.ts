@@ -77,61 +77,66 @@ class ObdBluetoothService {
 
   /**
    * Conecta ao leitor OBD2 Bluetooth (ELM327)
-   * Se a API de Bluetooth não estiver disponível no navegador, ativa o modo emulado
+   * Utiliza a chamada padrão requestDevice compatível com Android Chrome
    */
   public async conectar(nomeEsperado = 'OBDII'): Promise<{ success: boolean; deviceName: string; isEmulated: boolean; error?: string }> {
+    if (typeof navigator === 'undefined' || !('bluetooth' in navigator)) {
+      console.warn('[OBD Bluetooth] Web Bluetooth API indisponível no navegador.');
+      this.desconectar();
+      return { success: false, deviceName: '', isEmulated: false, error: 'Web Bluetooth não suportado' };
+    }
+
     this.telemetria.status = 'conectando';
     this.notify();
 
-    // 1. Se o navegador tiver Web Bluetooth API
-    if (this.isBluetoothAvailable()) {
-      try {
-        console.log(`[OBD2 Bluetooth] Solicitando pareamento Bluetooth para: ${nomeEsperado}...`);
-        
-        // Solicita dispositivo com filtros comuns de scanner automotivo ELM327
-        const nav = navigator as any;
-        const device = await nav.bluetooth.requestDevice({
-          acceptAllDevices: true,
-          optionalServices: [
-            '0000fff0-0000-1000-8000-00805f9b34fb',
-            '0000ffe0-0000-1000-8000-00805f9b34fb',
-            '000018f0-0000-1000-8000-00805f9b34fb',
-            'generic_access'
-          ]
-        });
+    try {
+      console.log('[OBD Bluetooth] Solicitando dispositivo Bluetooth...');
+      const nav = navigator as any;
+      const device = await nav.bluetooth.requestDevice({
+        filters: [
+          { name: nomeEsperado || 'OBDII' },
+          { name: 'OBDII' },
+          { namePrefix: 'OBD' },
+          { namePrefix: 'ELM' },
+          { namePrefix: 'V-LINK' }
+        ],
+        optionalServices: [
+          '0000fff0-0000-1000-8000-00805f9b34fb',
+          '0000ffe0-0000-1000-8000-00805f9b34fb',
+          '000018f0-0000-1000-8000-00805f9b34fb',
+          'generic_access'
+        ]
+      });
 
-        this.bluetoothDevice = device;
-        const deviceName = device.name || nomeEsperado || 'OBD2 ELM327';
-
-        device.addEventListener('gattserverdisconnected', () => {
-          console.warn('[OBD2 Bluetooth] Dispositivo desconectado.');
-          this.desconectar();
-        });
-
-        const server = await device.gatt.connect();
-        this.gattServer = server;
-        this.isConnected = true;
-        this.isEmulated = false;
-
-        this.telemetria.status = 'conectado_bluetooth';
-        this.telemetria.dispositivoNome = deviceName;
-        this.iniciarLeituraLoop();
-        this.notify();
-
-        console.log(`✅ [OBD2 Bluetooth] Conectado com sucesso ao dispositivo: ${deviceName}`);
-        return { success: true, deviceName, isEmulated: false };
-
-      } catch (err: any) {
-        console.warn('[OBD2 Bluetooth] Conexão física cancelada, rejeitada ou não suportada:', err);
+      if (!device || !device.gatt) {
         this.desconectar();
-        return { success: false, deviceName: '', isEmulated: false, error: err?.message || 'Conexão Bluetooth cancelada' };
+        return { success: false, deviceName: '', isEmulated: false, error: 'GATT não disponível no dispositivo' };
       }
-    }
 
-    // Se a Web Bluetooth API não estiver disponível no navegador
-    console.warn('[OBD2 Bluetooth] Web Bluetooth API não suportada neste navegador.');
-    this.desconectar();
-    return { success: false, deviceName: '', isEmulated: false, error: 'Web Bluetooth não suportado' };
+      device.addEventListener('gattserverdisconnected', () => {
+        console.warn('[OBD Bluetooth] Dispositivo desconectado.');
+        this.desconectar();
+      });
+
+      const server = await device.gatt.connect();
+      console.log('[OBD Bluetooth] Conectado ao GATT Server com sucesso!');
+      this.bluetoothDevice = device;
+      this.gattServer = server;
+      this.isConnected = true;
+      this.isEmulated = false;
+
+      const deviceName = device.name || nomeEsperado || 'OBD2 ELM327';
+      this.telemetria.status = 'conectado_bluetooth';
+      this.telemetria.dispositivoNome = deviceName;
+      this.iniciarLeituraECU();
+      this.notify();
+
+      return { success: true, deviceName, isEmulated: false };
+    } catch (err: any) {
+      console.warn('[OBD Bluetooth] Conexão cancelada ou não autorizada:', err);
+      this.desconectar();
+      return { success: false, deviceName: '', isEmulated: false, error: err?.message || 'Conexão Bluetooth cancelada' };
+    }
   }
 
   /**

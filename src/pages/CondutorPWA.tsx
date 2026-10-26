@@ -1436,15 +1436,32 @@ export const CondutorPWA: React.FC = () => {
               <span>{trackerState.isOnline ? 'Online D1' : 'Offline'}</span>
             </span>
 
-            {trackerState.fonteDado === 'obd_bluetooth' && (
-              <span className="flex items-center gap-1 text-slate-400">
-                {trackerState.bluetoothConnected ? (
+            {(trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth') && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await obdBluetoothService.conectar('OBDII');
+                  } catch (e) {
+                    console.warn('[CondutorPWA] Conexão Bluetooth manual:', e);
+                  }
+                }}
+                className={`flex items-center gap-1 px-2 py-0.5 rounded-full border transition-all cursor-pointer ${
+                  (trackerState.bluetoothConnected || obdData.status === 'conectado_bluetooth')
+                    ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30 hover:bg-rose-500/25 active:scale-95'
+                }`}
+                title={(trackerState.bluetoothConnected || obdData.status === 'conectado_bluetooth') ? 'OBD2 Conectado' : 'Clique para parear e conectar leitor OBD2'}
+              >
+                {(trackerState.bluetoothConnected || obdData.status === 'conectado_bluetooth') ? (
                   <Bluetooth className="w-3.5 h-3.5 text-cyan-400" />
                 ) : (
                   <BluetoothOff className="w-3.5 h-3.5 text-rose-400 animate-pulse" />
                 )}
-                <span>{trackerState.bluetoothConnected ? 'OBD2 Ativo' : 'OBD2 Desconectado'}</span>
-              </span>
+                <span className="font-semibold text-[10px]">
+                  {(trackerState.bluetoothConnected || obdData.status === 'conectado_bluetooth') ? 'OBD2 Ativo' : 'Toque p/ Conectar OBD2'}
+                </span>
+              </button>
             )}
           </div>
 
@@ -1543,9 +1560,29 @@ export const CondutorPWA: React.FC = () => {
 
               <div className="text-xs text-slate-300 border-t border-slate-800/80 pt-3 flex items-center justify-between">
                 <span className="font-semibold">{veiculoAtivo?.marca} {veiculoAtivo?.modelo} ({veiculoAtivo?.ano})</span>
-                <span className="font-mono text-[11px] text-slate-400">
-                  {trackerState.fonteDado === 'obd_bluetooth' ? '🔵 OBD2 Bluetooth' : '📱 GPS do Telemóvel'}
-                </span>
+                {(trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth') ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await obdBluetoothService.conectar('OBDII');
+                      } catch (e) {}
+                    }}
+                    className={`font-mono text-[11px] px-2 py-0.5 rounded-lg border cursor-pointer transition-all ${
+                      obdData.status === 'conectado_bluetooth' || trackerState.bluetoothConnected
+                        ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30'
+                        : 'bg-rose-500/15 text-rose-300 border-rose-500/30 animate-pulse'
+                    }`}
+                  >
+                    {obdData.status === 'conectado_bluetooth' || trackerState.bluetoothConnected
+                      ? '🔵 OBD2 Conectado'
+                      : '⚡ Conectar OBD2 Bluetooth'}
+                  </button>
+                ) : (
+                  <span className="font-mono text-[11px] text-slate-400">
+                    📱 GPS do Telemóvel
+                  </span>
+                )}
               </div>
 
               {/* Origem e Horário de Início */}
