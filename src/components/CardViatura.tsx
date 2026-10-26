@@ -400,68 +400,6 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
         )}
       </div>
 
-      {/* DESTAQUE OPERACIONAL CONDUTOR (Exclusivamente Celular GPS Móvel) */}
-      {isExclusivoCelular && (
-        <div className="p-2 rounded-xl bg-gradient-to-r from-sky-950/60 to-slate-900 border border-sky-500/40 shadow-inner">
-          <div className="flex items-center justify-between text-[10px] font-bold text-sky-400 mb-1.5 pb-1 border-b border-sky-500/20">
-            <span className="flex items-center gap-1.5 uppercase tracking-wide">
-              <Smartphone className="w-3 h-3 text-sky-400" />
-              Telemetria Operacional
-            </span>
-            <span className="text-[9px] bg-sky-500/20 text-sky-300 px-1.5 py-0.2 rounded-full border border-sky-500/30">
-              Modo Celular
-            </span>
-          </div>
-
-          <div className="grid grid-cols-3 gap-1.5 text-center">
-            {/* Velocidade GPS com Destaque */}
-            <div className="bg-slate-950/80 p-1.5 rounded-lg border border-slate-800">
-              <span className="text-[8px] uppercase font-semibold text-slate-400 block mb-0.5">
-                Velocidade GPS
-              </span>
-              <span className="text-sm font-black font-mono text-white">
-                {veiculo.ultima_velocidade}{' '}
-                <span className="text-[9px] font-normal text-slate-400">km/h</span>
-              </span>
-            </div>
-
-            {/* Status da Sessão (Em Turno) com Destaque */}
-            <div className="bg-slate-950/80 p-1.5 rounded-lg border border-slate-800">
-              <span className="text-[8px] uppercase font-semibold text-slate-400 block mb-0.5">
-                Status Sessão
-              </span>
-              <span className={`text-[10px] font-bold block truncate ${
-                veiculo.status_operacional === 'em_transito'
-                  ? 'text-emerald-400'
-                  : veiculo.status_operacional === 'parado_ligado'
-                  ? 'text-amber-400'
-                  : veiculo.status_operacional === 'disponivel'
-                  ? 'text-sky-400'
-                  : 'text-slate-400'
-              }`}>
-                {veiculo.status_operacional === 'em_transito'
-                  ? '🟢 Em Turno'
-                  : veiculo.status_operacional === 'parado_ligado'
-                  ? '🟡 Parado Lig.'
-                  : veiculo.status_operacional === 'disponivel'
-                  ? '🔵 Disponível'
-                  : '🔴 Desligado'}
-              </span>
-            </div>
-
-            {/* Tempo Decorrido com Destaque */}
-            <div className="bg-slate-950/80 p-1.5 rounded-lg border border-slate-800">
-              <span className="text-[8px] uppercase font-semibold text-slate-400 block mb-0.5 flex items-center justify-center gap-1">
-                <Clock className="w-2 h-2 text-sky-400" /> Decorrido
-              </span>
-              <span className="text-[10px] font-bold font-mono text-cyan-300 block truncate">
-                {tempoDecorrido || (veiculo.motorista_ativo_id ? 'Em andamento' : '--')}
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* SEÇÃO 1: Telemetria de Combustível (Consumo & Nível de Tanque) */}
       <div className="grid grid-cols-2 gap-1.5 pt-1">
         {/* ⛽ Consumo Instantâneo (km/L) */}
@@ -544,75 +482,77 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
       {/* SEÇÃO 2: Sensores de Saúde do Motor & ECU */}
       <div className="grid grid-cols-2 gap-1.5 pt-1">
-        {/* Tacômetro / Medidor de Giro da ECU (Exclusivo OBD2 Ativo) */}
-        {medidorOBDAtivo ? (
-          /* TACÔMETRO / CONTA-GIROS DA ECU (RPM EM TEMPO REAL) */
-          <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-emerald-500/30 rounded-2xl p-3.5 shadow-xl relative overflow-hidden">
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                <span className={`w-2 h-2 rounded-full ${estaAtivoOuEmTransito ? 'bg-emerald-400 animate-ping' : 'bg-slate-600'}`} />
-                Tacômetro ECU • Giro do Motor
-              </span>
-              <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
-                RPM LIVE
-              </span>
+        {/* COCKPIT CENTRAL UNIFICADO: TACÔMETRO / GIRO DO MOTOR & VELOCIDADE (GLOBAL PARA TODOS OS TENANTS) */}
+        <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-emerald-500/30 rounded-2xl p-3.5 shadow-xl relative overflow-hidden">
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+              <span className={`w-2 h-2 rounded-full ${estaAtivoOuEmTransito ? 'bg-emerald-400 animate-ping' : 'bg-slate-600'}`} />
+              Tacômetro ECU • Giro do Motor
+            </span>
+            <span className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded-full border ${
+              medidorOBDAtivo 
+                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' 
+                : 'bg-sky-500/10 text-sky-300 border-sky-500/30'
+            }`}>
+              {medidorOBDAtivo ? 'RPM LIVE' : 'Modo Celular GPS'}
+            </span>
+          </div>
+
+          {/* Mostrador Principal: RPM com Dígito Gigante ou -- quando em modo Celular */}
+          <div className="flex items-baseline justify-center gap-1.5 my-1">
+            <span className="font-mono text-4xl font-black text-white tracking-tight drop-shadow-[0_0_15px_rgba(16,185,129,0.4)]">
+              {medidorOBDAtivo 
+                ? (estaAtivoOuEmTransito ? (veiculo.ultimo_rpm || 0) : 0)
+                : '--'}
+            </span>
+            <span className="text-xs font-bold text-emerald-400 uppercase tracking-widest">RPM</span>
+          </div>
+
+          {/* Barra de Rotação Progressiva (0 a 6.000 RPM) */}
+          <div className="space-y-1 mt-2">
+            <div className="flex justify-between items-center text-[9px] font-mono text-slate-400">
+              <span>0</span>
+              <span>1k</span>
+              <span>2k</span>
+              <span>3k</span>
+              <span>4k</span>
+              <span>5k</span>
+              <span className="text-red-400 font-bold">6k+</span>
             </div>
 
-            {/* Mostrador Principal: RPM com Dígito Gigante */}
-            <div className="flex items-baseline justify-center gap-1.5 my-1">
-              <span className="font-mono text-4xl font-black text-white tracking-tight drop-shadow-[0_0_15px_rgba(16,185,129,0.4)]">
-                {estaAtivoOuEmTransito ? (veiculo.ultimo_rpm || 0) : 0}
-              </span>
-              <span className="text-xs font-bold text-emerald-400 uppercase tracking-widest">RPM</span>
-            </div>
-
-            {/* Barra de Rotação Progressiva (0 a 6.000 RPM) */}
-            <div className="space-y-1 mt-2">
-              <div className="flex justify-between items-center text-[9px] font-mono text-slate-400">
-                <span>0</span>
-                <span>1k</span>
-                <span>2k</span>
-                <span>3k</span>
-                <span>4k</span>
-                <span>5k</span>
-                <span className="text-red-400 font-bold">6k+</span>
-              </div>
-
-              {/* Barra de LEDs / Gradiente de Rotação */}
-              <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden p-0.5 border border-slate-800">
-                <div 
-                  className={`h-full rounded-full transition-all duration-150 ease-out ${
-                    (veiculo.ultimo_rpm || 0) >= 4500 ? 'bg-gradient-to-r from-emerald-400 via-amber-400 to-red-500' :
-                    (veiculo.ultimo_rpm || 0) >= 2500 ? 'bg-gradient-to-r from-cyan-400 to-emerald-400' :
-                    'bg-emerald-500'
-                  }`}
-                  style={{ 
-                    width: `${estaAtivoOuEmTransito ? Math.min(100, Math.max(3, ((veiculo.ultimo_rpm || 0) / 6000) * 100)) : 0}%` 
-                  }}
-                />
-              </div>
-            </div>
-
-            {/* Rodapé Interno com Velocidade e Ignição */}
-            <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 font-medium">
-              <span>Velocidade: <strong className="text-white font-mono">{veiculo.ultima_velocidade || 0} km/h</strong></span>
-              <span>Acelerador: <strong className="text-emerald-300 font-mono">{(veiculo.ultimo_rpm || 0) > 900 ? '⚡ Acionado' : 'Marcha Lenta'}</strong></span>
+            {/* Barra de LEDs / Gradiente de Rotação */}
+            <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden p-0.5 border border-slate-800">
+              <div 
+                className={`h-full rounded-full transition-all duration-150 ease-out ${
+                  !medidorOBDAtivo
+                    ? 'bg-slate-800'
+                    : (veiculo.ultimo_rpm || 0) >= 4500
+                    ? 'bg-gradient-to-r from-emerald-400 via-amber-400 to-red-500'
+                    : (veiculo.ultimo_rpm || 0) >= 2500
+                    ? 'bg-gradient-to-r from-cyan-400 to-emerald-400'
+                    : 'bg-emerald-500'
+                }`}
+                style={{ 
+                  width: `${medidorOBDAtivo && estaAtivoOuEmTransito ? Math.min(100, Math.max(3, ((veiculo.ultimo_rpm || 0) / 6000) * 100)) : 0}%` 
+                }}
+              />
             </div>
           </div>
-        ) : (
-          <div className="bg-slate-900/90 p-2 rounded-xl border border-slate-800">
-            <div className="flex items-center justify-between text-slate-400 text-[10px] mb-0.5">
-              <span className="flex items-center gap-1 font-semibold uppercase">
-                <Gauge className="w-3 h-3 text-sky-400" /> Velocidade
-              </span>
-              <span className="font-mono text-[9px] text-slate-500">km/h</span>
-            </div>
-            <div className="text-base font-black text-white font-mono">
-              {veiculo.ultima_velocidade}{' '}
-              <span className="text-[10px] font-normal text-slate-400">km/h</span>
-            </div>
+
+          {/* Rodapé Interno com Velocidade Real e Estado */}
+          <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 font-medium">
+            <span>
+              Velocidade {medidorOBDAtivo ? 'ECU' : 'GPS'}: <strong className="text-white font-mono">{veiculo.ultima_velocidade || 0} km/h</strong>
+            </span>
+            <span>
+              {medidorOBDAtivo ? (
+                <>Acelerador: <strong className="text-emerald-300 font-mono">{(veiculo.ultimo_rpm || 0) > 900 ? '⚡ Acionado' : 'Marcha Lenta'}</strong></>
+              ) : (
+                <span className="text-slate-400 italic">Tacômetro requer OBD2</span>
+              )}
+            </span>
           </div>
-        )}
+        </div>
 
         {/* 🌡️ Temperatura do Motor */}
         <div
