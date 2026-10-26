@@ -249,7 +249,18 @@ export const CondutorPWA: React.FC = () => {
 
             const veics = await d1Api.getVeiculos(undefined, sessao.tenant_id);
             const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
-            if (v) setVeiculoAtivo(v);
+            if (v) {
+              setVeiculoAtivo(v);
+              // Garante que o trackerService receba a sessao_id ativa se o motorista recarregar o PWA
+              gpsTrackerService.startTracking(v.id, {
+                motoristaId: motAuth.id,
+                motoristaNome: motAuth.nome,
+                sessaoId: sessao.id,
+                tipoFonte: v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
+                nomeBluetooth: v.nome_bluetooth || 'OBDII',
+                velocidadeMinima: v.velocidade_minima_rastreio || 2.0
+              }).catch(() => {});
+            }
           }
 
           // Pré-carrega veículos do tenant para contingência
@@ -347,7 +358,7 @@ export const CondutorPWA: React.FC = () => {
           if (dtSeg > 0.5 && dtSeg < 4) {
             const velCalculada = (distM / dtSeg) * 3.6;
             // Se o GPS reportar 0 mas houve deslocamento real >= 3 metros
-            if (velKmH === 0 && distM >= 3 && velCalculada >= 3 && velCalculada <= 140) {
+            if (velKmH === 0 && distM >= 3 && velCalculada >= 3 && velCalculada <= 190) {
               velKmH = Math.round(velCalculada);
             }
           }
