@@ -251,9 +251,10 @@ class GpsTrackerService {
     if (options?.tipoFonte === 'obd_bluetooth') {
       this.fonteDado = 'obd_bluetooth';
       try {
-        const resBt = await obdBluetoothService.conectar(options.nomeBluetooth || 'OBDII');
-        this.bluetoothConnected = resBt.success;
-        this.bluetoothDeviceName = resBt.deviceName || 'OBD2 ELM327';
+        const success = await obdBluetoothService.conectar(options.nomeBluetooth || 'OBDII');
+        this.bluetoothConnected = !!success;
+        const telemetria = obdBluetoothService.getTelemetria();
+        this.bluetoothDeviceName = telemetria.dispositivoNome || 'OBD2 ELM327';
       } catch (btErr: any) {
         console.warn('[GpsTrackerService] Aviso na conexão OBD2 Bluetooth:', btErr);
         this.bluetoothConnected = false;
