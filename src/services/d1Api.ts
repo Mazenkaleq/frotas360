@@ -2294,9 +2294,24 @@ export class D1ApiClient {
   }
 
   public async iniciarSessaoViatura(sessao: SessaoViatura): Promise<SessaoViatura> {
-    localDb.iniciarSessaoViatura(sessao);
     if (this.isConfigured) {
       try {
+        const sqlCheck = `
+          SELECT s.id, s.motorista_id, m.nome AS motorista_nome, s.iniciado_em
+          FROM sessoes_viatura s
+          LEFT JOIN motoristas m ON m.id = s.motorista_id
+          WHERE s.veiculo_id = ? AND s.status = 'ativo'
+          LIMIT 1;
+        `;
+        const resCheck = await this.executeD1Http(sqlCheck, [String(sessao.veiculo_id)]);
+        const sessaoOcupada = resCheck?.results?.[0];
+        if (sessaoOcupada && String(sessaoOcupada.motorista_id) !== String(sessao.motorista_id)) {
+          const horaInicio = sessaoOcupada.iniciado_em
+            ? new Date(sessaoOcupada.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+            : 'horário recente';
+          throw new Error(`Esta viatura já está em trânsito com ${sessaoOcupada.motorista_nome || 'outro condutor'} desde ${horaInicio}.`);
+        }
+
         await this.executeD1Http(
           `UPDATE sessoes_viatura SET status = 'finalizado', finalizado_em = datetime('now') WHERE (motorista_id = ? OR veiculo_id = ?) AND status = 'ativo';`,
           [sessao.motorista_id, sessao.veiculo_id]
@@ -2317,11 +2332,39 @@ export class D1ApiClient {
           sessao.origem_lng || null,
           sessao.km_inicial || 0
         ]);
-      } catch (e) {
+      } catch (e: any) {
+        if (e.message && e.message.includes('já está em trânsito com')) {
+          throw e;
+        }
         console.warn('[D1ApiClient] Falha ao iniciar sessão de viatura no D1:', e);
       }
     }
+    localDb.iniciarSessaoViatura(sessao);
     return sessao;
+  }
+
+  public async liberarViaturaForcadaAdmin(veiculoId: string | number, motivo = 'Encerramento administrativo pelo CCO'): Promise<boolean> {
+    localDb.finalizarTurno(veiculoId);
+    if (this.isConfigured) {
+      try {
+        const sqlSessao = `
+          UPDATE sessoes_viatura 
+          SET status = 'finalizado', finalizado_em = datetime('now'), paradas_json = ? 
+          WHERE veiculo_id = ? AND status = 'ativo';
+        `;
+        const sqlVeiculo = `
+          UPDATE veiculos 
+          SET motorista_id = NULL, motorista_padrao_id = NULL, status_operacional = 'disponivel', 
+              ultima_ignicao = 0, ultima_velocidade = 0, ultima_atualizacao = datetime('now')
+          WHERE id = ?;
+        `;
+        await this.executeD1Http(sqlSessao, [JSON.stringify({ motivo_encerramento: motivo }), String(veiculoId)]);
+        await this.executeD1Http(sqlVeiculo, [String(veiculoId)]);
+      } catch (err) {
+        console.warn('[D1ApiClient] Erro na liberação forçada admin:', err);
+      }
+    }
+    return true;
   }
 
   public async encerrarSessaoViatura(sessaoId: string | number, dadosFinais: Partial<SessaoViatura>): Promise<SessaoViatura | null> {

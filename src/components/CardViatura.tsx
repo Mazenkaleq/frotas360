@@ -23,6 +23,7 @@ import { Veiculo } from '../types';
 import { useStore } from '../store/useStore';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
+import { d1Api } from '../services/d1Api';
 
 interface CardViaturaProps {
   veiculo: Veiculo;
@@ -101,8 +102,45 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
     return `${minutos} min`;
   }, [veiculo.turno_iniciado_em, (veiculo as any).sessao_iniciada_em, (veiculo as any).iniciado_em]);
 
-  const { motoristas } = useStore();
+  const { motoristas, usuarioAtual, veiculos, setVeiculos } = useStore();
   const [lightbox, setLightbox] = useState<{ tipo: 'condutor' | 'veiculo' } | null>(null);
+  const [liberandoForcado, setLiberandoForcado] = useState<boolean>(false);
+
+  // Verificação de privilégios administrativos
+  const isSuperAdmin = !!usuarioAtual?.is_superadmin;
+  const perfilNome = (usuarioAtual?.nome_perfil || usuarioAtual?.perfil || '').toLowerCase();
+  const isGestor = isSuperAdmin || perfilNome.includes('admin') || perfilNome.includes('gestor');
+
+  const handleForcarLiberacaoAdmin = async () => {
+    if (!window.confirm(`Deseja realmente encerrar a sessão deste veículo administrativamente? O veículo ficará disponível para outros condutores.`)) {
+      return;
+    }
+
+    try {
+      setLiberandoForcado(true);
+      await d1Api.liberarViaturaForcadaAdmin(veiculo.id, `Liberação forçada pelo CCO por ${usuarioAtual?.nome || 'Admin'}`);
+      
+      // Atualiza o estado local do veículo
+      if (setVeiculos && veiculos) {
+        setVeiculos(veiculos.map(v => v.id === veiculo.id ? {
+          ...v,
+          motorista_id: null,
+          motorista_ativo_id: null,
+          motorista_ativo_nome: null,
+          status_operacional: 'disponivel',
+          ultima_ignicao: 0,
+          ultima_velocidade: 0,
+          ultima_atualizacao: 'Agora'
+        } : v));
+      }
+      alert(`Viatura ${veiculo.placa} liberada com sucesso administrativamente.`);
+      if (onFechar) onFechar();
+    } catch (err: any) {
+      alert(`Erro ao forçar liberação: ${err?.message || err}`);
+    } finally {
+      setLiberandoForcado(false);
+    }
+  };
 
   // Resolução dinâmica e reativa do motorista ativo (via polling de motorista_ativo_id ou motorista_id)
   const motoristaAtivo = useMemo(() => {
@@ -174,6 +212,17 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
             {/* Badges de Rastreamento Híbrido: Fonte & Status Real de Conexão */}
             <div className="flex items-center gap-1 mt-1 flex-wrap">
+              {/* Badge de Posse e Ocupação */}
+              {(veiculo.motorista_ativo_nome || veiculo.motorista?.nome || (veiculo.status_operacional === 'em_transito' || veiculo.status_operacional === 'parado_ligado')) && (
+                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1 shadow-sm">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>EM USO: {veiculo.motorista_ativo_nome || veiculo.motorista?.nome || 'Condutor Autorizado'}</span>
+                  {veiculo.departamento?.sigla && (
+                    <span className="text-emerald-200/70 font-normal">({veiculo.departamento.sigla})</span>
+                  )}
+                </span>
+              )}
+
               <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30">
                 {statusInfo.badgeFonte}
               </span>
@@ -648,6 +697,22 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
           </div>
         )}
       </div>
+
+      {/* Botão de Liberação Administrativa Exclusivo Superadmin / Gestor */}
+      {isGestor && (veiculo.status_operacional === 'em_transito' || veiculo.status_operacional === 'parado_ligado' || !!veiculo.motorista_ativo_id || !!veiculo.motorista_id) && (
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={handleForcarLiberacaoAdmin}
+            disabled={liberandoForcado}
+            className="w-full py-1 px-2 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 border border-rose-500/40 text-rose-300 hover:text-white text-[9px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-sm disabled:opacity-50"
+            title="Encerra forçadamente qualquer sessão ativa deste veículo liberando-o no CCO"
+          >
+            <AlertTriangle className="w-3 h-3 text-rose-400" />
+            <span>{liberandoForcado ? 'Liberando Viatura...' : '🚨 Forçar Liberação de Viatura (Admin)'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Lightbox / Zoom Modal com Detalhes Ampliados */}
       {lightbox && (
