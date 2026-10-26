@@ -2115,125 +2115,116 @@ export const HistoricoRotas: React.FC = () => {
 
       {/* Modal Exclusivo de Superadmin: Limpar / Zerar Histórico de Rotas no D1 */}
       {modalLimparAberto && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fadeIn">
-          <div className="bg-slate-900 border border-red-500/30 rounded-3xl w-full max-w-lg shadow-2xl overflow-hidden animate-scaleUp">
-            {/* Header */}
-            <div className="p-5 border-b border-slate-800 bg-red-950/30 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-red-600/20 border border-red-500/40 rounded-xl text-red-400">
-                  <ShieldAlert className="w-5 h-5" />
+        <div className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in overflow-y-auto">
+          <div 
+            className="relative w-full max-w-lg max-h-[90vh] flex flex-col bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Cabeçalho */}
+            <div className="flex items-center justify-between p-4 border-b border-slate-800 bg-slate-950/40">
+              <div className="flex items-center gap-3">
+                <div className="p-2 rounded-lg bg-red-500/10 text-red-400 border border-red-500/20">
+                  <Trash2 className="w-5 h-5"/>
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
                     <h3 className="text-base font-bold text-white">Limpar Histórico de Rotas</h3>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-red-600 text-white tracking-wider">
-                      SUPERADMIN
-                    </span>
+                    <span className="px-2 py-0.5 text-[10px] font-bold bg-red-600 text-white rounded-full uppercase">SUPERADMIN</span>
                   </div>
-                  <p className="text-xs text-slate-400 mt-0.5">Gerenciamento administrativo do Cloudflare D1</p>
+                  <p className="text-xs text-slate-400">Gerenciamento administrativo do Cloudflare D1</p>
                 </div>
               </div>
-              <button
-                onClick={() => setModalLimparAberto(false)}
+              <button 
+                type="button"
+                onClick={() => setModalLimparAberto(false)} 
                 disabled={limpandoHistorico}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition"
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
               >
-                <X className="w-5 h-5" />
+                <X className="w-5 h-5"/>
               </button>
             </div>
 
-            {/* Body */}
-            <div className="p-6 space-y-5">
-              <div className="p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex items-start gap-3 text-amber-300 text-xs leading-relaxed">
-                <AlertTriangle className="w-5 h-5 flex-shrink-0 text-amber-400 mt-0.5" />
+            {/* Corpo com scroll se necessário */}
+            <div className="p-5 overflow-y-auto space-y-4 text-sm text-slate-300">
+              {/* Card de Aviso */}
+              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs flex gap-3 items-start">
+                <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-amber-400"/>
                 <div>
-                  <span className="font-bold block text-amber-200">Atenção: Ação Irreversível</span>
-                  Os registros de telemetria e coordenadas de rota serão deletados permanentemente da tabela <code className="bg-slate-950 px-1 py-0.5 rounded font-mono text-amber-200">historico_posicoes</code> no banco de dados Cloudflare D1.
+                  <p className="font-semibold text-amber-200">Atenção: Ação Irreversível</p>
+                  <p className="mt-0.5 text-slate-300">Os registros de telemetria e coordenadas de rota serão deletados permanentemente da tabela <code className="bg-slate-800 px-1 py-0.5 rounded text-amber-300">historico_posicoes</code> no banco Cloudflare D1.</p>
                 </div>
               </div>
 
+              {/* Seleção do Escopo da Exclusão */}
               <div>
-                <label className="text-xs font-bold text-slate-300 uppercase tracking-wider block mb-2">
+                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
                   Selecione o Escopo da Exclusão:
                 </label>
-                <div className="space-y-2.5">
-                  <label
-                    onClick={() => setEscopoLimpeza('apenas_viatura')}
-                    className={`flex items-start gap-3 p-3.5 rounded-2xl border transition-all cursor-pointer ${
-                      escopoLimpeza === 'apenas_viatura'
-                        ? 'bg-slate-800/80 border-sky-500/60 shadow-lg'
-                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="escopo"
-                      checked={escopoLimpeza === 'apenas_viatura'}
+                <div className="space-y-2">
+                  <label className="flex items-center gap-3 p-3 rounded-xl border border-slate-700 hover:bg-slate-800/60 cursor-pointer transition-colors">
+                    <input 
+                      type="radio" 
+                      name="escopoExclusao" 
+                      value="apenas_viatura" 
+                      checked={escopoLimpeza === 'apenas_viatura'} 
                       onChange={() => setEscopoLimpeza('apenas_viatura')}
-                      className="mt-1 text-sky-500 focus:ring-0"
+                      className="text-red-600 focus:ring-red-500" 
                     />
                     <div>
-                      <span className="text-sm font-bold text-white block">
-                        Apenas desta Viatura ({veiculoAtual?.placa || 'Selecionada'})
-                      </span>
-                      <span className="text-xs text-slate-400 mt-0.5 block">
-                        Remove apenas os pontos de trajeto registrados para {veiculoAtual?.modelo || 'este veículo'} ({historico.length} pontos carregados).
-                      </span>
+                      <span className="text-sm font-medium text-slate-200 block">Apenas os pontos desta viatura selecionada</span>
+                      {veiculoAtual?.placa && (
+                        <span className="text-xs text-slate-400 block mt-0.5">
+                          {veiculoAtual.modelo || 'Veículo'} ({veiculoAtual.placa}) - {historico.length} pontos carregados
+                        </span>
+                      )}
                     </div>
                   </label>
-
-                  <label
-                    onClick={() => setEscopoLimpeza('todas_viaturas')}
-                    className={`flex items-start gap-3 p-3.5 rounded-2xl border transition-all cursor-pointer ${
-                      escopoLimpeza === 'todas_viaturas'
-                        ? 'bg-red-950/30 border-red-500/60 shadow-lg shadow-red-950/40'
-                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
-                    }`}
-                  >
-                    <input
-                      type="radio"
-                      name="escopo"
-                      checked={escopoLimpeza === 'todas_viaturas'}
+                  <label className="flex items-center gap-3 p-3 rounded-xl border border-slate-700 hover:bg-slate-800/60 cursor-pointer transition-colors">
+                    <input 
+                      type="radio" 
+                      name="escopoExclusao" 
+                      value="todas_viaturas" 
+                      checked={escopoLimpeza === 'todas_viaturas'} 
                       onChange={() => setEscopoLimpeza('todas_viaturas')}
-                      className="mt-1 text-red-500 focus:ring-0"
+                      className="text-red-600 focus:ring-red-500" 
                     />
                     <div>
-                      <span className="text-sm font-bold text-red-300 block">
-                        Zerar TODAS as Viaturas da Entidade ({tenantAtual?.nome || 'Entidade Ativa'})
-                      </span>
-                      <span className="text-xs text-slate-400 mt-0.5 block">
-                        Remove completamente todo o histórico de rotas de todos os veículos vinculados a este tenant.
-                      </span>
+                      <span className="text-sm font-medium text-slate-200 block">Todos os pontos de todas as viaturas desta organização</span>
+                      {tenantAtual?.nome && (
+                        <span className="text-xs text-slate-400 block mt-0.5">
+                          Entidade: {tenantAtual.nome}
+                        </span>
+                      )}
                     </div>
                   </label>
                 </div>
               </div>
             </div>
 
-            {/* Footer */}
-            <div className="p-5 border-t border-slate-800 bg-slate-950/70 flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setModalLimparAberto(false)}
+            {/* Rodapé com botões fixos e acessíveis */}
+            <div className="flex items-center justify-end gap-3 p-4 border-t border-slate-800 bg-slate-950/60">
+              <button 
+                type="button" 
+                onClick={() => setModalLimparAberto(false)} 
                 disabled={limpandoHistorico}
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                className="px-4 py-2 text-sm font-medium text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-xl transition-colors cursor-pointer"
               >
                 Cancelar
               </button>
-              <button
-                type="button"
-                onClick={executarLimpeza}
-                disabled={limpandoHistorico}
-                className="flex items-center gap-2 px-5 py-2.5 bg-red-600 hover:bg-red-500 active:scale-95 text-white text-xs font-bold rounded-xl shadow-lg shadow-red-600/30 transition disabled:opacity-50 cursor-pointer"
+              <button 
+                type="button" 
+                onClick={executarLimpeza} 
+                disabled={limpandoHistorico} 
+                className="px-4 py-2 text-sm font-bold text-white bg-red-600 hover:bg-red-500 active:bg-red-700 rounded-xl shadow-lg shadow-red-900/30 transition-all flex items-center gap-2 disabled:opacity-50 cursor-pointer"
               >
                 {limpandoHistorico ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Limpando no D1...</span>
+                    <span>Limpando...</span>
                   </>
                 ) : (
                   <>
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-5 h-5" />
                     <span>Confirmar Exclusão</span>
                   </>
                 )}
