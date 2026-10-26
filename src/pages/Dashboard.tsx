@@ -36,7 +36,7 @@ import { MapaCCO } from '../components/MapaCCO';
 import { CardViatura } from '../components/CardViatura';
 import { CadastrarVeiculoModal } from '../components/CadastrarVeiculoModal';
 import { d1Api } from '../services/d1Api';
-import { Veiculo, EventoAlerta } from '../types';
+import { Veiculo, EventoAlerta, STATUS_ROTULOS } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { gpsTrackerService, TrackerState } from '../services/gpsTrackerService';
 import { telemetriaService } from '../services/telemetriaService';
@@ -524,8 +524,9 @@ export const Dashboard: React.FC = () => {
         <div className="flex items-center gap-1.5 overflow-x-auto py-1">
           {[
             { id: 'todos', label: 'Todos' },
-            { id: 'em_transito', label: 'Em Trânsito' },
-            { id: 'parado_ligado', label: 'Parado Ligado' },
+            { id: 'em_transito', label: STATUS_ROTULOS.em_transito.nome },
+            { id: 'parado_ligado', label: STATUS_ROTULOS.parado_ligado.nome },
+            { id: 'disponivel', label: STATUS_ROTULOS.disponivel.nome },
             { id: 'alertas', label: 'Com Alertas' }
           ].map(f => (
             <button

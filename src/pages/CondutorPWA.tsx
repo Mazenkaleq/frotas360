@@ -28,7 +28,8 @@ import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../ser
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
-import { Motorista, Veiculo, SessaoViatura, PontoOfflineFila } from '../types';
+import { Motorista, Veiculo, SessaoViatura, PontoOfflineFila, STATUS_ROTULOS } from '../types';
+import { encodePolyline } from '../utils/polyline';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
@@ -125,6 +126,13 @@ export const CondutorPWA: React.FC = () => {
   const ultimoPontoCalculoVelRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
   const ultimaVelocidadeRef = useRef<number>(0);
 
+  // Acúmulo Real de Telemetria durante a corrida
+  const picoTempRef = useRef<number | null>(null);
+  const picoRpmRef = useRef<number | null>(null);
+  const minTensaoRef = useRef<number | null>(null);
+  const amostrasConsumoRef = useRef<number[]>([]);
+  const picoVelocidadeRef = useRef<number>(0);
+
   // Screen WakeLock para iPhone (iOS Safari) e dispositivos móveis (mantém a tela acesa no suporte)
   const wakeLockRef = useRef<any>(null);
 
@@ -192,13 +200,58 @@ export const CondutorPWA: React.FC = () => {
     const unsubGps = gpsTrackerService.subscribe((state) => {
       setTrackerState(state);
       if (state.lastPoint && typeof state.lastPoint.velocidade === 'number') {
-        setVelocidade(state.lastPoint.velocidade);
+        const vel = state.lastPoint.velocidade;
+        setVelocidade(vel);
+        if (vel > picoVelocidadeRef.current) {
+          picoVelocidadeRef.current = vel;
+        }
+      }
+      if (state.lastPoint?.km_l && state.lastPoint.km_l > 0) {
+        amostrasConsumoRef.current.push(state.lastPoint.km_l);
+      }
+      if (state.lastPoint?.temperatura_motor && state.lastPoint.temperatura_motor > 0) {
+        const t = state.lastPoint.temperatura_motor;
+        if (picoTempRef.current === null || t > picoTempRef.current) {
+          picoTempRef.current = t;
+        }
+      }
+      if (state.lastPoint?.rpm && state.lastPoint.rpm > 0) {
+        const r = state.lastPoint.rpm;
+        if (picoRpmRef.current === null || r > picoRpmRef.current) {
+          picoRpmRef.current = r;
+        }
       }
     });
     const unsubObd = obdBluetoothService.subscribe((telemetria) => {
       setObdData(telemetria);
       if (telemetria.velocidade > 0) {
         setVelocidade(telemetria.velocidade);
+        if (telemetria.velocidade > picoVelocidadeRef.current) {
+          picoVelocidadeRef.current = telemetria.velocidade;
+        }
+      }
+      if (telemetria.temperaturaMotor > 0) {
+        const t = telemetria.temperaturaMotor;
+        if (picoTempRef.current === null || t > picoTempRef.current) {
+          picoTempRef.current = t;
+        }
+      }
+      if (telemetria.rpm > 0) {
+        const r = telemetria.rpm;
+        if (picoRpmRef.current === null || r > picoRpmRef.current) {
+          picoRpmRef.current = r;
+        }
+      }
+      if (telemetria.tensaoBateria > 0) {
+        const v = telemetria.tensaoBateria;
+        if (minTensaoRef.current === null || v < minTensaoRef.current) {
+          minTensaoRef.current = v;
+        }
+      }
+      if (telemetria.velocidade > 5 && telemetria.maf > 0) {
+        // Cálculo estequiométrico aproximado de consumo instantâneo km/l = (14.7 * 710 * V) / (3600 * MAF)
+        const kmL = Math.max(1, Math.min(35, (14.7 * 710 * telemetria.velocidade) / (3600 * telemetria.maf)));
+        amostrasConsumoRef.current.push(kmL);
       }
     });
     return () => {
@@ -915,6 +968,12 @@ export const CondutorPWA: React.FC = () => {
       setCoordenadasTrajeto([[lat, lng]]);
       setVelocidade(velKmH);
 
+      picoTempRef.current = null;
+      picoRpmRef.current = null;
+      minTensaoRef.current = null;
+      amostrasConsumoRef.current = [];
+      picoVelocidadeRef.current = velKmH || 0;
+
       ultimaPosicaoGravadaRef.current = null;
       ultimaPosicaoOdometroRef.current = { lat, lng };
       ultimaGravacaoHistoricoTimeRef.current = 0;
@@ -1040,6 +1099,22 @@ export const CondutorPWA: React.FC = () => {
       const kmPercorrido = +(Math.max(1.0, (duracaoMinutos * 0.45))).toFixed(1);
       const kmFinal = (veiculoAtivo.odometro_km || 0) + kmPercorrido;
 
+      // Codifica a polilinha comprimida da rota percorrida
+      const trajetoPolilinha = coordenadasTrajeto.length > 0 ? encodePolyline(coordenadasTrajeto) : null;
+
+      // Consolidação das métricas reais acumuladas durante o percurso
+      const consumoMedio = amostrasConsumoRef.current.length > 0
+        ? +(amostrasConsumoRef.current.reduce((a, b) => a + b, 0) / amostrasConsumoRef.current.length).toFixed(1)
+        : (trackerState.lastPoint?.km_l || 11.2);
+
+      const velMax = picoVelocidadeRef.current > 0
+        ? Math.round(picoVelocidadeRef.current)
+        : (trackerState.lastPoint?.velocidade ? Math.round(trackerState.lastPoint.velocidade) : 60);
+
+      const tempMax = picoTempRef.current ?? (trackerState.lastPoint?.temperatura_motor || 88);
+      const rpmMax = picoRpmRef.current ?? (trackerState.lastPoint?.rpm || 2500);
+      const tensaoMin = minTensaoRef.current ?? 12.6;
+
       const dadosFechamento: Partial<SessaoViatura> = {
         finalizado_em: new Date().toISOString(),
         status: 'finalizado',
@@ -1049,8 +1124,14 @@ export const CondutorPWA: React.FC = () => {
         km_final: kmFinal,
         distancia_km: kmPercorrido,
         duracao_minutos: duracaoMinutos,
-        consumo_medio_kml: trackerState.lastPoint?.km_l || 11.2,
-        velocidade_maxima: 60
+        consumo_medio_kml: consumoMedio,
+        velocidade_maxima: velMax,
+        temp_motor_max: tempMax,
+        rpm_maximo: rpmMax,
+        tensao_bateria_min: tensaoMin,
+        alerta_superaquecimento: tempMax >= 105 ? 1 : 0,
+        trajeto_polilinha: trajetoPolilinha,
+        expurgo_status: 'consolidado'
       };
 
       if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
@@ -1086,6 +1167,19 @@ export const CondutorPWA: React.FC = () => {
         await descarregarFilaOffline();
       } catch (e) {}
       await telemetriaQueue.limparTodaFila();
+
+      // Expurgo garantido no D1: deleta posições temporárias da sessão e marca como expurgado
+      try {
+        await d1Api.expurgarPontosSessao(sessaoAtiva.id, veiculoAtivo.id);
+        await d1Api.expurgarPontosBrutosSessao({
+          sessaoId: sessaoAtiva.id,
+          veiculoId: veiculoAtivo.id,
+          tenantId: veiculoAtivo.tenant_id || motorista.tenant_id,
+          iniciadoEm: sessaoAtiva.iniciado_em
+        });
+      } catch (e) {
+        console.warn('[CondutorPWA] Falha ao expurgar pontos brutos da sessão:', e);
+      }
       await liberarWakeLock();
 
       // Reset atômico e limpeza total do PWA para repouso (zerando KM, velocidade e temporizador)
@@ -1094,6 +1188,11 @@ export const CondutorPWA: React.FC = () => {
       setTempoParado(0);
       setDuracaoTurno('00:00:00');
       setCoordenadasTrajeto([]);
+      picoTempRef.current = null;
+      picoRpmRef.current = null;
+      minTensaoRef.current = null;
+      amostrasConsumoRef.current = [];
+      picoVelocidadeRef.current = 0;
       ultimaPosicaoGravadaRef.current = null;
       ultimaPosicaoOdometroRef.current = null;
       ultimaGravacaoHistoricoTimeRef.current = 0;
@@ -1383,17 +1482,17 @@ export const CondutorPWA: React.FC = () => {
                     <span className="font-mono text-2xl font-black text-white bg-slate-950 px-3 py-1 rounded-xl border border-slate-700 tracking-wider">
                       {veiculoAtivo?.placa || 'VIATURA'}
                     </span>
-                    {veiculoAtivo?.status_operacional === 'parado_ligado' ? (
-                      <span className="text-[11px] font-bold px-2.5 py-1 rounded-full uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30 flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                        <span>Parado Ligado</span>
-                      </span>
-                    ) : (
-                      <span className="text-[11px] font-bold px-2.5 py-1 rounded-full uppercase bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                        <span>Em Trânsito</span>
-                      </span>
-                    )}
+                    {(() => {
+                      const stChave = (veiculoAtivo?.status_operacional as keyof typeof STATUS_ROTULOS) || (velocidade >= 2 ? 'em_transito' : 'parado_ligado');
+                      const rotulo = STATUS_ROTULOS[stChave] || STATUS_ROTULOS.em_transito;
+                      const dotBg = stChave === 'em_transito' ? 'bg-emerald-400' : (stChave === 'parado_ligado' ? 'bg-amber-400' : 'bg-cyan-400');
+                      return (
+                        <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full uppercase ${rotulo.bg} ${rotulo.cor} border ${rotulo.border} flex items-center gap-1.5`}>
+                          <span className={`w-2 h-2 rounded-full ${dotBg} animate-pulse`} />
+                          <span>{rotulo.nome}</span>
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -1425,19 +1524,62 @@ export const CondutorPWA: React.FC = () => {
 
               {/* Telemetria (ECU & GPS) */}
               <div className="grid grid-cols-2 gap-2.5 pt-1">
-                {/* Velocidade Instantânea */}
-                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
-                    <Gauge className="w-3 h-3 text-cyan-400" /> Velocidade
-                  </span>
-                  <div className="font-mono text-3xl font-black text-white mt-0.5 tracking-tight">
-                    {velocidade}
-                    <span className="text-xs font-normal text-slate-400 ml-1">km/h</span>
+                {/* COCKPIT EM TEMPO REAL: VELOCÍMETRO, TACÔMETRO & BARRA DE ACELERAÇÃO (OBD2 OU GPS) */}
+                {(trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd2' || Boolean((veiculoAtivo as any)?.leitor_obd_id || (veiculoAtivo as any)?.id_obd)) ? (
+                  <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-cyan-500/30 rounded-2xl p-3.5 shadow-xl relative overflow-hidden">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+                        <span className={`w-2 h-2 rounded-full ${velocidade >= 2 ? 'bg-cyan-400 animate-ping' : 'bg-slate-600'}`} />
+                        Cockpit Telemetria ECU
+                      </span>
+                      <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
+                        OBD2 LIVE
+                      </span>
+                    </div>
+
+                    {/* Mostrador Digital Central */}
+                    <div className="flex items-baseline justify-center gap-1.5 my-1">
+                      <span className="font-mono text-4xl font-black text-white tracking-tight drop-shadow-[0_0_12px_rgba(56,189,248,0.4)]">
+                        {Math.round(velocidade || 0)}
+                      </span>
+                      <span className="text-xs font-bold text-cyan-400 uppercase">km/h</span>
+                    </div>
+
+                    {/* Barra Dinâmica de Aceleração / Carga do Motor */}
+                    <div className="space-y-1.5 mt-2">
+                      <div className="flex justify-between items-center text-[10px] font-bold">
+                        <span className="text-slate-400 uppercase tracking-wider">Aceleração / Torque</span>
+                        <span className="text-emerald-400 font-mono">
+                          {obdData.rpm > 0 ? `${obdData.rpm} RPM` : (trackerState.lastPoint?.rpm ? `${trackerState.lastPoint.rpm} RPM` : '0 RPM')}
+                        </span>
+                      </div>
+                      
+                      {/* Barra com gradiente progressivo de aceleração */}
+                      <div className="w-full bg-slate-950 h-2.5 rounded-full overflow-hidden p-0.5 border border-slate-800">
+                        <div 
+                          className="h-full rounded-full transition-all duration-200 ease-out bg-gradient-to-r from-cyan-500 via-emerald-400 to-amber-400"
+                          style={{ 
+                            width: `${Math.min(100, Math.max(0, ((Number(velocidade || 0) / 120) * 50) + ((Number(obdData.rpm || trackerState.lastPoint?.rpm || 0) / 5000) * 50)))}%` 
+                          }}
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">
-                    {velocidade >= 2 ? '🟢 Em Movimento' : '🟡 Parado'}
-                  </span>
-                </div>
+                ) : (
+                  /* Velocidade Instantânea GPS Celular */
+                  <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                      <Gauge className="w-3 h-3 text-cyan-400" /> Velocidade
+                    </span>
+                    <div className="font-mono text-3xl font-black text-white mt-0.5 tracking-tight">
+                      {velocidade}
+                      <span className="text-xs font-normal text-slate-400 ml-1">km/h</span>
+                    </div>
+                    <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">
+                      {velocidade >= 2 ? '🟢 Em Movimento' : '🟡 Parado'}
+                    </span>
+                  </div>
+                )}
 
                 {/* Distância da Corrida */}
                 <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">

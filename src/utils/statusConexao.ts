@@ -15,6 +15,29 @@ export interface StatusConexaoReal {
 }
 
 /**
+ * Converte strings de data/hora ISO ou SQLite UTC para o formato brasileiro DD/MM/AAAA HH:mm:ss no fuso local.
+ */
+export function formatarDataHoraBR(dataStr?: string | null): string {
+  if (!dataStr) return 'Agora';
+  try {
+    let s = String(dataStr).trim();
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) s = s.replace(' ', 'T') + (s.endsWith('Z') ? '' : 'Z');
+    const d = new Date(s);
+    if (isNaN(d.getTime())) return dataStr;
+    return d.toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    });
+  } catch {
+    return dataStr;
+  }
+}
+
+/**
  * Calcula o status real de conexão e badge de fonte conforme regras operacionais CCO:
  * - Online (Verde): Sinal recebido há menos de 3 minutos.
  * - Sem Sinal / Offline (Amarelo): Última posição recebida há mais de 3 minutos.
@@ -90,7 +113,7 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
         ultimaColetaTexto = `Última coleta: há ${horas}h ${minutosAtras % 60}m`;
       }
     } else {
-      ultimaColetaTexto = `Última coleta: ${rawTimestamp}`;
+      ultimaColetaTexto = `Última coleta: ${formatarDataHoraBR(rawTimestamp)}`;
     }
   }
 

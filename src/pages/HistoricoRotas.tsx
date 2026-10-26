@@ -31,7 +31,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { HistoricoPosicao, RelatorioSessao } from '../types';
+import { HistoricoPosicao, RelatorioSessao, MetricasConsolidadasViagem, STATUS_ROTULOS } from '../types';
 import { d1Api } from '../services/d1Api';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { RouteMatchingService } from '../services/routeMatchingService';
@@ -307,6 +307,7 @@ interface DossieDadosDia {
   transitoMin: number;
   paradoMin: number;
   vMax: number;
+  metricasConsolidadas?: MetricasConsolidadasViagem;
   ecu: {
     disponivel: boolean;
     origemCelular: boolean;
@@ -1531,6 +1532,18 @@ export const HistoricoRotas: React.FC = () => {
           transitoMin,
           paradoMin,
           vMax,
+          metricasConsolidadas: {
+            distanciaKm: distKm,
+            tempoTransitoMin: transitoMin,
+            tempoParadoMin: paradoMin,
+            velocidadeMaximaKmH: vMax,
+            velocidadeMediaKmH: transitoMin > 0 ? Number(((distKm / (transitoMin / 60))).toFixed(1)) : 0,
+            consumoMedioKmL: sessDia[0]?.consumo_medio_kml != null ? Number(sessDia[0].consumo_medio_kml) : null,
+            tempMotorMax: tempMax,
+            rpmMaximo: rpmMax,
+            tensaoBateriaMin: tensaoMin,
+            alertaSuperaquecimento: superaquecimento
+          },
           ecu: {
             disponivel: tempMax !== null || rpmMax !== null || tensaoMin !== null,
             origemCelular: (sessDia[0]?.veiculo_fonte || veiculoAtual?.fonte_dado) === 'celular',

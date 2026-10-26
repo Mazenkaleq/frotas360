@@ -2351,14 +2351,15 @@ export class D1ApiClient {
         const sql = `
           INSERT INTO sessoes_viatura (
             id, tenant_id, veiculo_id, motorista_id, origem_rastreamento, iniciado_em, status,
-            origem_nome, origem_lat, origem_lng, km_inicial, criado_em
-          ) VALUES (?, ?, ?, ?, 'celular', datetime('now'), 'ativo', ?, ?, ?, ?, datetime('now'));
+            origem_nome, origem_lat, origem_lng, km_inicial, expurgo_status, criado_em
+          ) VALUES (?, ?, ?, ?, ?, datetime('now'), 'ativo', ?, ?, ?, ?, 'pendente', datetime('now'));
         `;
         await this.executeD1Http(sql, [
           sessao.id,
           sessao.tenant_id,
           sessao.veiculo_id,
           sessao.motorista_id,
+          sessao.origem_rastreamento || 'celular',
           sessao.origem_nome || null,
           sessao.origem_lat || null,
           sessao.origem_lng || null,
@@ -2420,7 +2421,9 @@ export class D1ApiClient {
             temp_motor_max = COALESCE(?, temp_motor_max),
             alerta_superaquecimento = COALESCE(?, alerta_superaquecimento),
             rpm_maximo = COALESCE(?, rpm_maximo),
-            tensao_bateria_min = COALESCE(?, tensao_bateria_min)
+            tensao_bateria_min = COALESCE(?, tensao_bateria_min),
+            trajeto_polilinha = COALESCE(?, trajeto_polilinha),
+            expurgo_status = COALESCE(?, expurgo_status, 'consolidado')
           WHERE id = ? OR (veiculo_id = ? AND status = 'ativo');
         `;
         await this.executeD1Http(sql, [
@@ -2438,6 +2441,8 @@ export class D1ApiClient {
           dadosFinais.alerta_superaquecimento ?? null,
           dadosFinais.rpm_maximo ?? null,
           dadosFinais.tensao_bateria_min ?? null,
+          dadosFinais.trajeto_polilinha ?? null,
+          dadosFinais.expurgo_status ?? 'consolidado',
           sessaoId,
           dadosFinais.veiculo_id ? String(dadosFinais.veiculo_id) : (encerrado?.veiculo_id ? String(encerrado.veiculo_id) : null)
         ]);
@@ -3220,6 +3225,86 @@ export class D1ApiClient {
     });
   }
 
+  /**
+   * Expurgo dos pontos brutos de uma corrida finalizada.
+   * Remove por sessao_id OU (para linhas gravadas com sessao_id nulo) por veiculo_id + janela de tempo da sessão.
+   */
+  public async expurgarPontosBrutosSessao(params: {
+    sessaoId: string | number;
+    veiculoId: string | number;
+    tenantId: string | number;
+    iniciadoEm: string;
+  }): Promise<number> {
+    const inicioMs = new Date(params.iniciadoEm).getTime();
+    const inicioUtc = new Date((isNaN(inicioMs) ? Date.now() - 24 * 3600000 : inicioMs) - 60000)
+      .toISOString().replace('T', ' ').substring(0, 19);
+    const sessaoIdStr = String(params.sessaoId);
+    const veiculoIdStr = String(params.veiculoId);
+    const tenantIdStr = String(params.tenantId);
+
+    if (this.isConfigured) {
+      const sql = `
+        DELETE FROM historico_posicoes
+        WHERE tenant_id = ?
+          AND (
+            sessao_id = ?
+            OR (veiculo_id = ? AND (sessao_id IS NULL OR sessao_id = '') AND datetime(COALESCE(data_hora_gps, data_hora_servidor)) >= datetime(?))
+          );
+      `;
+      const res = await this.executeD1Http(sql, [tenantIdStr, sessaoIdStr, veiculoIdStr, inicioUtc]);
+      if (!res.success) {
+        throw new Error(`Cloudflare D1 (expurgo): ${res.error}`);
+      }
+    }
+
+    const antes = localDb.historico.length;
+    localDb.historico = localDb.historico.filter(h => {
+      if (String((h as any).sessao_id ?? '') === sessaoIdStr) return false;
+      const semSessao = !(h as any).sessao_id;
+      const t = new Date(h.data_hora_gps || h.data_hora).getTime();
+      return !(String(h.veiculo_id) === veiculoIdStr && semSessao && !isNaN(t) && t >= inicioMs - 60000);
+    });
+    localDb.save('frotas360_historico_v2', localDb.historico);
+    return antes - localDb.historico.length;
+  }
+
+  /**
+   * Expurga os pontos temporários de historico_posicoes de uma sessão após a consolidação,
+   * atualiza sessoes_viatura para status 'expurgado' e reseta a viatura para 'disponivel'.
+   */
+  public async expurgarPontosSessao(sessaoId: string | number, veiculoId?: string | number): Promise<boolean> {
+    const sessaoIdStr = String(sessaoId);
+    if (this.isConfigured) {
+      try {
+        await this.executeD1Http(`DELETE FROM historico_posicoes WHERE sessao_id = ?;`, [sessaoIdStr]);
+        await this.executeD1Http(
+          `UPDATE sessoes_viatura SET expurgo_status = 'expurgado', expurgado_em = datetime('now') WHERE id = ?;`,
+          [sessaoIdStr]
+        );
+        if (veiculoId) {
+          await this.executeD1Http(
+            `UPDATE veiculos SET 
+              status_operacional = 'disponivel', 
+              motorista_ativo_id = NULL,
+              motorista_id = NULL,
+              ultima_velocidade = 0,
+              ultimo_rpm = 0,
+              ultima_ignicao = 0,
+              ultima_atualizacao = datetime('now')
+            WHERE id = ?;`,
+            [String(veiculoId)]
+          );
+        }
+      } catch (err) {
+        console.warn('[D1 API] Falha ao expurgar pontos da sessão no D1:', err);
+      }
+    }
+
+    localDb.historico = localDb.historico.filter(h => String((h as any).sessao_id ?? '') !== sessaoIdStr);
+    localDb.save('frotas360_historico_v2', localDb.historico);
+    return true;
+  }
+
   public async limparHistoricoPosicoes(params: {
     veiculoId?: string | number;
     tenantId: string | number;
@@ -3656,7 +3741,9 @@ export class D1ApiClient {
         temp_motor_max = COALESCE(?, temp_motor_max),
         alerta_superaquecimento = COALESCE(?, alerta_superaquecimento),
         rpm_maximo = COALESCE(?, rpm_maximo),
-        tensao_bateria_min = COALESCE(?, tensao_bateria_min)
+        tensao_bateria_min = COALESCE(?, tensao_bateria_min),
+        trajeto_polilinha = COALESCE(?, trajeto_polilinha),
+        expurgo_status = COALESCE(?, expurgo_status, 'consolidado')
       WHERE (id = ? OR (veiculo_id = ? AND status = 'ativo'));
     `;
 
@@ -3678,6 +3765,8 @@ export class D1ApiClient {
           dadosFinais?.alerta_superaquecimento ?? null,
           dadosFinais?.rpm_maximo ?? null,
           dadosFinais?.tensao_bateria_min ?? null,
+          dadosFinais?.trajeto_polilinha ?? null,
+          dadosFinais?.expurgo_status ?? 'consolidado',
           dadosFinais?.id || null,
           String(veiculoId)
         ]);

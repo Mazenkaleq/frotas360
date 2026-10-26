@@ -13,7 +13,31 @@ export type StatusOperacionalVeiculo =
   | 'desligado' 
   | 'disponivel'
   | 'em_manutencao' 
-  | 'sem_comunicacao';
+  | 'sem_comunicacao'
+  | 'alerta_critico';
+
+export const STATUS_ROTULOS = {
+  em_transito: { nome: 'Em Trânsito', cor: 'text-emerald-400', bg: 'bg-emerald-500/10', border: 'border-emerald-500/20' },
+  parado_ligado: { nome: 'Parado Ligado', cor: 'text-amber-400', bg: 'bg-amber-500/10', border: 'border-amber-500/20' },
+  desligado: { nome: 'Desligado', cor: 'text-slate-400', bg: 'bg-slate-500/10', border: 'border-slate-500/20' },
+  disponivel: { nome: 'Disponível', cor: 'text-cyan-400', bg: 'bg-cyan-500/10', border: 'border-cyan-500/20' },
+  alerta_critico: { nome: 'Alerta Crítico', cor: 'text-red-400', bg: 'bg-red-500/10', border: 'border-red-500/20' },
+  sem_comunicacao: { nome: 'Sem Comunicação', cor: 'text-rose-400', bg: 'bg-rose-500/10', border: 'border-rose-500/20' },
+  em_manutencao: { nome: 'Em Manutenção', cor: 'text-purple-400', bg: 'bg-purple-500/10', border: 'border-purple-500/20' }
+} as const;
+
+export interface MetricasConsolidadasViagem {
+  distanciaKm: number;
+  tempoTransitoMin: number;
+  tempoParadoMin: number;
+  velocidadeMaximaKmH: number;
+  velocidadeMediaKmH: number;
+  consumoMedioKmL: number | null;
+  tempMotorMax: number | null;
+  rpmMaximo: number | null;
+  tensaoBateriaMin: number | null;
+  alertaSuperaquecimento: boolean;
+}
 
 export type TipoFonteRastreamento = 'celular' | 'obd_bluetooth' | 'obd_4g' | 'obd2' | 'hibrido';
 
@@ -314,6 +338,9 @@ export interface SessaoViatura {
   alerta_superaquecimento?: number | null;
   rpm_maximo?: number | null;
   tensao_bateria_min?: number | null;
+  trajeto_polilinha?: string | null;
+  expurgo_status?: 'pendente' | 'consolidado' | 'expurgado' | string | null;
+  expurgado_em?: string | null;
   criado_em?: string;
 }
 
