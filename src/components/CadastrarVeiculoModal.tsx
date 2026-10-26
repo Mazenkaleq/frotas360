@@ -166,7 +166,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
     try {
       setSalvando(true);
 
-      const tipoFonteFinal = (usoCompartilhado || tipoFonte === 'celular') ? 'celular' : tipoFonte;
+      const tipoFonteFinal = tipoFonte;
       const veiculoPayload: Partial<Veiculo> = {
         tenant_id: targetTid,
         placa: placa.toUpperCase().trim(),

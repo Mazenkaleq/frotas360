@@ -1640,7 +1640,8 @@ export class D1ApiClient {
     const motoristaId = veiculoData.motorista_id || null;
     const tipoFonte = veiculoData.tipo_fonte_rastreamento || 'celular';
     const fonteDado = tipoFonte === 'obd_bluetooth' ? 'obd_bluetooth' : (tipoFonte === 'celular' ? 'celular' : 'obd2');
-    const dispositivoId = veiculoData.dispositivo_id || (tipoFonte === 'celular' ? 'celular' : null);
+    const nomeBluetooth = veiculoData.nome_bluetooth ? veiculoData.nome_bluetooth.trim() : (tipoFonte === 'obd_bluetooth' ? 'OBDII' : null);
+    const dispositivoId = veiculoData.dispositivo_id || (tipoFonte === 'obd_bluetooth' ? `disp-obd-${id}` : (tipoFonte === 'celular' ? 'celular' : null));
 
     if (this.isConfigured) {
       const sql = `
@@ -1723,6 +1724,7 @@ export class D1ApiClient {
       motorista_id: motoristaId,
       tipo_fonte_rastreamento: tipoFonte,
       fonte_dado: fonteDado,
+      nome_bluetooth: veiculoData.nome_bluetooth || 'OBDII',
       dispositivo_id: dispositivoId || 'celular',
       status: 'ativo',
       velocidade_minima_rastreio: velMinFinal
