@@ -544,46 +544,59 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
       {/* SEÇÃO 2: Sensores de Saúde do Motor & ECU */}
       <div className="grid grid-cols-2 gap-1.5 pt-1">
-        {/* Velocímetro & Aceleração em Tempo Real (Exclusivo OBD2 Ativo) */}
+        {/* Tacômetro / Medidor de Giro da ECU (Exclusivo OBD2 Ativo) */}
         {medidorOBDAtivo ? (
-          /* COCKPIT EM TEMPO REAL: VELOCÍMETRO, TACÔMETRO & BARRA DE ACELERAÇÃO */
-          <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-cyan-500/30 rounded-2xl p-3.5 shadow-xl relative overflow-hidden">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
-                <span className={`w-2 h-2 rounded-full ${estaAtivoOuEmTransito ? 'bg-cyan-400 animate-ping' : 'bg-slate-600'}`} />
-                Cockpit Telemetria ECU
+          /* TACÔMETRO / CONTA-GIROS DA ECU (RPM EM TEMPO REAL) */
+          <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-emerald-500/30 rounded-2xl p-3.5 shadow-xl relative overflow-hidden">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                <span className={`w-2 h-2 rounded-full ${estaAtivoOuEmTransito ? 'bg-emerald-400 animate-ping' : 'bg-slate-600'}`} />
+                Tacômetro ECU • Giro do Motor
               </span>
-              <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
-                OBD2 LIVE
+              <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                RPM LIVE
               </span>
             </div>
 
-            {/* Mostrador Digital Central */}
+            {/* Mostrador Principal: RPM com Dígito Gigante */}
             <div className="flex items-baseline justify-center gap-1.5 my-1">
-              <span className="font-mono text-4xl font-black text-white tracking-tight drop-shadow-[0_0_12px_rgba(56,189,248,0.4)]">
-                {estaAtivoOuEmTransito ? Math.round(veiculo.ultima_velocidade || 0) : 0}
+              <span className="font-mono text-4xl font-black text-white tracking-tight drop-shadow-[0_0_15px_rgba(16,185,129,0.4)]">
+                {estaAtivoOuEmTransito ? (veiculo.ultimo_rpm || 0) : 0}
               </span>
-              <span className="text-xs font-bold text-cyan-400 uppercase">km/h</span>
+              <span className="text-xs font-bold text-emerald-400 uppercase tracking-widest">RPM</span>
             </div>
 
-            {/* Barra Dinâmica de Aceleração / Carga do Motor */}
-            <div className="space-y-1.5 mt-2">
-              <div className="flex justify-between items-center text-[10px] font-bold">
-                <span className="text-slate-400 uppercase tracking-wider">Aceleração / Torque</span>
-                <span className="text-emerald-400 font-mono">
-                  {estaAtivoOuEmTransito ? `${veiculo.ultimo_rpm || 0} RPM` : '0 RPM'}
-                </span>
+            {/* Barra de Rotação Progressiva (0 a 6.000 RPM) */}
+            <div className="space-y-1 mt-2">
+              <div className="flex justify-between items-center text-[9px] font-mono text-slate-400">
+                <span>0</span>
+                <span>1k</span>
+                <span>2k</span>
+                <span>3k</span>
+                <span>4k</span>
+                <span>5k</span>
+                <span className="text-red-400 font-bold">6k+</span>
               </div>
-              
-              {/* Barra com gradiente progressivo de aceleração */}
-              <div className="w-full bg-slate-950 h-2.5 rounded-full overflow-hidden p-0.5 border border-slate-800">
+
+              {/* Barra de LEDs / Gradiente de Rotação */}
+              <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden p-0.5 border border-slate-800">
                 <div 
-                  className="h-full rounded-full transition-all duration-200 ease-out bg-gradient-to-r from-cyan-500 via-emerald-400 to-amber-400"
+                  className={`h-full rounded-full transition-all duration-150 ease-out ${
+                    (veiculo.ultimo_rpm || 0) >= 4500 ? 'bg-gradient-to-r from-emerald-400 via-amber-400 to-red-500' :
+                    (veiculo.ultimo_rpm || 0) >= 2500 ? 'bg-gradient-to-r from-cyan-400 to-emerald-400' :
+                    'bg-emerald-500'
+                  }`}
                   style={{ 
-                    width: `${estaAtivoOuEmTransito ? Math.min(100, Math.max(5, ((Number(veiculo.ultima_velocidade || 0) / 120) * 50) + ((Number(veiculo.ultimo_rpm || 0) / 5000) * 50))) : 0}%` 
+                    width: `${estaAtivoOuEmTransito ? Math.min(100, Math.max(3, ((veiculo.ultimo_rpm || 0) / 6000) * 100)) : 0}%` 
                   }}
                 />
               </div>
+            </div>
+
+            {/* Rodapé Interno com Velocidade e Ignição */}
+            <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 font-medium">
+              <span>Velocidade: <strong className="text-white font-mono">{veiculo.ultima_velocidade || 0} km/h</strong></span>
+              <span>Acelerador: <strong className="text-emerald-300 font-mono">{(veiculo.ultimo_rpm || 0) > 900 ? '⚡ Acionado' : 'Marcha Lenta'}</strong></span>
             </div>
           </div>
         ) : (

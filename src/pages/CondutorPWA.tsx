@@ -133,6 +133,10 @@ export const CondutorPWA: React.FC = () => {
   const amostrasConsumoRef = useRef<number[]>([]);
   const picoVelocidadeRef = useRef<number>(0);
 
+  // Monitoramento autônomo de repouso prolongado (> 7 minutos parado e desligado)
+  const inicioRepousoRef = useRef<number | null>(null);
+  const encerrandoRef = useRef<boolean>(false);
+
   // Screen WakeLock para iPhone (iOS Safari) e dispositivos móveis (mantém a tela acesa no suporte)
   const wakeLockRef = useRef<any>(null);
 
@@ -254,9 +258,20 @@ export const CondutorPWA: React.FC = () => {
         amostrasConsumoRef.current.push(kmL);
       }
     });
+
+    // Tentativa autônoma de reconexão Bluetooth transparente (zero toque)
+    obdBluetoothService.autoReconectar().catch(() => {});
+    const autoBtInterval = setInterval(() => {
+      const state = obdBluetoothService.getTelemetria();
+      if (state.status === 'desconectado') {
+        obdBluetoothService.autoReconectar().catch(() => {});
+      }
+    }, 15000);
+
     return () => {
       unsubGps();
       unsubObd();
+      clearInterval(autoBtInterval);
     };
   }, []);
 
@@ -615,12 +630,36 @@ export const CondutorPWA: React.FC = () => {
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('online', handleOnline);
 
-    // Tentativa periódica de descarregar fila offline a cada 10 segundos
+    // Tentativa periódica de descarregar fila offline a cada 6 segundos (retentativa contínua resiliente)
     const syncInterval = setInterval(() => {
       if (sessaoAtiva) {
         descarregarFilaOffline();
+
+        // 3. Automação Zero Toque: Se a viatura permanecer com ignição desligada e velocidade 0 por mais de 7 minutos, encerra autonomamente
+        const ignicaoAtiva = obdData.rpm > 0 || (trackerState.lastPoint?.ignicao === 1) || (trackerState.lastPoint?.rpm && trackerState.lastPoint.rpm > 0);
+        const estaEmRepouso = (velocidade < 2) && !ignicaoAtiva;
+
+        if (estaEmRepouso) {
+          if (!inicioRepousoRef.current) {
+            inicioRepousoRef.current = Date.now();
+            console.log('[CondutorPWA] Viatura em repouso com ignição desligada. Iniciando contagem de segurança de 7 minutos...');
+          } else {
+            const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
+            if (minutosRepouso >= 7 && !encerrandoRef.current) {
+              console.log('[CondutorPWA] Repouso prolongado (> 7 minutos). Executando encerramento autônomo e consolidação da rota...');
+              encerrandoRef.current = true;
+              handleEncerrarTurno(true).catch((err) => {
+                console.error('[CondutorPWA] Erro no encerramento autônomo:', err);
+                encerrandoRef.current = false;
+              });
+            }
+          }
+        } else {
+          // Reset se o veículo voltou a se mover ou ligou o motor
+          inicioRepousoRef.current = null;
+        }
       }
-    }, 10000);
+    }, 6000);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -628,7 +667,7 @@ export const CondutorPWA: React.FC = () => {
       clearInterval(syncInterval);
       liberarWakeLock();
     };
-  }, [sessaoAtiva?.id]);
+  }, [sessaoAtiva?.id, velocidade, obdData.rpm, trackerState.lastPoint]);
 
   // Limpeza de scanner ao desmontar
   useEffect(() => {
@@ -1039,10 +1078,10 @@ export const CondutorPWA: React.FC = () => {
   };
 
   // ENCERRAMENTO DO TURNO (ESTADO B -> ESTADO A)
-  const handleEncerrarTurno = async () => {
+  const handleEncerrarTurno = async (silencioso: boolean = false) => {
     if (!sessaoAtiva || !veiculoAtivo || !motorista) return;
 
-    if (!confirm(`Deseja realmente encerrar seu turno e liberar a viatura ${veiculoAtivo.placa}?`)) {
+    if (!silencioso && !confirm(`Deseja realmente encerrar seu turno e liberar a viatura ${veiculoAtivo.placa}?`)) {
       return;
     }
 
@@ -1524,45 +1563,58 @@ export const CondutorPWA: React.FC = () => {
 
               {/* Telemetria (ECU & GPS) */}
               <div className="grid grid-cols-2 gap-2.5 pt-1">
-                {/* COCKPIT EM TEMPO REAL: VELOCÍMETRO, TACÔMETRO & BARRA DE ACELERAÇÃO (OBD2 OU GPS) */}
+                {/* TACÔMETRO / CONTA-GIROS DA ECU (RPM EM TEMPO REAL) */}
                 {(trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd2' || Boolean((veiculoAtivo as any)?.leitor_obd_id || (veiculoAtivo as any)?.id_obd)) ? (
-                  <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-cyan-500/30 rounded-2xl p-3.5 shadow-xl relative overflow-hidden">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-[10px] font-black uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
-                        <span className={`w-2 h-2 rounded-full ${velocidade >= 2 ? 'bg-cyan-400 animate-ping' : 'bg-slate-600'}`} />
-                        Cockpit Telemetria ECU
+                  <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-emerald-500/30 rounded-2xl p-3.5 shadow-xl relative overflow-hidden">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                        <span className={`w-2 h-2 rounded-full ${(obdData.rpm > 0 || velocidade >= 2) ? 'bg-emerald-400 animate-ping' : 'bg-slate-600'}`} />
+                        Tacômetro ECU • Giro do Motor
                       </span>
-                      <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
-                        OBD2 LIVE
+                      <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                        RPM LIVE
                       </span>
                     </div>
 
-                    {/* Mostrador Digital Central */}
+                    {/* Mostrador Principal: RPM com Dígito Gigante */}
                     <div className="flex items-baseline justify-center gap-1.5 my-1">
-                      <span className="font-mono text-4xl font-black text-white tracking-tight drop-shadow-[0_0_12px_rgba(56,189,248,0.4)]">
-                        {Math.round(velocidade || 0)}
+                      <span className="font-mono text-4xl font-black text-white tracking-tight drop-shadow-[0_0_15px_rgba(16,185,129,0.4)]">
+                        {obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0)}
                       </span>
-                      <span className="text-xs font-bold text-cyan-400 uppercase">km/h</span>
+                      <span className="text-xs font-bold text-emerald-400 uppercase tracking-widest">RPM</span>
                     </div>
 
-                    {/* Barra Dinâmica de Aceleração / Carga do Motor */}
-                    <div className="space-y-1.5 mt-2">
-                      <div className="flex justify-between items-center text-[10px] font-bold">
-                        <span className="text-slate-400 uppercase tracking-wider">Aceleração / Torque</span>
-                        <span className="text-emerald-400 font-mono">
-                          {obdData.rpm > 0 ? `${obdData.rpm} RPM` : (trackerState.lastPoint?.rpm ? `${trackerState.lastPoint.rpm} RPM` : '0 RPM')}
-                        </span>
+                    {/* Barra de Rotação Progressiva (0 a 6.000 RPM) */}
+                    <div className="space-y-1 mt-2">
+                      <div className="flex justify-between items-center text-[9px] font-mono text-slate-400">
+                        <span>0</span>
+                        <span>1k</span>
+                        <span>2k</span>
+                        <span>3k</span>
+                        <span>4k</span>
+                        <span>5k</span>
+                        <span className="text-red-400 font-bold">6k+</span>
                       </div>
-                      
-                      {/* Barra com gradiente progressivo de aceleração */}
-                      <div className="w-full bg-slate-950 h-2.5 rounded-full overflow-hidden p-0.5 border border-slate-800">
+
+                      {/* Barra de LEDs / Gradiente de Rotação */}
+                      <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden p-0.5 border border-slate-800">
                         <div 
-                          className="h-full rounded-full transition-all duration-200 ease-out bg-gradient-to-r from-cyan-500 via-emerald-400 to-amber-400"
+                          className={`h-full rounded-full transition-all duration-150 ease-out ${
+                            (obdData.rpm || trackerState.lastPoint?.rpm || 0) >= 4500 ? 'bg-gradient-to-r from-emerald-400 via-amber-400 to-red-500' :
+                            (obdData.rpm || trackerState.lastPoint?.rpm || 0) >= 2500 ? 'bg-gradient-to-r from-cyan-400 to-emerald-400' :
+                            'bg-emerald-500'
+                          }`}
                           style={{ 
-                            width: `${Math.min(100, Math.max(0, ((Number(velocidade || 0) / 120) * 50) + ((Number(obdData.rpm || trackerState.lastPoint?.rpm || 0) / 5000) * 50)))}%` 
+                            width: `${Math.min(100, Math.max(3, (((obdData.rpm || trackerState.lastPoint?.rpm || 0)) / 6000) * 100))}%` 
                           }}
                         />
                       </div>
+                    </div>
+
+                    {/* Rodapé Interno com Velocidade e Ignição */}
+                    <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 font-medium">
+                      <span>Velocidade: <strong className="text-white font-mono">{velocidade} km/h</strong></span>
+                      <span>Acelerador: <strong className="text-emerald-300 font-mono">{(obdData.rpm || trackerState.lastPoint?.rpm || 0) > 900 ? '⚡ Acionado' : 'Marcha Lenta'}</strong></span>
                     </div>
                   </div>
                 ) : (
@@ -1658,7 +1710,7 @@ export const CondutorPWA: React.FC = () => {
             {/* BOTÃO PRINCIPAL: ENCERRAR TURNO / LIBERAR CARRO */}
             <button
               id="btn-encerrar-turno"
-              onClick={handleEncerrarTurno}
+              onClick={() => handleEncerrarTurno()}
               disabled={encerrando}
               className="w-full py-4 px-6 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-rose-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
             >

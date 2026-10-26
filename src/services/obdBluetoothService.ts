@@ -135,6 +135,46 @@ class ObdBluetoothService {
   }
 
   /**
+   * Reconexão silenciosa e autônoma sem exigir clique ou diálogo do usuário
+   * Utiliza navigator.bluetooth.getDevices() para scanners previamente emparelhados
+   */
+  public async autoReconectar(): Promise<boolean> {
+    if (typeof navigator === 'undefined' || !('bluetooth' in navigator) || !(navigator as any).bluetooth.getDevices) {
+      return false;
+    }
+    try {
+      const devices = await (navigator as any).bluetooth.getDevices();
+      const obdDevice = devices.find((d: any) => 
+        (d.name && (d.name.includes('OBD') || d.name.includes('ELM') || d.name.includes('V-LINK') || d.name.includes('OBDII')))
+      );
+      if (obdDevice && obdDevice.gatt && !obdDevice.gatt.connected) {
+        console.log('[OBD Auto] Dispositivo pré-autorizado encontrado. Reconectando silenciosamente...', obdDevice.name);
+        this.bluetoothDevice = obdDevice;
+        obdDevice.addEventListener('gattserverdisconnected', () => {
+          console.warn('[OBD2 Bluetooth] Dispositivo desconectado.');
+          this.desconectar();
+        });
+        const server = await obdDevice.gatt.connect();
+        this.gattServer = server;
+        this.isConnected = true;
+        this.isEmulated = false;
+        this.telemetria.status = 'conectado_bluetooth';
+        this.telemetria.dispositivoNome = obdDevice.name || 'OBD2 Autônomo';
+        this.iniciarLeituraECU();
+        this.notify();
+        return true;
+      }
+    } catch (e) {
+      console.warn('[OBD Auto] Tentativa silenciosa de reconexão aguarda próximo ciclo:', e);
+    }
+    return false;
+  }
+
+  public iniciarLeituraECU(): void {
+    this.iniciarLeituraLoop();
+  }
+
+  /**
    * Ciclo contínuo de leitura de PIDs da ECU automotiva
    * Se conectado mas o motor estiver apagado (RPM = 0), mantém telemetria zerada e motor desligado
    */
