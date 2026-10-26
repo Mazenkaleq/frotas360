@@ -25,6 +25,9 @@ export interface ObdTelemetria {
 
 type ObdListener = (telemetria: ObdTelemetria) => void;
 
+// Função auxiliar de espera para estabilização de rádio no Android/BLE
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
 class ObdBluetoothService {
   private static instance: ObdBluetoothService;
   private isConnected: boolean = false;
@@ -90,7 +93,7 @@ class ObdBluetoothService {
    */
   public async conectar(_filtroNome?: string): Promise<boolean> {
     if (typeof navigator === 'undefined' || !('bluetooth' in navigator)) {
-      alert('Seu navegador não possui suporte a Bluetooth. Use o Google Chrome no Android.');
+      alert('Navegador sem suporte a Web Bluetooth. Utilize o Google Chrome no Android.');
       return false;
     }
 
@@ -98,7 +101,7 @@ class ObdBluetoothService {
     this.notify();
 
     try {
-      console.log('[OBD Bluetooth] Iniciando busca universal de adaptadores OBD2...');
+      console.log('[OBD Bluetooth] Solicitando dispositivo...');
 
       // Escaneia de forma aberta para não esconder adaptadores com nomes variantes
       const nav = navigator as any;
@@ -109,8 +112,8 @@ class ObdBluetoothService {
           '0000ffe0-0000-1000-8000-00805f9b34fb',
           '000018f0-0000-1000-8000-00805f9b34fb',
           '0000fee7-0000-1000-8000-00805f9b34fb',
-          'e7810a71-73ae-499d-8c15-faa9aef0c3f2', // Padrão clássico VGate / iCar
-          '49535343-fe7d-4ae5-8fa9-9fafd205e455', // Microchip ISSC Transparent UART
+          'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+          '49535343-fe7d-4ae5-8fa9-9fafd205e455',
           '0000dfb0-0000-1000-8000-00805f9b34fb'
         ]
       });
@@ -120,7 +123,7 @@ class ObdBluetoothService {
       console.log('[OBD Bluetooth] Dispositivo selecionado:', device.name || device.id);
 
       device.addEventListener('gattserverdisconnected', () => {
-        console.warn('[OBD Bluetooth] Desconectado.');
+        console.warn('[OBD Bluetooth] Conexão GATT perdida.');
         this.isConnected = false;
         this.telemetria.conectado = false;
         this.telemetria.status = 'desconectado';
@@ -128,12 +131,32 @@ class ObdBluetoothService {
       });
 
       if (!device.gatt) {
-        throw new Error('GATT não suportado neste aparelho.');
+        throw new Error('GATT Server indisponível no dispositivo.');
       }
 
-      const server = await device.gatt.connect();
+      // Aguarda 400ms para estabilização de rádio no Android antes de conectar
+      await delay(400);
+
+      let server: any = null;
+      let tentativas = 0;
+      while (tentativas < 3) {
+        try {
+          console.log(`[OBD Bluetooth] Tentativa ${tentativas + 1} de conectar ao GATT Server...`);
+          server = await device.gatt.connect();
+          if (server && server.connected) break;
+        } catch (errConnect) {
+          tentativas++;
+          console.warn(`[OBD Bluetooth] Tentativa ${tentativas} falhou. Aguardando retentativa...`, errConnect);
+          if (tentativas >= 3) throw errConnect;
+          await delay(800);
+        }
+      }
+
+      if (!server || !server.connected) {
+        throw new Error('Não foi possível estabelecer conexão estável com o GATT Server.');
+      }
+
       console.log('[OBD Bluetooth] Conectado com sucesso ao GATT Server!');
-      
       this.device = device;
       this.server = server;
       this.bluetoothDevice = device;
@@ -149,7 +172,7 @@ class ObdBluetoothService {
       this.iniciarLeituraECU();
       return true;
     } catch (err: any) {
-      console.warn('[OBD Bluetooth] Erro ao conectar:', err);
+      console.warn('[OBD Bluetooth] Falha na conexão:', err);
       this.desconectar();
       if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
         alert(`Falha ao conectar Bluetooth: ${err?.message || err}`);
