@@ -726,18 +726,30 @@ class LocalD1Database {
     const veicId = veiculoData.id || `veic-${Date.now()}`;
     const tipoFonte = dispositivoData?.tipo_fonte || veiculoData.tipo_fonte_rastreamento || 'obd2';
 
-    if (dispositivoData && (dispositivoData.imei || tipoFonte === 'celular' || dispositivoData.device_uuid)) {
+    if (dispositivoData && (dispositivoData.imei || tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth' || dispositivoData.device_uuid)) {
+      const sufixoUnico = (typeof crypto !== 'undefined' && crypto.randomUUID) 
+        ? crypto.randomUUID().replace(/-/g, '').substring(0, 12).toUpperCase()
+        : `${Date.now().toString().slice(-6)}${Math.floor(Math.random() * 10000)}`;
+
+      const imeiTratado = (dispositivoData.imei && dispositivoData.imei.trim() !== 'CEL-COMPARTILHADO' && !dispositivoData.imei.startsWith('BT-'))
+        ? dispositivoData.imei.trim()
+        : (
+          tipoFonte === 'obd_bluetooth' ? `OBD-${sufixoUnico}` :
+          tipoFonte === 'celular' ? `CEL-${sufixoUnico}` :
+          (dispositivoData.imei?.trim() || `IMEI-${sufixoUnico}`)
+        );
+
       dispCriado = {
         id: `disp-${Date.now()}`,
         tenant_id: this.tenant.id,
         veiculo_id: veicId,
         tipo_fonte: tipoFonte,
-        device_uuid: dispositivoData.device_uuid || (tipoFonte === 'celular' ? `cel-${Date.now().toString().slice(-6)}` : undefined),
-        imei: dispositivoData.imei || `CEL-${Date.now().toString().slice(-8)}`,
-        modelo_hardware: dispositivoData.modelo_hardware || (tipoFonte === 'celular' ? 'PWA Mobile GPS' : 'Teltonika FMB920 4G'),
-        numero_chip_sim: dispositivoData.numero_chip_sim || (tipoFonte === 'celular' ? 'GPS Nativo / Web API' : '+5511999990000'),
-        operadora: dispositivoData.operadora || (tipoFonte === 'celular' ? 'Dados Móveis Celular' : 'Vivo M2M 4G LTE'),
-        protocolo: dispositivoData.protocolo || (tipoFonte === 'celular' ? 'pwa_gps' : 'teltonika'),
+        device_uuid: dispositivoData.device_uuid || (tipoFonte === 'celular' ? `cel-${sufixoUnico.slice(-6).toLowerCase()}` : undefined),
+        imei: imeiTratado,
+        modelo_hardware: dispositivoData.modelo_hardware || (tipoFonte === 'celular' ? 'PWA Mobile GPS' : tipoFonte === 'obd_bluetooth' ? 'OBD2 Bluetooth ELM327' : 'Teltonika FMB920 4G'),
+        numero_chip_sim: dispositivoData.numero_chip_sim || (tipoFonte === 'celular' ? 'GPS Nativo / Web API' : tipoFonte === 'obd_bluetooth' ? 'Bluetooth BLE' : '+5511999990000'),
+        operadora: dispositivoData.operadora || (tipoFonte === 'celular' ? 'Dados Móveis Celular' : tipoFonte === 'obd_bluetooth' ? 'Bluetooth BLE / Smartphone' : 'Vivo M2M 4G LTE'),
+        protocolo: dispositivoData.protocolo || ((tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth') ? 'pwa_gps' : 'teltonika'),
         porta_servidor: dispositivoData.porta_servidor || 5027,
         status_conexao: 'online',
         ultima_comunicacao: new Date().toISOString().replace('T', ' ').substring(0, 19)
@@ -1464,20 +1476,33 @@ export class D1ApiClient {
     const tipoFonte = dispositivoData?.tipo_fonte || veiculoData.tipo_fonte_rastreamento || 'obd2';
     let dispCriado: DispositivoRastreador | undefined;
 
-    if (dispositivoData && (dispositivoData.imei || tipoFonte === 'celular' || dispositivoData.device_uuid)) {
+    if (dispositivoData && (dispositivoData.imei || tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth' || dispositivoData.device_uuid)) {
       const dispId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `disp-${Date.now()}`;
+      
+      const sufixoUnico = (typeof crypto !== 'undefined' && crypto.randomUUID) 
+        ? crypto.randomUUID().replace(/-/g, '').substring(0, 12).toUpperCase()
+        : `${Date.now().toString().slice(-6)}${Math.floor(Math.random() * 10000)}`;
+
+      const imeiTratado = (dispositivoData.imei && dispositivoData.imei.trim() !== 'CEL-COMPARTILHADO' && !dispositivoData.imei.startsWith('BT-'))
+        ? dispositivoData.imei.trim()
+        : (
+          tipoFonte === 'obd_bluetooth' ? `OBD-${sufixoUnico}` :
+          tipoFonte === 'celular' ? `CEL-${sufixoUnico}` :
+          (dispositivoData.imei?.trim() || `IMEI-${sufixoUnico}`)
+        );
+
       dispCriado = {
         id: dispId,
         tenant_id: tid,
         veiculo_id: veicId,
         tipo_fonte: tipoFonte,
-        device_uuid: dispositivoData.device_uuid || (tipoFonte === 'celular' ? `cel-${Date.now().toString().slice(-6)}` : undefined),
-        imei: dispositivoData.imei || `CEL-${Date.now().toString().slice(-8)}`,
-        modelo_hardware: dispositivoData.modelo_hardware || (tipoFonte === 'celular' ? 'PWA Mobile GPS' : 'Teltonika FMB920 4G'),
-        numero_chip_sim: dispositivoData.numero_chip_sim || (tipoFonte === 'celular' ? 'GPS Nativo / Web API' : '+5511999990000'),
-        operadora: dispositivoData.operadora || (tipoFonte === 'celular' ? 'Dados Móveis Celular' : 'Vivo M2M 4G LTE'),
-        protocolo: dispositivoData.protocolo || (tipoFonte === 'celular' ? 'pwa_gps' : 'teltonika'),
-        porta_servidor: dispositivoData.porta_servidor || (tipoFonte === 'celular' ? 443 : 5027),
+        device_uuid: dispositivoData.device_uuid || (tipoFonte === 'celular' ? `cel-${sufixoUnico.slice(-6).toLowerCase()}` : undefined),
+        imei: imeiTratado,
+        modelo_hardware: dispositivoData.modelo_hardware || (tipoFonte === 'celular' ? 'PWA Mobile GPS' : tipoFonte === 'obd_bluetooth' ? 'OBD2 Bluetooth ELM327' : 'Teltonika FMB920 4G'),
+        numero_chip_sim: dispositivoData.numero_chip_sim || (tipoFonte === 'celular' ? 'GPS Nativo / Web API' : tipoFonte === 'obd_bluetooth' ? 'Bluetooth BLE' : '+5511999990000'),
+        operadora: dispositivoData.operadora || (tipoFonte === 'celular' ? 'Dados Móveis Celular' : tipoFonte === 'obd_bluetooth' ? 'Bluetooth BLE / Smartphone' : 'Vivo M2M 4G LTE'),
+        protocolo: dispositivoData.protocolo || ((tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth') ? 'pwa_gps' : 'teltonika'),
+        porta_servidor: dispositivoData.porta_servidor || ((tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth') ? 443 : 5027),
         status_conexao: 'online',
         ultima_comunicacao: new Date().toISOString().replace('T', ' ').substring(0, 19)
       };

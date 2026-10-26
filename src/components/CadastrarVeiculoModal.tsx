@@ -199,9 +199,9 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         tipo_fonte: tipoFonteFinal,
         nome_bluetooth: tipoFonteFinal === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : undefined,
         device_uuid: tipoFonteFinal === 'celular' || tipoFonteFinal === 'obd_bluetooth' ? undefined : deviceUuid.trim(),
-        imei: tipoFonteFinal === 'obd_bluetooth' 
-          ? `BT-${(nomeBluetooth.trim() || 'OBDII').toUpperCase()}` 
-          : (tipoFonteFinal === 'celular' ? `CEL-COMPARTILHADO` : imei.trim()),
+        imei: tipoFonteFinal === 'obd_bluetooth' || tipoFonteFinal === 'celular'
+          ? undefined
+          : imei.trim(),
         modelo_hardware: tipoFonteFinal === 'obd_bluetooth'
           ? `OBD2 Bluetooth ELM327 (${nomeBluetooth.trim() || 'OBDII'})`
           : (tipoFonteFinal === 'celular' ? 'Celular GPS (PWA Compartilhado)' : modeloHardware),
