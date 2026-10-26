@@ -1679,30 +1679,37 @@ export class D1ApiClient {
         throw new Error(`Cloudflare D1: ${res.error}`);
       }
 
-      // Se houver dados de hardware do dispositivo cadastrado/atualizado
-      if (dispositivoData && dispositivoData.imei && tid) {
-        const sqlDisp = `
+      // Se houver dados de hardware do dispositivo cadastrado/atualizado OU se a modalidade for obd_bluetooth / obd2
+      if ((tipoFonte === 'obd_bluetooth' || tipoFonte === 'obd2' || tipoFonte === 'obd_4g' || (dispositivoData && dispositivoData.imei)) && tid) {
+        const dispImei = dispositivoData?.imei?.trim() || `OBD-${String(id).slice(-6).toUpperCase()}`;
+        const dispModelo = tipoFonte === 'obd_bluetooth' ? 'OBD2 Bluetooth (ELM327)' : (dispositivoData?.modelo_hardware || 'Rastreador OBD2 4G');
+        const dispProtocolo = tipoFonte === 'obd_bluetooth' ? 'pwa_gps' : (dispositivoData?.protocolo || 'teltonika');
+        const dispOperadora = tipoFonte === 'obd_bluetooth' ? 'Bluetooth BLE' : (dispositivoData?.operadora || 'Vivo M2M 4G LTE');
+
+        const sqlDispUpsert = `
           INSERT INTO dispositivos_rastreador (
             id, tenant_id, veiculo_id, imei, modelo_hardware, modelo_aparelho, operadora_chip, operadora, tipo_fonte,
             status, status_conexao, protocolo, protocolo_comunicacao, porta_servidor, criado_em
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo', 'online', 'teltonika', 'teltonika', 5027, datetime('now'))
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo', 'online', ?, ?, 5027, datetime('now'))
           ON CONFLICT(id) DO UPDATE SET
-            imei = excluded.imei,
+            veiculo_id = excluded.veiculo_id,
+            tipo_fonte = excluded.tipo_fonte,
             modelo_hardware = excluded.modelo_hardware,
-            operadora = excluded.operadora,
-            tipo_fonte = excluded.tipo_fonte;
+            modelo_aparelho = excluded.modelo_aparelho;
         `;
-        const dispId = dispositivoData.id || `disp-${id}`;
-        await this.executeD1Http(sqlDisp, [
+        const dispId = dispositivoData?.id || veiculoData.dispositivo_id || `disp-${id}`;
+        await this.executeD1Http(sqlDispUpsert, [
           dispId,
           tid,
           id,
-          dispositivoData.imei.trim(),
-          dispositivoData.modelo_hardware || 'Teltonika FMB920 4G',
-          dispositivoData.modelo_hardware || 'Teltonika FMB920 4G',
-          dispositivoData.operadora || 'Vivo M2M 4G LTE',
-          dispositivoData.operadora || 'Vivo M2M 4G LTE',
-          tipoFonte
+          dispImei,
+          dispModelo,
+          dispModelo,
+          dispOperadora,
+          dispOperadora,
+          tipoFonte,
+          dispProtocolo,
+          dispProtocolo
         ]);
       }
     }
@@ -3035,7 +3042,17 @@ export class D1ApiClient {
     const tid = tenantId || this.getTenantAtivoId();
     if (this.isConfigured) {
       try {
-        const sql = 'SELECT * FROM dispositivos_rastreador WHERE tenant_id = ? ORDER BY criado_em DESC;';
+        const sql = `
+          SELECT 
+            d.*,
+            v.placa AS veiculo_placa,
+            v.modelo AS veiculo_modelo,
+            v.tipo_fonte_rastreamento AS veic_tipo_fonte
+          FROM dispositivos_rastreador d
+          LEFT JOIN veiculos v ON v.id = d.veiculo_id
+          WHERE d.tenant_id = ?
+          ORDER BY d.criado_em DESC;
+        `;
         const res = await this.executeD1Http<any>(sql, [tid]);
         if (res.success) {
           const disps: DispositivoRastreador[] = (res.results || []).map(r => ({
@@ -3043,16 +3060,80 @@ export class D1ApiClient {
             tenant_id: r.tenant_id,
             veiculo_id: r.veiculo_id,
             imei: r.imei,
-            modelo_hardware: r.modelo_hardware || r.modelo_aparelho || 'Teltonika FMB920 4G',
-            numero_chip_sim: r.numero_chip_sim || r.numero_chip || '+5511999990000',
-            operadora: r.operadora || r.operadora_chip || 'Vivo M2M 4G LTE',
-            protocolo: (r.protocolo || r.protocolo_comunicacao || 'teltonika') as any,
+            modelo_hardware: r.modelo_hardware || r.modelo_aparelho || (r.tipo_fonte === 'obd_bluetooth' ? 'OBD2 Bluetooth (ELM327)' : 'Teltonika FMB920 4G'),
+            numero_chip_sim: r.numero_chip_sim || r.numero_chip || (r.tipo_fonte === 'obd_bluetooth' ? 'BLE Virtual' : '+5511999990000'),
+            operadora: r.operadora || r.operadora_chip || (r.tipo_fonte === 'obd_bluetooth' ? 'Bluetooth BLE' : 'Vivo M2M 4G LTE'),
+            protocolo: (r.protocolo || r.protocolo_comunicacao || (r.tipo_fonte === 'obd_bluetooth' ? 'pwa_gps' : 'teltonika')) as any,
             porta_servidor: Number(r.porta_servidor) || 5027,
             status_conexao: (r.status_conexao || r.status || 'online') as any,
             ultima_comunicacao: r.ultima_comunicacao || 'Agora',
             tipo_fonte: (r.tipo_fonte || 'obd2') as any,
-            device_uuid: r.device_uuid || undefined
+            device_uuid: r.device_uuid || undefined,
+            veiculo_placa: r.veiculo_placa || undefined,
+            veiculo_modelo: r.veiculo_modelo || undefined
           }));
+
+          // Busca veículos que possuam OBD2/Bluetooth cadastrados mas sem registro correspondente em dispositivos_rastreador
+          try {
+            const sqlVeicsObd = `
+              SELECT v.* FROM veiculos v
+              LEFT JOIN dispositivos_rastreador d ON d.veiculo_id = v.id
+              WHERE v.tenant_id = ? 
+                AND v.tipo_fonte_rastreamento IN ('obd_bluetooth', 'obd2', 'obd_4g')
+                AND d.id IS NULL;
+            `;
+            const resVeics = await this.executeD1Http<any>(sqlVeicsObd, [tid]);
+            if (resVeics.success && resVeics.results && resVeics.results.length > 0) {
+              for (const v of resVeics.results) {
+                const dispId = `disp-auto-${v.id}`;
+                const dispImei = `OBD-${String(v.placa || v.id).replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`;
+                const dispModelo = v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'OBD2 Bluetooth (ELM327)' : 'Rastreador OBD2 4G';
+                const dispProto = v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'pwa_gps' : 'teltonika';
+                const dispOperadora = v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'Bluetooth BLE' : 'Vivo M2M 4G LTE';
+
+                // Realiza o auto-cadastro no Cloudflare D1 em background
+                this.executeD1Http(`
+                  INSERT INTO dispositivos_rastreador (
+                    id, tenant_id, veiculo_id, imei, modelo_hardware, modelo_aparelho, operadora_chip, operadora, tipo_fonte,
+                    status, status_conexao, protocolo, protocolo_comunicacao, porta_servidor, criado_em
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo', 'online', ?, ?, 5027, datetime('now'))
+                  ON CONFLICT(id) DO UPDATE SET veiculo_id = excluded.veiculo_id;
+                `, [
+                  dispId,
+                  tid,
+                  v.id,
+                  dispImei,
+                  dispModelo,
+                  dispModelo,
+                  dispOperadora,
+                  dispOperadora,
+                  v.tipo_fonte_rastreamento,
+                  dispProto,
+                  dispProto
+                ]).catch(err => console.warn('[D1ApiClient] Auto-sync rastreador D1 falhou:', err));
+
+                disps.push({
+                  id: dispId,
+                  tenant_id: tid,
+                  veiculo_id: v.id,
+                  imei: dispImei,
+                  modelo_hardware: dispModelo,
+                  numero_chip_sim: v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'BLE Virtual' : '+5511999990000',
+                  operadora: dispOperadora,
+                  protocolo: dispProto as any,
+                  porta_servidor: 5027,
+                  status_conexao: 'online',
+                  ultima_comunicacao: v.ultima_atualizacao || 'Agora',
+                  tipo_fonte: v.tipo_fonte_rastreamento as any,
+                  veiculo_placa: v.placa,
+                  veiculo_modelo: `${v.marca || ''} ${v.modelo || ''}`.trim()
+                });
+              }
+            }
+          } catch (eSync) {
+            console.warn('[D1ApiClient] Erro ao sincronizar veículos OBD sem rastreador:', eSync);
+          }
+
           localDb.setDispositivos(disps, tid);
           return disps;
         }
@@ -3060,7 +3141,19 @@ export class D1ApiClient {
         console.warn('[D1ApiClient] Falha ao carregar dispositivos do D1:', e);
       }
     }
-    return localDb.getDispositivos(tid);
+
+    const locais = localDb.getDispositivos(tid);
+    // Também preenche dados de veículos locais se estiver offline
+    const todosVeics = localDb.getVeiculos(tid);
+    return locais.map(d => {
+      if (d.veiculo_placa) return d;
+      const v = todosVeics.find(ve => String(ve.id) === String(d.veiculo_id));
+      return {
+        ...d,
+        veiculo_placa: v?.placa,
+        veiculo_modelo: v ? `${v.marca || ''} ${v.modelo || ''}`.trim() : undefined
+      };
+    });
   }
 
   public async excluirDispositivo(id: string | number): Promise<boolean> {

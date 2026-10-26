@@ -8,7 +8,9 @@ import {
   AlertTriangle,
   AlertCircle,
   X,
-  Smartphone
+  Smartphone,
+  Car,
+  Bluetooth
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { usePermission } from '../hooks/usePermission';
@@ -162,8 +164,34 @@ export const Dispositivos: React.FC = () => {
                           <Smartphone className="w-3 h-3" /> Celular GPS
                         </span>
                       )}
+                      {d.tipo_fonte === 'obd_bluetooth' && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-400 border border-cyan-500/30 flex items-center gap-1">
+                          <Bluetooth className="w-3 h-3" /> OBD2 Bluetooth
+                        </span>
+                      )}
+                      {(d.tipo_fonte === 'obd2' || d.tipo_fonte === 'obd_4g') && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 flex items-center gap-1">
+                          <Radio className="w-3 h-3" /> OBD2 4G Nativo
+                        </span>
+                      )}
                     </div>
-                    <p className="text-xs text-slate-400 mt-1">
+                    
+                    {/* Viatura Vinculada (Placa e Modelo) */}
+                    {d.veiculo_placa && (
+                      <div className="flex items-center gap-1.5 mt-2">
+                        <span className="text-[11px] font-mono font-black text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-lg border border-amber-500/30 flex items-center gap-1">
+                          <Car className="w-3.5 h-3.5 text-amber-400" />
+                          {d.veiculo_placa}
+                        </span>
+                        {d.veiculo_modelo && (
+                          <span className="text-xs text-slate-300 font-semibold truncate max-w-[200px]">
+                            {d.veiculo_modelo}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <p className="text-xs text-slate-400 mt-1.5">
                       Hardware: <strong className="text-slate-200">{d.modelo_hardware || 'Teltonika FMB920 4G'}</strong> • Operadora: <strong className="text-slate-200">{d.operadora}</strong>
                     </p>
                   </div>

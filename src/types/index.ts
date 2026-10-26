@@ -239,6 +239,8 @@ export interface DispositivoRastreador {
   porta_servidor: number;
   status_conexao: 'online' | 'offline' | 'em_espera';
   ultima_comunicacao: string;
+  veiculo_placa?: string;
+  veiculo_modelo?: string;
 }
 
 // 7. Tabela: historico_posicoes
