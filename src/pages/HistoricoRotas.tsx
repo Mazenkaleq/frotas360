@@ -2112,12 +2112,16 @@ export const HistoricoRotas: React.FC = () => {
           </div>
         </div>
       )}
+      {/* Dossiê Operacional de Bordo & Auditoria (impressão A4 / PDF com 1 folha por dia) */}
+      {dossieAberto && dossieDias.length > 0 && (
+        <DossieBordo dias={dossieDias} onFechar={() => setDossieAberto(false)} />
+      )}
 
-      {/* Modal Exclusivo de Superadmin: Limpar / Zerar Histórico de Rotas no D1 */}
+      {/* Modal Exclusivo de Superadmin: Limpar / Zerar Histórico de Rotas no D1 (Renderizado no nível raiz absoluto) */}
       {modalLimparAberto && (
-        <div className="fixed inset-0 z-[999] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fade-in overflow-y-auto">
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm overflow-y-auto">
           <div 
-            className="relative w-full max-w-lg max-h-[90vh] flex flex-col bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden my-auto"
+            className="relative w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden my-auto flex flex-col max-h-[90vh]"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Cabeçalho */}
@@ -2138,7 +2142,7 @@ export const HistoricoRotas: React.FC = () => {
                 type="button"
                 onClick={() => setModalLimparAberto(false)} 
                 disabled={limpandoHistorico}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5"/>
               </button>
@@ -2201,7 +2205,7 @@ export const HistoricoRotas: React.FC = () => {
               </div>
             </div>
 
-            {/* Rodapé com botões fixos e acessíveis */}
+            {/* Rodapé com botões fixos e sempre acessíveis */}
             <div className="flex items-center justify-end gap-3 p-4 border-t border-slate-800 bg-slate-950/60">
               <button 
                 type="button" 
@@ -2232,11 +2236,6 @@ export const HistoricoRotas: React.FC = () => {
             </div>
           </div>
         </div>
-      )}
-
-      {/* Dossiê Operacional de Bordo & Auditoria (impressão A4 / PDF com 1 folha por dia) */}
-      {dossieAberto && dossieDias.length > 0 && (
-        <DossieBordo dias={dossieDias} onFechar={() => setDossieAberto(false)} />
       )}
     </div>
   );
