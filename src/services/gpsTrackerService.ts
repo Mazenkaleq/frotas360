@@ -250,15 +250,16 @@ class GpsTrackerService {
     // Se a viatura utilizar OBD2 Bluetooth (ELM327)
     if (options?.tipoFonte === 'obd_bluetooth') {
       this.fonteDado = 'obd_bluetooth';
-      try {
-        const success = await obdBluetoothService.conectar(options.nomeBluetooth || 'OBDII');
-        this.bluetoothConnected = !!success;
-        const telemetria = obdBluetoothService.getTelemetria();
-        this.bluetoothDeviceName = telemetria.dispositivoNome || 'OBD2 ELM327';
-      } catch (btErr: any) {
-        console.warn('[GpsTrackerService] Aviso na conexão OBD2 Bluetooth:', btErr);
+      // Tenta apenas reconexão silenciosa com dispositivos previamente autorizados sem abrir popup do navegador
+      obdBluetoothService.autoReconectar().then((reconnected) => {
+        this.bluetoothConnected = !!reconnected;
+        if (reconnected) {
+          const telemetria = obdBluetoothService.getTelemetria();
+          this.bluetoothDeviceName = telemetria.dispositivoNome || 'OBD2 ELM327';
+        }
+      }).catch(() => {
         this.bluetoothConnected = false;
-      }
+      });
     } else {
       this.fonteDado = 'celular';
       this.bluetoothConnected = false;

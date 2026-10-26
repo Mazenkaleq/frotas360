@@ -151,7 +151,7 @@ class ObdBluetoothService {
     } catch (err: any) {
       console.warn('[OBD Bluetooth] Erro ao conectar:', err);
       this.desconectar();
-      if (err?.name !== 'NotFoundError') {
+      if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
         alert(`Falha ao conectar Bluetooth: ${err?.message || err}`);
       }
       return false;

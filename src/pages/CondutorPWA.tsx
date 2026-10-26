@@ -1060,6 +1060,17 @@ export const CondutorPWA: React.FC = () => {
       await solicitarWakeLock();
 
       setSelecaoManualAberta(false);
+
+      // Se a viatura utilizar OBD2 Bluetooth, tenta abrir a janela de pareamento durante o gesto do utilizador
+      if (veiculo.tipo_fonte_rastreamento === 'obd_bluetooth') {
+        try {
+          await obdBluetoothService.conectar();
+        } catch (err: any) {
+          if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
+            console.warn('[OBD Bluetooth] Erro:', err);
+          }
+        }
+      }
     } catch (err: any) {
       console.error('[CondutorPWA] Erro ao assumir viatura:', err);
       if (err?.message && err.message.includes('já está em trânsito com')) {
@@ -1441,9 +1452,11 @@ export const CondutorPWA: React.FC = () => {
                 type="button"
                 onClick={async () => {
                   try {
-                    await obdBluetoothService.conectar('OBDII');
-                  } catch (e) {
-                    console.warn('[CondutorPWA] Conexão Bluetooth manual:', e);
+                    await obdBluetoothService.conectar();
+                  } catch (err: any) {
+                    if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
+                      console.warn('[OBD Bluetooth] Erro:', err);
+                    }
                   }
                 }}
                 className={`flex items-center gap-1 px-2 py-0.5 rounded-full border transition-all cursor-pointer ${
@@ -1565,8 +1578,12 @@ export const CondutorPWA: React.FC = () => {
                     type="button"
                     onClick={async () => {
                       try {
-                        await obdBluetoothService.conectar('OBDII');
-                      } catch (e) {}
+                        await obdBluetoothService.conectar();
+                      } catch (err: any) {
+                        if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
+                          console.warn('[OBD Bluetooth] Erro:', err);
+                        }
+                      }
                     }}
                     className={`font-mono text-[11px] px-2 py-0.5 rounded-lg border cursor-pointer transition-all ${
                       obdData.status === 'conectado_bluetooth' || trackerState.bluetoothConnected
