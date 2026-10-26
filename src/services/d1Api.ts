@@ -1798,6 +1798,7 @@ export class D1ApiClient {
       status?: string;
       motorista_id?: string | number | null;
       ultima_ignicao?: number;
+      ultimo_rpm?: number;
       ultima_latitude?: number | null;
       ultima_longitude?: number | null;
       ultima_velocidade?: number;
@@ -1828,6 +1829,10 @@ export class D1ApiClient {
         if (dados.ultima_ignicao !== undefined) {
           sets.push('ultima_ignicao = ?');
           params.push(Number(dados.ultima_ignicao));
+        }
+        if (dados.ultimo_rpm !== undefined) {
+          sets.push('ultimo_rpm = ?');
+          params.push(Number(dados.ultimo_rpm));
         }
         if (dados.ultima_latitude !== undefined) {
           sets.push('ultima_latitude = ?');
@@ -2380,7 +2385,7 @@ export class D1ApiClient {
         const sqlVeiculo = `
           UPDATE veiculos 
           SET motorista_id = NULL, motorista_padrao_id = NULL, status_operacional = 'disponivel', 
-              ultima_ignicao = 0, ultima_velocidade = 0, ultima_atualizacao = datetime('now')
+              ultima_ignicao = 0, ultima_velocidade = 0, ultimo_rpm = 0, ultima_atualizacao = datetime('now')
           WHERE id = ?;
         `;
         await this.executeD1Http(sqlSessao, [JSON.stringify({ motivo_encerramento: motivo }), String(veiculoId)]);
@@ -3355,11 +3360,13 @@ export class D1ApiClient {
     origem?: 'celular' | 'obd_bluetooth' | 'obd_4g' | string;
     precisao?: number;
     ignicao?: number | boolean;
+    rpm?: number;
     motorista_id?: string | number | null;
     motorista_nome?: string | null;
     sessao_id?: string | number | null;
     velocidade_minima?: number;
     forcar_historico?: boolean;
+    status_operacional?: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | StatusOperacionalVeiculo;
   }): Promise<boolean> {
     const {
       veiculo_id,
@@ -3370,11 +3377,13 @@ export class D1ApiClient {
       origem = 'celular',
       precisao,
       ignicao = 1,
+      rpm = 0,
       motorista_id,
       motorista_nome,
       sessao_id,
       velocidade_minima,
-      forcar_historico = false
+      forcar_historico = false,
+      status_operacional
     } = dados;
 
     const agoraIso = new Date().toISOString();
@@ -3389,7 +3398,8 @@ export class D1ApiClient {
     const isDeslocamentoReal = forcar_historico || (
       Number(velocidade) >= velMin && (precisao === undefined || precisao === null || Number(precisao) < 40)
     );
-    const statusOp = isDeslocamentoReal ? 'em_transito' : 'parado_ligado';
+    const ignicaoNum = Number(ignicao ? 1 : 0);
+    const statusOp = status_operacional || (isDeslocamentoReal ? 'em_transito' : (ignicaoNum === 0 ? 'desligado' : 'parado_ligado'));
 
     const tenantId = v?.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv';
     const dispositivoId = v?.dispositivo_id || 'celular';
@@ -3415,7 +3425,7 @@ export class D1ApiClient {
             data_hora_servidor,
             sincronizado_em
           ) VALUES (
-            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now'), datetime('now')
+            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
           );
         `;
         const paramsHist = [
@@ -3428,12 +3438,13 @@ export class D1ApiClient {
           longitude,
           velocidade,
           rumo,
+          ignicaoNum,
           odometroKm
         ];
 
         const sqlVeic = `
           UPDATE veiculos
-          SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = 1,
+          SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = ?, ultimo_rpm = ?,
               status_operacional = ?,
               ultima_atualizacao = datetime('now'),
               sincronizado_em = datetime('now')
@@ -3444,6 +3455,8 @@ export class D1ApiClient {
           longitude,
           velocidade,
           rumo,
+          ignicaoNum,
+          Number(rpm || 0),
           statusOp,
           String(veiculo_id)
         ];
@@ -3502,6 +3515,7 @@ export class D1ApiClient {
     ignicao?: number;
     status_operacional?: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | StatusOperacionalVeiculo;
     gravar_historico?: boolean;
+    rpm?: number;
   }): Promise<boolean> {
     const {
       veiculo_id,
@@ -3514,7 +3528,8 @@ export class D1ApiClient {
       rumo = 0,
       ignicao = 1,
       status_operacional = (velocidade >= 2 ? 'em_transito' : 'parado_ligado'),
-      gravar_historico
+      gravar_historico,
+      rpm = 0
     } = dados;
 
     const deveGravarHistorico = gravar_historico !== undefined ? Boolean(gravar_historico) : (Number(velocidade) >= 2);
@@ -3529,6 +3544,7 @@ export class D1ApiClient {
             ultima_velocidade = ?,
             ultimo_rumo = ?,
             ultima_ignicao = ?,
+            ultimo_rpm = ?,
             status_operacional = ?,
             motorista_id = ?,
             ultima_atualizacao = datetime('now'),
@@ -3541,6 +3557,7 @@ export class D1ApiClient {
           Number(velocidade),
           Number(rumo),
           Number(ignicao !== undefined ? ignicao : 1),
+          Number(rpm || 0),
           status_operacional,
           motorista_id ? String(motorista_id) : null,
           String(veiculo_id)
@@ -3612,6 +3629,7 @@ export class D1ApiClient {
         motorista_padrao_id = NULL,
         ultima_ignicao = 0,
         ultima_velocidade = 0,
+        ultimo_rpm = 0,
         status_operacional = 'disponivel',
         status = 'ativo',
         ultima_atualizacao = datetime('now'),

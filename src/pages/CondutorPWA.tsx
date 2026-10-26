@@ -1067,11 +1067,15 @@ export const CondutorPWA: React.FC = () => {
       await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
       await d1Api.finalizarTurno(veiculoAtivo.id);
 
+      // Desconecta explicitamente o scanner OBD2 Bluetooth e zera os PIDs
+      obdBluetoothService.desconectar();
+
       // Atualização estrita e imediata na tabela 'veiculos' do D1
       await d1Api.atualizarStatusVeiculo(veiculoAtivo.id, {
         status_operacional: 'disponivel',
         motorista_id: null,
         ultima_ignicao: 0,
+        ultimo_rpm: 0,
         ultima_velocidade: 0,
         ultima_atualizacao: new Date().toISOString()
       });

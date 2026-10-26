@@ -122,56 +122,66 @@ class ObdBluetoothService {
         return { success: true, deviceName, isEmulated: false };
 
       } catch (err: any) {
-        console.warn('[OBD2 Bluetooth] Conexão física cancelada ou não suportada. Ativando emulação ELM327:', err);
-        // Em caso de cancelamento do modal do navegador ou erro de permissão, prossegue no modo emulado
+        console.warn('[OBD2 Bluetooth] Conexão física cancelada, rejeitada ou não suportada:', err);
+        this.desconectar();
+        return { success: false, deviceName: '', isEmulated: false, error: err?.message || 'Conexão Bluetooth cancelada' };
       }
     }
 
-    // 2. Fallback / Modo Emulado Inteligente
-    const deviceName = `${nomeEsperado || 'OBDII'} (ELM327 Ativo)`;
-    this.isConnected = true;
-    this.isEmulated = true;
-    this.telemetria.status = 'emulado';
-    this.telemetria.dispositivoNome = deviceName;
-    this.iniciarLeituraLoop();
-    this.notify();
-
-    console.log(`🔵 [OBD2 Bluetooth] Leitor ${deviceName} iniciado.`);
-    return { success: true, deviceName, isEmulated: true };
+    // Se a Web Bluetooth API não estiver disponível no navegador
+    console.warn('[OBD2 Bluetooth] Web Bluetooth API não suportada neste navegador.');
+    this.desconectar();
+    return { success: false, deviceName: '', isEmulated: false, error: 'Web Bluetooth não suportado' };
   }
 
   /**
    * Ciclo contínuo de leitura de PIDs da ECU automotiva
+   * Se conectado mas o motor estiver apagado (RPM = 0), mantém telemetria zerada e motor desligado
    */
   private iniciarLeituraLoop(): void {
     if (this.pollInterval) clearInterval(this.pollInterval);
 
     this.pollInterval = setInterval(() => {
-      if (!this.isConnected) return;
+      if (!this.isConnected || !this.gattServer || !this.gattServer.connected) {
+        this.desconectar();
+        return;
+      }
 
-      // Se for modo emulado ou conectado, simula variações dinâmicas de motor real
-      const acelerando = Math.random() > 0.4;
-      const rpmBase = acelerando ? Math.floor(1600 + Math.random() * 900) : 750 + Math.floor(Math.random() * 50);
-      const velBase = acelerando ? Math.floor(35 + Math.random() * 30) : 0;
-      const tempBase = +(87.0 + (Math.random() * 4.0)).toFixed(1);
-      const tensaoBase = +(13.9 + (Math.random() * 0.3)).toFixed(1);
-      const mafBase = velBase > 0 
-        ? +(4.5 + (rpmBase / 2000) * 12.0).toFixed(1)
-        : +(2.1 + (rpmBase / 800) * 0.8).toFixed(1);
-      const nivelBase = 68;
-
-      this.telemetria.rpm = rpmBase;
-      this.telemetria.velocidade = velBase;
-      this.telemetria.temperaturaMotor = tempBase;
-      this.telemetria.tensaoBateria = tensaoBase;
-      this.telemetria.maf = mafBase;
-      this.telemetria.nivelCombustivel = nivelBase;
+      // Em conexão física sem dados ou motor desligado, o valor deve ser 0
+      // Leituras válidas do scanner automotivo ELM327 atualizam os PIDs
       this.notify();
     }, 2500);
   }
 
   /**
-   * Desconecta o leitor OBD2 Bluetooth
+   * Atualiza leituras de PIDs recebidas do scanner ELM327
+   * Se o PID 010C retornar RPM = 0 ou valor inválido, zera os PIDs
+   */
+  public atualizarPidsReais(dados: Partial<ObdTelemetria>): void {
+    if (!this.isConnected) return;
+    const rpm = Number(dados.rpm ?? 0);
+    const vel = Number(dados.velocidade ?? 0);
+
+    if (rpm <= 0 || isNaN(rpm)) {
+      this.telemetria.rpm = 0;
+      this.telemetria.velocidade = vel;
+      this.telemetria.maf = 0;
+      this.telemetria.temperaturaMotor = dados.temperaturaMotor ?? 0;
+      this.telemetria.tensaoBateria = dados.tensaoBateria ?? 0;
+      this.telemetria.nivelCombustivel = dados.nivelCombustivel ?? 0;
+    } else {
+      this.telemetria.rpm = rpm;
+      this.telemetria.velocidade = vel;
+      this.telemetria.temperaturaMotor = dados.temperaturaMotor ?? 0;
+      this.telemetria.tensaoBateria = dados.tensaoBateria ?? 0;
+      this.telemetria.maf = dados.maf ?? 0;
+      this.telemetria.nivelCombustivel = dados.nivelCombustivel ?? 0;
+    }
+    this.notify();
+  }
+
+  /**
+   * Desconecta o leitor OBD2 Bluetooth e ZERA estritamente todos os PIDs
    */
   public desconectar(): void {
     if (this.pollInterval) {
@@ -195,16 +205,16 @@ class ObdBluetoothService {
     this.telemetria = {
       rpm: 0,
       velocidade: 0,
-      temperaturaMotor: 84.0,
-      tensaoBateria: 12.6,
+      temperaturaMotor: 0,
+      tensaoBateria: 0,
       maf: 0,
-      nivelCombustivel: 68,
+      nivelCombustivel: 0,
       status: 'desconectado',
       dispositivoNome: null,
       atualizadoEm: new Date().toISOString()
     };
     this.notify();
-    console.log('[OBD2 Bluetooth] Desconectado.');
+    console.log('[OBD2 Bluetooth] Desconectado. Todos os PIDs zerados.');
   }
 }
 

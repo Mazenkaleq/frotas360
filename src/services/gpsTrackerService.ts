@@ -374,8 +374,10 @@ class GpsTrackerService {
     let nivelCombustivel: number | undefined = undefined;
 
     // Se conectado ao OBD2 Bluetooth, aproveita a telemetria em tempo real da ECU
+    let obdStatus = 'desconectado';
     if (this.fonteDado === 'obd_bluetooth') {
       const obd = obdBluetoothService.getTelemetria();
+      obdStatus = obd.status;
       if (obd.rpm > 0) rpm = obd.rpm;
       if (obd.temperaturaMotor > 0) tempMotor = obd.temperaturaMotor;
       if (obd.tensaoBateria > 0) tensaoBateria = obd.tensaoBateria;
@@ -384,14 +386,23 @@ class GpsTrackerService {
       if (obd.nivelCombustivel > 0) nivelCombustivel = obd.nivelCombustivel;
     }
 
+    // Regra Crítica: Se OBD2 desconectado ou rpm === 0 e velocidade < 2, veículo está desligado
+    const ignicaoReal: number = (this.fonteDado === 'obd_bluetooth')
+      ? (obdStatus === 'desconectado' || (rpm ?? 0) === 0 ? (velocidadeKmH >= 3 ? 1 : 0) : ((rpm ?? 0) > 400 || velocidadeKmH >= 2 ? 1 : 0))
+      : (velocidadeKmH >= 2 ? 1 : 1); // no celular, durante turno ativo, ignição é 1
+
+    const statusOperacionalReal = (velocidadeKmH >= this.velocidadeMinima)
+      ? 'em_transito'
+      : (ignicaoReal === 1 ? 'parado_ligado' : 'desligado');
+
     const metricas = this.fonteDado === 'obd_bluetooth' ? telemetriaService.calcularMetricas({
       maf_gs: mafGs,
       velocidade_kmh: velocidadeKmH,
       rpm: rpm ?? 0,
-      temperatura_motor: tempMotor ?? 85,
+      temperatura_motor: tempMotor ?? (ignicaoReal === 1 ? 85 : 0),
       nivel_combustivel_pct: nivelCombustivel ?? 68,
-      tensao_bateria_v: tensaoBateria ?? 14.1,
-      ignicao: velocidadeKmH > 0 || (rpm ?? 0) > 500
+      tensao_bateria_v: tensaoBateria ?? (ignicaoReal === 1 ? 14.1 : 12.6),
+      ignicao: ignicaoReal === 1
     }) : null;
 
     const ponto: PontoOfflineFila = {
@@ -406,9 +417,9 @@ class GpsTrackerService {
       velocidade: velocidadeKmH,
       rumo: pos.coords.heading || 0,
       precisao: Math.round(pos.coords.accuracy),
-      ignicao: 1,
-      temperatura_motor: tempMotor,
-      rpm: rpm,
+      ignicao: ignicaoReal,
+      temperatura_motor: tempMotor ?? (ignicaoReal === 1 ? 85 : 0),
+      rpm: rpm ?? 0,
       tensao_bateria: tensaoBateria,
       nivel_combustivel: nivelCombustivel,
       maf_gs: mafGs,
@@ -446,6 +457,9 @@ class GpsTrackerService {
         rumo: pos.coords.heading || 0,
         origem: this.fonteDado,
         precisao: Math.round(pos.coords.accuracy),
+        ignicao: ignicaoReal,
+        rpm: rpm ?? 0,
+        status_operacional: statusOperacionalReal,
         motorista_id: this.motoristaId,
         motorista_nome: this.motoristaNome,
         sessao_id: this.sessaoId,
