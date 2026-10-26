@@ -137,10 +137,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   ];
 
-  // Filtra menus caso seja conta 'particular' ou dependa de Superadmin
+  const podeVerSecretarias = isSuperAdmin || tipoConta === 'governo' || tipoConta === 'empresa';
+  const podeVerMotoristas = isSuperAdmin || tipoConta !== 'particular';
+
+  // Filtra menus caso seja conta 'particular' (a menos que seja Superadmin) ou dependa de Superadmin
   const itensMenu = todosItensMenu.filter(item => {
     if (item.superadminOnly) {
       return isSuperAdmin;
+    }
+    if (isSuperAdmin) {
+      return true; // Super Administrador tem acesso irrestrito a todas as ferramentas
+    }
+    if (item.id === 'departamentos') {
+      return podeVerSecretarias;
+    }
+    if (item.id === 'pessoas') {
+      return podeVerMotoristas;
     }
     if (tipoConta === 'particular' && !item.particular) return false;
     return true;
@@ -188,7 +200,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {/* Perfil RBAC Fixo Informativo (Leitura Estrita da Autenticação) */}
-        {tipoConta !== 'particular' && (
+        {(isSuperAdmin || tipoConta !== 'particular') && (
           <div className="p-3 mx-3 mt-3 bg-slate-900/80 rounded-xl border border-slate-800 text-xs space-y-1 select-none">
             <div className="flex items-center justify-between text-slate-400 text-[10px] uppercase font-bold tracking-wider">
               <span>Perfil de Acesso:</span>

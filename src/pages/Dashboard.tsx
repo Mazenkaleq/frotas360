@@ -628,7 +628,7 @@ export const Dashboard: React.FC = () => {
         {/* Card Flutuante do Veículo Selecionado (Executive Telemetry HUD) */}
         {veiculoAtivo && (
           <div
-            className={`absolute top-4 left-4 z-10 transition-opacity duration-300 ${
+            className={`absolute top-4 left-4 z-10 max-h-[calc(100%-2rem)] flex flex-col transition-opacity duration-300 ${
               exibirPaineisTelao ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
           >

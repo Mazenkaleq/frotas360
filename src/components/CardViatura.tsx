@@ -124,17 +124,17 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
   return (
     <div
-      className={`w-80 md:w-96 bg-slate-950/92 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-2xl p-4 transition-all duration-300 ${
-        modoTelao ? 'scale-110 origin-top-left border-sky-500/40 bg-slate-950/96' : ''
+      className={`w-72 sm:w-80 max-h-full overflow-y-auto custom-scrollbar bg-slate-950/92 backdrop-blur-xl border border-slate-800/90 rounded-2xl shadow-2xl p-2.5 sm:p-3 space-y-2 transition-all duration-300 ${
+        modoTelao ? 'scale-105 origin-top-left border-sky-500/40 bg-slate-950/96' : ''
       } ${className}`}
     >
-      {/* Header do Card com Miniatura da Viatura (42x42px), Dados e Badges */}
-      <div className="flex items-start justify-between pb-3 border-b border-slate-800 gap-2">
-        <div className="flex items-start gap-2.5">
-          {/* Miniatura do Veículo (42x42px arredondada) */}
+      {/* Header do Card com Miniatura da Viatura, Dados e Badges */}
+      <div className="flex items-start justify-between pb-2 border-b border-slate-800 gap-1.5">
+        <div className="flex items-start gap-2">
+          {/* Miniatura do Veículo (36x36px arredondada) */}
           <div
             onClick={() => setLightbox({ tipo: 'veiculo' })}
-            className="w-[42px] h-[42px] rounded-xl overflow-hidden bg-slate-900 border border-slate-700/80 hover:border-sky-400/80 transition-all cursor-pointer flex-shrink-0 flex items-center justify-center group shadow-md"
+            className="w-9 h-9 rounded-lg overflow-hidden bg-slate-900 border border-slate-700/80 hover:border-sky-400/80 transition-all cursor-pointer flex-shrink-0 flex items-center justify-center group shadow-md"
             title="Clique para ampliar detalhes da viatura"
           >
             {veiculo.foto_url ? (
@@ -145,18 +145,18 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
               />
             ) : (
               <div className="w-full h-full flex items-center justify-center bg-slate-900 text-sky-400 group-hover:text-sky-300">
-                <Truck className="w-5 h-5" />
+                <Truck className="w-4 h-4" />
               </div>
             )}
           </div>
 
           <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-mono text-base md:text-lg font-black text-white tracking-wider">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-mono text-sm font-black text-white tracking-wide">
                 {veiculo.placa} - {veiculo.modelo}
               </span>
               <span
-                className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase border ${
+                className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase border ${
                   veiculo.status_operacional === 'em_transito'
                     ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
                     : veiculo.status_operacional === 'parado_ligado'
@@ -173,12 +173,12 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
             </div>
 
             {/* Badges de Rastreamento Híbrido: Fonte & Status Real de Conexão */}
-            <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30">
+            <div className="flex items-center gap-1 mt-1 flex-wrap">
+              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30">
                 {statusInfo.badgeFonte}
               </span>
 
-              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border flex items-center gap-1 ${statusInfo.corBg} ${statusInfo.corTexto} ${statusInfo.corBorda}`}>
+              <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full border flex items-center gap-1 ${statusInfo.corBg} ${statusInfo.corTexto} ${statusInfo.corBorda}`}>
                 <span className={`w-1.5 h-1.5 rounded-full ${statusInfo.corPonto}`} />
                 {statusInfo.label}
               </span>
@@ -186,54 +186,54 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
             {/* Exibição do Número de Patrimônio Público */}
             {veiculo.numero_patrimonio && (
-              <div className="flex items-center gap-1.5 mt-1.5">
-                <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 px-1.5 py-0.2 rounded border border-amber-500/20">
+              <div className="flex items-center gap-1 mt-1">
+                <span className="text-[9px] font-mono font-bold text-amber-400 bg-amber-500/10 px-1 py-0.2 rounded border border-amber-500/20">
                   🏛️ {veiculo.numero_patrimonio}
                 </span>
                 {veiculo.departamento && (
-                  <span className="text-[10px] font-bold text-sky-400 bg-sky-500/10 px-1.5 py-0.2 rounded border border-sky-500/20">
+                  <span className="text-[9px] font-bold text-sky-400 bg-sky-500/10 px-1 py-0.2 rounded border border-sky-500/20">
                     {veiculo.departamento.sigla}
                   </span>
                 )}
               </div>
             )}
 
-            <div className="text-xs text-slate-400 mt-1">
+            <div className="text-[11px] text-slate-400 mt-0.5">
               {veiculo.marca} ({veiculo.ano})
             </div>
           </div>
         </div>
 
         <div className="flex flex-col items-end text-right">
-          <div className="flex items-center gap-1 mb-1">
+          <div className="flex items-center gap-1 mb-0.5">
             {onEditar && (
               <button
                 onClick={() => onEditar(veiculo)}
-                className="text-amber-400 hover:text-amber-300 p-1 rounded-lg hover:bg-amber-500/10 border border-amber-500/30 transition-colors cursor-pointer flex items-center gap-1 text-[10px] font-bold px-1.5"
+                className="text-amber-400 hover:text-amber-300 p-0.5 rounded-lg hover:bg-amber-500/10 border border-amber-500/30 transition-colors cursor-pointer flex items-center gap-1 text-[9px] font-bold px-1"
                 title="Editar Viatura"
               >
-                <Pencil className="w-3.5 h-3.5" />
+                <Pencil className="w-3 h-3" />
                 <span>Editar</span>
               </button>
             )}
             {onFechar && (
               <button
                 onClick={onFechar}
-                className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+                className="text-slate-400 hover:text-white p-0.5 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
                 title="Fechar painel da viatura"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
-          <span className="text-[10px] font-mono text-slate-500">
+          <span className="text-[9px] font-mono text-slate-500">
             {statusInfo.ultimaColetaTexto}
           </span>
-          <span className="text-xs font-mono text-slate-300">
+          <span className="text-[11px] font-mono text-slate-300">
             {veiculo.ultima_atualizacao}
           </span>
           {veiculo.precisao_gps && (
-            <span className="text-[9px] font-mono text-sky-400 bg-sky-950/60 px-1 rounded mt-0.5 border border-sky-800/40">
+            <span className="text-[8px] font-mono text-sky-400 bg-sky-950/60 px-1 rounded mt-0.5 border border-sky-800/40">
               ±{veiculo.precisao_gps}m precisão
             </span>
           )}
@@ -242,29 +242,29 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
       {/* Aviso de Permissão GPS se Rejeitada */}
       {gpsAviso && (
-        <div className="mt-2 p-2.5 bg-amber-500/15 border border-amber-500/40 rounded-xl text-amber-300 text-[11px] flex items-center justify-between gap-2">
+        <div className="mt-1.5 p-2 bg-amber-500/15 border border-amber-500/40 rounded-xl text-amber-300 text-[10px] flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5">
-            <AlertCircle className="w-4 h-4 flex-shrink-0 text-amber-400" />
+            <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-amber-400" />
             <span>Permissão de GPS necessária para rastreamento via celular. Ative a localização no navegador.</span>
           </div>
           {onFecharGpsAviso && (
             <button
               onClick={onFecharGpsAviso}
-              className="p-1 text-amber-400 hover:text-white rounded"
+              className="p-0.5 text-amber-400 hover:text-white rounded"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-3 h-3" />
             </button>
           )}
         </div>
       )}
 
-      {/* Condutor Atual Ativo com Miniatura Circular (36x36px) */}
-      <div className="flex items-center justify-between py-2 border-b border-slate-800/80 text-xs">
-        <div className="flex items-center gap-2.5 text-slate-300">
-          {/* Miniatura Circular do Condutor (36x36px com borda ciano/esmeralda) */}
+      {/* Condutor Atual Ativo com Miniatura Circular (28x28px) */}
+      <div className="flex items-center justify-between py-1.5 border-b border-slate-800/80 text-xs">
+        <div className="flex items-center gap-2 text-slate-300">
+          {/* Miniatura Circular do Condutor */}
           <div
             onClick={() => setLightbox({ tipo: 'condutor' })}
-            className="w-9 h-9 rounded-full overflow-hidden bg-slate-900 border-2 border-emerald-400/80 hover:border-cyan-400 transition-all cursor-pointer flex-shrink-0 flex items-center justify-center shadow-md group"
+            className="w-7 h-7 rounded-full overflow-hidden bg-slate-900 border border-emerald-400/80 hover:border-cyan-400 transition-all cursor-pointer flex-shrink-0 flex items-center justify-center shadow-md group"
             title="Clique para ampliar detalhes do condutor"
           >
             {condutorFoto ? (
@@ -274,28 +274,28 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
                 className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-emerald-600 to-teal-500 text-white font-extrabold text-xs shadow-inner select-none">
+              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-emerald-600 to-teal-500 text-white font-extrabold text-[10px] shadow-inner select-none">
                 {obterIniciais(veiculo.motorista_ativo_nome || motoristaAtivo?.nome || condutorNome)}
               </div>
             )}
           </div>
 
           <div>
-            <span className="text-[10px] text-slate-400 block font-medium">Condutor Atual:</span>
-            <span className="font-bold text-white flex items-center gap-1">
+            <span className="text-[9px] text-slate-400 block font-medium leading-tight">Condutor Atual:</span>
+            <span className="font-bold text-white text-xs flex items-center gap-1">
               {veiculo.motorista_ativo_nome ? (
                 <>
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span className="text-emerald-300">{veiculo.motorista_ativo_nome}</span>
+                  <span className="text-emerald-300 truncate max-w-[150px]">{veiculo.motorista_ativo_nome}</span>
                 </>
               ) : (
-                condutorNome
+                <span className="truncate max-w-[150px]">{condutorNome}</span>
               )}
             </span>
           </div>
         </div>
         {motoristaAtivo?.cnh_categoria && (
-          <span className="font-mono text-[11px] text-slate-500">
+          <span className="font-mono text-[10px] text-slate-500">
             CNH {motoristaAtivo.cnh_categoria}
           </span>
         )}
@@ -303,35 +303,35 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
       {/* DESTAQUE OPERACIONAL CONDUTOR (Exclusivamente Celular GPS Móvel) */}
       {isExclusivoCelular && (
-        <div className="mt-3 p-3 rounded-xl bg-gradient-to-r from-sky-950/60 to-slate-900 border border-sky-500/40 shadow-inner">
-          <div className="flex items-center justify-between text-[11px] font-bold text-sky-400 mb-2 pb-1 border-b border-sky-500/20">
+        <div className="p-2 rounded-xl bg-gradient-to-r from-sky-950/60 to-slate-900 border border-sky-500/40 shadow-inner">
+          <div className="flex items-center justify-between text-[10px] font-bold text-sky-400 mb-1.5 pb-1 border-b border-sky-500/20">
             <span className="flex items-center gap-1.5 uppercase tracking-wide">
-              <Smartphone className="w-3.5 h-3.5 text-sky-400" />
-              Telemetria Operacional (GPS Móvel)
+              <Smartphone className="w-3 h-3 text-sky-400" />
+              Telemetria Operacional
             </span>
-            <span className="text-[10px] bg-sky-500/20 text-sky-300 px-2 py-0.5 rounded-full border border-sky-500/30">
+            <span className="text-[9px] bg-sky-500/20 text-sky-300 px-1.5 py-0.2 rounded-full border border-sky-500/30">
               Modo Celular
             </span>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="grid grid-cols-3 gap-1.5 text-center">
             {/* Velocidade GPS com Destaque */}
-            <div className="bg-slate-950/80 p-2 rounded-lg border border-slate-800">
-              <span className="text-[9px] uppercase font-semibold text-slate-400 block mb-0.5">
+            <div className="bg-slate-950/80 p-1.5 rounded-lg border border-slate-800">
+              <span className="text-[8px] uppercase font-semibold text-slate-400 block mb-0.5">
                 Velocidade GPS
               </span>
-              <span className="text-base font-black font-mono text-white">
+              <span className="text-sm font-black font-mono text-white">
                 {veiculo.ultima_velocidade}{' '}
-                <span className="text-[10px] font-normal text-slate-400">km/h</span>
+                <span className="text-[9px] font-normal text-slate-400">km/h</span>
               </span>
             </div>
 
             {/* Status da Sessão (Em Turno) com Destaque */}
-            <div className="bg-slate-950/80 p-2 rounded-lg border border-slate-800">
-              <span className="text-[9px] uppercase font-semibold text-slate-400 block mb-0.5">
+            <div className="bg-slate-950/80 p-1.5 rounded-lg border border-slate-800">
+              <span className="text-[8px] uppercase font-semibold text-slate-400 block mb-0.5">
                 Status Sessão
               </span>
-              <span className={`text-[11px] font-bold block truncate ${
+              <span className={`text-[10px] font-bold block truncate ${
                 veiculo.status_operacional === 'em_transito'
                   ? 'text-emerald-400'
                   : veiculo.status_operacional === 'parado_ligado'
@@ -343,7 +343,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
                 {veiculo.status_operacional === 'em_transito'
                   ? '🟢 Em Turno'
                   : veiculo.status_operacional === 'parado_ligado'
-                  ? '🟡 Parado Ligado'
+                  ? '🟡 Parado Lig.'
                   : veiculo.status_operacional === 'disponivel'
                   ? '🔵 Disponível'
                   : '🔴 Desligado'}
@@ -351,11 +351,11 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
             </div>
 
             {/* Tempo Decorrido com Destaque */}
-            <div className="bg-slate-950/80 p-2 rounded-lg border border-slate-800">
-              <span className="text-[9px] uppercase font-semibold text-slate-400 block mb-0.5 flex items-center justify-center gap-1">
-                <Clock className="w-2.5 h-2.5 text-sky-400" /> Decorrido
+            <div className="bg-slate-950/80 p-1.5 rounded-lg border border-slate-800">
+              <span className="text-[8px] uppercase font-semibold text-slate-400 block mb-0.5 flex items-center justify-center gap-1">
+                <Clock className="w-2 h-2 text-sky-400" /> Decorrido
               </span>
-              <span className="text-[11px] font-bold font-mono text-cyan-300 block truncate">
+              <span className="text-[10px] font-bold font-mono text-cyan-300 block truncate">
                 {tempoDecorrido || (veiculo.motorista_ativo_id ? 'Em andamento' : '--')}
               </span>
             </div>
@@ -364,16 +364,16 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
       )}
 
       {/* SEÇÃO 1: Telemetria de Combustível (Consumo & Nível de Tanque) */}
-      <div className="grid grid-cols-2 gap-2.5 pt-3">
+      <div className="grid grid-cols-2 gap-1.5 pt-1">
         {/* ⛽ Consumo Instantâneo (km/L) */}
-        <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800" title={isExclusivoCelular ? tooltipOBD : undefined}>
+        <div className="bg-slate-900/90 p-2 rounded-xl border border-slate-800" title={isExclusivoCelular ? tooltipOBD : undefined}>
           <div className="flex items-center justify-between text-slate-400 text-[10px] mb-1">
             <span className="flex items-center gap-1 font-semibold uppercase text-cyan-400">
-              <Fuel className="w-3.5 h-3.5" /> Consumo (km/L)
+              <Fuel className="w-3 h-3" /> Consumo
             </span>
             {isExclusivoCelular ? (
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700" title={tooltipOBD}>
-                Requer OBD2
+              <span className="text-[8px] font-bold px-1 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700" title={tooltipOBD}>
+                OBD2
               </span>
             ) : (
               <span className="font-mono text-[9px] text-slate-400 capitalize">
@@ -381,14 +381,14 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
               </span>
             )}
           </div>
-          <div className="mt-1">
+          <div className="mt-0.5">
             {isExclusivoCelular ? (
-              <div className="flex items-center gap-1.5" title={tooltipOBD}>
-                <span className="font-mono text-base font-bold text-slate-500">--</span>
-                <span className="text-[10px] text-slate-400 italic">Requer OBD2</span>
+              <div className="flex items-center gap-1" title={tooltipOBD}>
+                <span className="font-mono text-xs font-bold text-slate-500">--</span>
+                <span className="text-[9px] text-slate-400 italic">Requer OBD2</span>
               </div>
             ) : (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs font-bold font-mono bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-lg text-xs font-bold font-mono bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
                 ⛽ {telemetria.texto_consumo}
               </span>
             )}
@@ -396,34 +396,34 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
         </div>
 
         {/* 🛢️ Nível do Tanque */}
-        <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800" title={isExclusivoCelular ? tooltipOBD : undefined}>
+        <div className="bg-slate-900/90 p-2 rounded-xl border border-slate-800" title={isExclusivoCelular ? tooltipOBD : undefined}>
           <div className="flex items-center justify-between text-slate-400 text-[10px] mb-1">
             <span className="flex items-center gap-1 font-semibold uppercase text-amber-400">
-              <Droplet className="w-3.5 h-3.5" /> Nível Tanque
+              <Droplet className="w-3 h-3" /> Nível Tanque
             </span>
             {isExclusivoCelular ? (
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700" title={tooltipOBD}>
-                Requer OBD2
+              <span className="text-[8px] font-bold px-1 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700" title={tooltipOBD}>
+                OBD2
               </span>
             ) : (
-              <span className="font-mono font-bold text-white text-[11px]">
+              <span className="font-mono font-bold text-white text-[10px]">
                 {telemetria.nivel_tanque_pct}%
               </span>
             )}
           </div>
           {isExclusivoCelular ? (
-            <div className="mt-1" title={tooltipOBD}>
-              <div className="flex items-center gap-1.5">
-                <span className="font-mono text-base font-bold text-slate-500">--</span>
-                <span className="text-[10px] text-slate-400 italic">Requer OBD2</span>
+            <div className="mt-0.5" title={tooltipOBD}>
+              <div className="flex items-center gap-1">
+                <span className="font-mono text-xs font-bold text-slate-500">--</span>
+                <span className="text-[9px] text-slate-400 italic">Requer OBD2</span>
               </div>
-              <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden mt-1.5">
+              <div className="w-full bg-slate-800 rounded-full h-1 overflow-hidden mt-1">
                 <div className="h-full bg-slate-700" style={{ width: '0%' }} />
               </div>
             </div>
           ) : (
             <>
-              <div className="w-full bg-slate-800 rounded-full h-2 overflow-hidden mt-2 border border-slate-700/60">
+              <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden mt-1 border border-slate-700/60">
                 <div
                   className={`h-full rounded-full transition-all duration-500 ${
                     telemetria.nivel_tanque_pct <= 15
@@ -435,8 +435,8 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
                   style={{ width: `${telemetria.nivel_tanque_pct}%` }}
                 />
               </div>
-              <div className="text-[9px] text-slate-500 mt-1 flex justify-between font-mono">
-                <span>Tanque: {telemetria.nivel_tanque_pct}%</span>
+              <div className="text-[8px] text-slate-500 mt-0.5 flex justify-between font-mono">
+                <span>{telemetria.nivel_tanque_pct}%</span>
               </div>
             </>
           )}
@@ -444,24 +444,24 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
       </div>
 
       {/* SEÇÃO 2: Sensores de Saúde do Motor & ECU */}
-      <div className="grid grid-cols-2 gap-2.5 pt-2.5">
+      <div className="grid grid-cols-2 gap-1.5 pt-1">
         {/* Velocidade GPS */}
-        <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800">
-          <div className="flex items-center justify-between text-slate-400 text-[10px] mb-1">
+        <div className="bg-slate-900/90 p-2 rounded-xl border border-slate-800">
+          <div className="flex items-center justify-between text-slate-400 text-[10px] mb-0.5">
             <span className="flex items-center gap-1 font-semibold uppercase">
-              <Gauge className="w-3.5 h-3.5 text-sky-400" /> Velocidade GPS
+              <Gauge className="w-3 h-3 text-sky-400" /> Velocidade
             </span>
             <span className="font-mono text-[9px] text-slate-500">km/h</span>
           </div>
-          <div className="text-xl font-black text-white font-mono">
+          <div className="text-base font-black text-white font-mono">
             {veiculo.ultima_velocidade}{' '}
-            <span className="text-xs font-normal text-slate-400">km/h</span>
+            <span className="text-[10px] font-normal text-slate-400">km/h</span>
           </div>
         </div>
 
         {/* 🌡️ Temperatura do Motor */}
         <div
-          className={`p-2.5 rounded-xl border transition-all ${
+          className={`p-2 rounded-xl border transition-all ${
             isExclusivoCelular
               ? 'bg-slate-900/90 border-slate-800'
               : telemetria.temperatura_status === 'critico'
@@ -472,10 +472,10 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
           }`}
           title={isExclusivoCelular ? tooltipOBD : undefined}
         >
-          <div className="flex items-center justify-between text-[10px] mb-1">
+          <div className="flex items-center justify-between text-[10px] mb-0.5">
             <span className="flex items-center gap-1 font-semibold uppercase text-slate-400">
               <Thermometer
-                className={`w-3.5 h-3.5 ${
+                className={`w-3 h-3 ${
                   isExclusivoCelular
                     ? 'text-slate-500'
                     : telemetria.temperatura_status === 'critico'
@@ -488,31 +488,31 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
               Temp. Motor
             </span>
             {isExclusivoCelular ? (
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700" title={tooltipOBD}>
-                Requer OBD2
+              <span className="text-[8px] font-bold px-1 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700" title={tooltipOBD}>
+                OBD2
               </span>
             ) : telemetria.temperatura_status === 'critico' ? (
-              <span className="text-[9px] font-black uppercase text-red-400 bg-red-900/60 px-1 rounded animate-pulse">
-                Superaquecimento
+              <span className="text-[8px] font-black uppercase text-red-400 bg-red-900/60 px-1 rounded animate-pulse">
+                Crítico
               </span>
             ) : telemetria.temperatura_status === 'alerta' ? (
-              <span className="text-[9px] font-bold uppercase text-amber-400 bg-amber-900/40 px-1 rounded">
-                Atenção
+              <span className="text-[8px] font-bold uppercase text-amber-400 bg-amber-900/40 px-1 rounded">
+                Alerta
               </span>
             ) : (
-              <span className="text-[9px] font-bold uppercase text-emerald-400 bg-emerald-950/60 px-1 rounded">
+              <span className="text-[8px] font-bold uppercase text-emerald-400 bg-emerald-950/60 px-1 rounded">
                 Normal
               </span>
             )}
           </div>
           {isExclusivoCelular ? (
-            <div className="flex items-center gap-1.5 mt-1" title={tooltipOBD}>
-              <span className="font-mono text-base font-bold text-slate-500">--</span>
-              <span className="text-[10px] text-slate-400 italic">Requer OBD2</span>
+            <div className="flex items-center gap-1 mt-0.5" title={tooltipOBD}>
+              <span className="font-mono text-xs font-bold text-slate-500">--</span>
+              <span className="text-[9px] text-slate-400 italic">Requer OBD2</span>
             </div>
           ) : (
             <div
-              className={`text-xl font-black font-mono ${
+              className={`text-base font-black font-mono ${
                 telemetria.temperatura_status === 'critico'
                   ? 'text-red-400'
                   : telemetria.temperatura_status === 'alerta'
@@ -521,57 +521,57 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
               }`}
             >
               {telemetria.temperatura_motor}{' '}
-              <span className="text-xs font-normal">°C</span>
+              <span className="text-[10px] font-normal">°C</span>
             </div>
           )}
         </div>
 
         {/* 🔋 Bateria / Alternador (V) */}
-        <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800" title={isExclusivoCelular ? tooltipOBD : undefined}>
-          <div className="flex items-center justify-between text-slate-400 text-[10px] mb-1">
+        <div className="bg-slate-900/90 p-2 rounded-xl border border-slate-800" title={isExclusivoCelular ? tooltipOBD : undefined}>
+          <div className="flex items-center justify-between text-slate-400 text-[10px] mb-0.5">
             <span className="flex items-center gap-1 font-semibold uppercase">
-              <BatteryCharging className="w-3.5 h-3.5 text-amber-400" /> Tensão Bateria
+              <BatteryCharging className="w-3 h-3 text-amber-400" /> Tensão
             </span>
             {isExclusivoCelular ? (
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700" title={tooltipOBD}>
-                Requer OBD2
+              <span className="text-[8px] font-bold px-1 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700" title={tooltipOBD}>
+                OBD2
               </span>
             ) : (
               <span className="font-mono text-[9px] text-slate-500">Volts</span>
             )}
           </div>
           {isExclusivoCelular ? (
-            <div className="flex items-center gap-1.5 mt-1" title={tooltipOBD}>
-              <span className="font-mono text-base font-bold text-slate-500">--</span>
-              <span className="text-[10px] text-slate-400 italic">Requer OBD2</span>
+            <div className="flex items-center gap-1 mt-0.5" title={tooltipOBD}>
+              <span className="font-mono text-xs font-bold text-slate-500">--</span>
+              <span className="text-[9px] text-slate-400 italic">Requer OBD2</span>
             </div>
           ) : (
-            <div className="text-xl font-black text-white font-mono">
+            <div className="text-base font-black text-white font-mono">
               {telemetria.tensao_v.toFixed(1)}{' '}
-              <span className="text-xs font-normal text-slate-400">V</span>
+              <span className="text-[10px] font-normal text-slate-400">V</span>
             </div>
           )}
         </div>
 
         {/* Status da Ignição & RPM */}
-        <div className="bg-slate-900/90 p-2.5 rounded-xl border border-slate-800" title={isExclusivoCelular ? tooltipOBD : undefined}>
-          <div className="flex items-center justify-between text-slate-400 text-[10px] mb-1">
+        <div className="bg-slate-900/90 p-2 rounded-xl border border-slate-800" title={isExclusivoCelular ? tooltipOBD : undefined}>
+          <div className="flex items-center justify-between text-slate-400 text-[10px] mb-0.5">
             <span className="flex items-center gap-1 font-semibold uppercase">
-              <Key className="w-3.5 h-3.5 text-purple-400" /> Ignição
+              <Key className="w-3 h-3 text-purple-400" /> Ignição
             </span>
-            <span className="font-mono text-[10px] text-slate-500">
-              {isExclusivoCelular ? 'Requer OBD2' : `${telemetria.rpm} rpm`}
+            <span className="font-mono text-[9px] text-slate-500">
+              {isExclusivoCelular ? 'OBD2' : `${telemetria.rpm} rpm`}
             </span>
           </div>
           <div className="flex items-center gap-1.5 mt-0.5">
             <span
-              className={`w-2.5 h-2.5 rounded-full ${
+              className={`w-2 h-2 rounded-full ${
                 (veiculo.status_operacional === 'em_transito' || veiculo.status_operacional === 'parado_ligado' || veiculo.ultima_ignicao)
                   ? 'bg-emerald-400 shadow-sm shadow-emerald-400'
                   : 'bg-slate-600'
               }`}
             />
-            <span className="text-sm font-bold text-white uppercase">
+            <span className="text-xs font-bold text-white uppercase">
               {(veiculo.status_operacional === 'em_transito' || veiculo.status_operacional === 'parado_ligado' || veiculo.ultima_ignicao) ? 'Ligada' : 'Desligada'}
             </span>
           </div>
@@ -579,9 +579,9 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
       </div>
 
       {/* Rumo e Odômetro */}
-      <div className="flex items-center justify-between pt-3 mt-1 border-t border-slate-800/80 text-[11px] text-slate-400">
+      <div className="flex items-center justify-between pt-1.5 mt-0.5 border-t border-slate-800/80 text-[10px] text-slate-400">
         <span className="flex items-center gap-1">
-          <Compass className="w-3.5 h-3.5 text-slate-500" />
+          <Compass className="w-3 h-3 text-slate-500" />
           Rumo: <strong className="text-slate-200">{veiculo.ultimo_rumo}°</strong>
         </span>
         <span>
@@ -590,56 +590,56 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
       </div>
 
       {/* Painel Operacional de Turno & Condução */}
-      <div className="mt-3 pt-2.5 border-t border-slate-800/90 flex items-center justify-between gap-2">
+      <div className="mt-1.5 pt-1.5 border-t border-slate-800/90 flex items-center justify-between gap-1.5">
         {isEmConducao || veiculo.motorista_ativo_id ? (
-          <div className="flex items-center justify-between w-full bg-emerald-950/40 p-2.5 rounded-xl border border-emerald-500/30">
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+          <div className="flex items-center justify-between w-full bg-emerald-950/40 p-2 rounded-xl border border-emerald-500/30">
+            <div className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
               <div>
-                <span className="text-[11px] font-bold text-emerald-300 block">
+                <span className="text-[10px] font-bold text-emerald-300 block">
                   {statusInfo.badgeFonte} Ativo
                 </span>
-                <span className="text-[9px] text-emerald-400/80">
+                <span className="text-[8px] text-emerald-400/80">
                   {veiculo.motorista_ativo_nome ? `Condutor: ${veiculo.motorista_ativo_nome}` : `Sessão: ${usuarioNome || 'Ativa'}`}
-                  {queueLength > 0 ? ` • Fila: ${queueLength} ponto(s)` : ' • Sincronizado'}
+                  {queueLength > 0 ? ` • Fila: ${queueLength}` : ' • Sincronizado'}
                 </span>
               </div>
             </div>
             {onFinalizarTurno && (
               <button
                 onClick={() => onFinalizarTurno(veiculo.id)}
-                className="px-2.5 py-1.5 text-[10px] font-bold text-rose-300 hover:text-white bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 rounded-lg cursor-pointer flex items-center gap-1 transition-colors"
+                className="px-2 py-1 text-[9px] font-bold text-rose-300 hover:text-white bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 rounded-lg cursor-pointer flex items-center gap-1 transition-colors"
               >
-                <LogOut className="w-3 h-3" />
+                <LogOut className="w-2.5 h-2.5" />
                 <span>Liberar Viatura</span>
               </button>
             )}
           </div>
         ) : (
-          <div className="flex items-center justify-between w-full bg-slate-900/60 p-2 rounded-xl border border-slate-800">
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+          <div className="flex items-center justify-between w-full bg-slate-900/60 p-1.5 rounded-xl border border-slate-800">
+            <div className="flex items-center gap-1 text-[10px] text-slate-400">
               {veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? (
-                <Bluetooth className="w-3.5 h-3.5 text-blue-400" />
+                <Bluetooth className="w-3 h-3 text-blue-400" />
               ) : (
-                <Smartphone className="w-3.5 h-3.5 text-sky-400" />
+                <Smartphone className="w-3 h-3 text-sky-400" />
               )}
-              <span className="text-slate-300 font-medium">Turno / Condução:</span>
+              <span className="text-slate-300 font-medium">Turno:</span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               {onAssumirTurno && (
                 <button
                   onClick={() => onAssumirTurno(veiculo.id)}
-                  className="px-2.5 py-1 text-[10px] font-bold text-sky-300 hover:text-white bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/30 rounded-lg transition-colors cursor-pointer flex items-center gap-1"
+                  className="px-2 py-0.5 text-[9px] font-bold text-sky-300 hover:text-white bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/30 rounded-lg transition-colors cursor-pointer flex items-center gap-1"
                 >
-                  <Play className="w-3 h-3 fill-current" />
-                  <span>Assumir Viatura</span>
+                  <Play className="w-2.5 h-2.5 fill-current" />
+                  <span>Assumir</span>
                 </button>
               )}
               {onInjetarPontoTeste && (
                 <button
                   onClick={() => onInjetarPontoTeste(veiculo.id)}
                   title="Injeta coordenada teste no dispositivo para validação offline e sincronização D1"
-                  className="px-2 py-1 text-[10px] font-semibold text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700 cursor-pointer"
+                  className="px-1.5 py-0.5 text-[9px] font-semibold text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700 cursor-pointer"
                 >
                   + Ponto
                 </button>

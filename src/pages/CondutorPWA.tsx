@@ -150,6 +150,9 @@ export const CondutorPWA: React.FC = () => {
 
     try {
       sincronizandoFilaRef.current = true;
+      // Dispara também a sincronização interna do gpsTrackerService se houver fila em memória
+      await gpsTrackerService.sincronizarFila().catch(() => {});
+
       const pontosPendentes = await telemetriaQueue.obterPontosPendentes(50);
       if (pontosPendentes.length > 0) {
         console.log(`[CondutorPWA] Descarregando lote de ${pontosPendentes.length} posições offline no D1...`);
@@ -422,25 +425,25 @@ export const CondutorPWA: React.FC = () => {
           }
         }
 
-        // Garante envio de telemetria da viatura para o CCO a cada 3 a 4 segundos (ou quando gravar histórico)
+        // Garante envio de telemetria da viatura para o CCO a cada 3 a 4 segundos (ou quando gravar histórico / em movimento)
         const tempoDesdeUltimoEnvio = agora - (ultimoEnvioD1TimeRef.current || 0);
-        const deveEnviarD1 = deveGravarHistorico || (tempoDesdeUltimoEnvio >= 3500);
+        const deveEnviarD1 = deveGravarHistorico || (velKmH >= 2) || (tempoDesdeUltimoEnvio >= 3500);
 
         if (deveEnviarD1) {
           ultimoEnvioD1TimeRef.current = agora;
-          if (deveGravarHistorico) {
+          if (deveGravarHistorico || velKmH >= 2) {
             ultimaGravacaoHistoricoTimeRef.current = agora;
             ultimaPosicaoGravadaRef.current = { lat: latitude, lng: longitude };
             ultimoHeadingGravadoRef.current = heading || 0;
           }
 
           // Executa I/O com BUFFER OFFLINE OBRIGATÓRIO (IndexedDB):
-          // Salva imediatamente na fila local antes de tentar rede para não perder pontos se 4G cair ou tela escurecer
+          // Toda coordenada em movimento (velKmH >= 2) ou com histórico deve ser salva imediatamente no IndexedDB
           Promise.resolve().then(async () => {
             const pontoFilaId = `${veiculoAtivo.id}-${sessaoAtiva.id}-${agora}-${Math.random().toString(36).substr(2, 5)}`;
             let pontoOfflineCriado: PontoOfflineFila | null = null;
 
-            if (deveGravarHistorico) {
+            if (deveGravarHistorico || velKmH >= 2) {
               pontoOfflineCriado = {
                 id: pontoFilaId,
                 veiculo_id: veiculoAtivo.id,
@@ -459,7 +462,7 @@ export const CondutorPWA: React.FC = () => {
                 fonte_dado: 'celular',
                 tentativas: 0
               };
-              // Persistência segura prévia no IndexedDB
+              // Persistência segura prévia no IndexedDB antes de qualquer chamada de rede
               await telemetriaQueue.enfileirarPonto(pontoOfflineCriado);
             }
 

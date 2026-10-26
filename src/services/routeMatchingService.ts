@@ -117,7 +117,7 @@ export class RouteMatchingService {
         continue;
       }
 
-      // 3. Salto de satélite fisicamente impossível (> 135 km/h calculado)
+      // 3. Salto de satélite fisicamente impossível (> 195 km/h calculado)
       const tAtual = parseTimestampMs(p.data_hora_gps || p.data_hora);
       const tAnt = parseTimestampMs(anterior.data_hora_gps || anterior.data_hora);
 
@@ -125,8 +125,8 @@ export class RouteMatchingService {
         const deltaSegundos = (tAtual - tAnt) / 1000;
         if (deltaSegundos > 0) {
           const velCalculadaKmh = (distMetros / deltaSegundos) * 3.6;
-          if (velCalculadaKmh > 135) {
-            // Salto irreal, desconsidera coordenada aberrante
+          if (velCalculadaKmh > 195) {
+            // Salto irreal, desconsidera coordenada aberrante acima de 195 km/h
             continue;
           }
         }
@@ -174,8 +174,8 @@ export class RouteMatchingService {
       const sessAnt = anterior.sessao_id ? String(anterior.sessao_id).trim() : '';
       const sessAtu = p.sessao_id ? String(p.sessao_id).trim() : '';
       const mudouSessao = (sessAnt !== '' || sessAtu !== '') && sessAnt !== sessAtu;
-      const lacunaTempo = deltaSegundos > 60;
-      const lacunaDistancia = distMetros > 250;
+      const lacunaTempo = deltaSegundos > 180;
+      const lacunaDistancia = distMetros > 1500;
 
       if (mudouSessao || lacunaTempo || lacunaDistancia) {
         if (segmentoAtual.length > 0) {
@@ -415,11 +415,11 @@ export class RouteMatchingService {
         const deltaSec = (t2 - t1) / 1000;
         const vel = Number(p2.velocidade) || 0;
 
-        // Se intervalo for muito longo (> 60s) ou salto brusco (> 250m), desconsidera salto entre corridas/pausas
-        if (deltaSec > 60 || distEntrePontos > 250) {
-          tempoSemSinalSec += Math.min(deltaSec, 60); // Limita teto de ruído
+        // Se intervalo for muito longo (> 180s) ou salto brusco (> 1500m), desconsidera salto entre corridas/pausas
+        if (deltaSec > 180 || distEntrePontos > 1500) {
+          tempoSemSinalSec += Math.min(deltaSec, 180); // Limita teto de ruído
         } else {
-          distMetros += distEntrePontos;
+          distMetros += distEntrePontos; // Soma a distância contínua da rodovia
           // Só conta tempo parado se estiver dentro da sessão operacional e não em salto de teletransporte
           if (vel < 2) {
             tempoParadoSec += deltaSec;
@@ -442,13 +442,13 @@ export class RouteMatchingService {
 
   /**
    * Calcula a Velocidade Máxima Real filtrando saltos absurdos e picos isolados.
-   * - Descarta qualquer salto com intervalo superior a 60s ou velocidade > 100 km/h calculada por teletransporte.
+   * - Permite velocidades registradas de rodovia de até 190 km/h.
    * - Aplica média móvel de 3 pontos consecutivos antes de atribuir o pico.
    */
   public static calcularVelocidadeMaximaFiltrada(pontos: HistoricoPosicao[]): number {
     if (!pontos || pontos.length === 0) return 0;
 
-    // Filtra pontos descartando transições entre sessões diferentes ou lacunas > 60s
+    // Filtra pontos descartando transições entre sessões diferentes ou lacunas > 180s
     const velocidadesValidas: number[] = [];
 
     for (let i = 0; i < pontos.length; i++) {
@@ -462,8 +462,8 @@ export class RouteMatchingService {
         const tAtual = parseTimestampMs(p.data_hora_gps || p.data_hora);
         const deltaSegundos = (!isNaN(tAnt) && !isNaN(tAtual)) ? (tAtual - tAnt) / 1000 : 0;
 
-        // Se mudou de sessão ou houve salto de tempo > 60s, não herda aceleração de salto
-        if (mudouSessao || deltaSegundos > 60) {
+        // Se mudou de sessão ou houve salto de tempo > 180s, não herda aceleração de salto
+        if (mudouSessao || deltaSegundos > 180) {
           velPonto = Math.min(velPonto, 30); // Limita transição
         } else if (deltaSegundos > 0) {
           const distM = calcularDistanciaMetros(
@@ -473,14 +473,14 @@ export class RouteMatchingService {
             Number(p.longitude)
           );
           const velCalculadaKmh = (distM / deltaSegundos) * 3.6;
-          // Se o salto de posição calculada for > 100 km/h descartamos como ruído de GPS
-          if (velCalculadaKmh > 100 && velPonto > 100) {
+          // Se o salto de posição calculada for > 195 km/h descartamos como ruído de GPS
+          if (velCalculadaKmh > 195 && velPonto > 195) {
             continue;
           }
         }
       }
 
-      if (velPonto <= 100) {
+      if (velPonto <= 190) {
         velocidadesValidas.push(velPonto);
       }
     }
@@ -494,12 +494,12 @@ export class RouteMatchingService {
     let maxMediaMovel = 0;
     for (let i = 1; i < velocidadesValidas.length - 1; i++) {
       const media3 = (velocidadesValidas[i - 1] + velocidadesValidas[i] + velocidadesValidas[i + 1]) / 3;
-      if (media3 > maxMediaMovel && media3 <= 100) {
+      if (media3 > maxMediaMovel && media3 <= 190) {
         maxMediaMovel = media3;
       }
     }
 
-    // Se a média móvel for representativa, usa ela, senão pega o maior valor válido até 100 km/h
+    // Se a média móvel for representativa, usa ela, senão pega o maior valor válido até 190 km/h
     return Math.round(maxMediaMovel > 0 ? maxMediaMovel : Math.max(...velocidadesValidas));
   }
 }
