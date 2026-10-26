@@ -2357,15 +2357,16 @@ export class D1ApiClient {
         );
         const sql = `
           INSERT INTO sessoes_viatura (
-            id, tenant_id, veiculo_id, motorista_id, origem_rastreamento, iniciado_em, status,
+            id, tenant_id, veiculo_id, motorista_id, device_uuid, origem_rastreamento, iniciado_em, status,
             origem_nome, origem_lat, origem_lng, km_inicial, expurgo_status, criado_em
-          ) VALUES (?, ?, ?, ?, ?, datetime('now'), 'ativo', ?, ?, ?, ?, 'pendente', datetime('now'));
+          ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), 'ativo', ?, ?, ?, ?, 'pendente', datetime('now'));
         `;
         await this.executeD1Http(sql, [
           sessao.id,
           sessao.tenant_id,
           sessao.veiculo_id,
-          sessao.motorista_id,
+          sessao.motorista_id || null,
+          sessao.device_uuid || 'PWA-CONDUTOR',
           sessao.origem_rastreamento || 'celular',
           sessao.origem_nome || null,
           sessao.origem_lat || null,

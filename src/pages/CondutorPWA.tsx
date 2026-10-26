@@ -979,6 +979,7 @@ export const CondutorPWA: React.FC = () => {
         origem_lat: lat,
         origem_lng: lng,
         km_inicial: veiculo.odometro_km || 0,
+        device_uuid: gpsTrackerService.getState().deviceUuid || 'PWA-CONDUTOR',
         criado_em: new Date().toISOString()
       };
 
