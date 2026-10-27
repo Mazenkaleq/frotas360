@@ -238,22 +238,33 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
         </div>
 
         {/* Rodapé com Ações (print:hidden) */}
-        <div className="flex items-center justify-end gap-2.5 px-6 py-4 border-t border-slate-800 bg-slate-950/60 print:hidden">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-white bg-slate-800/60 hover:bg-slate-800 border border-slate-700 rounded-xl transition"
+        <div className="flex items-center justify-between px-6 py-4 border-t border-slate-800 bg-slate-950/60 print:hidden">
+          <a
+            href={typeof window !== 'undefined' ? `${window.location.origin}/download/frotas360.apk` : 'https://frotas360.vercel.app/download/frotas360.apk'}
+            download="frotas360.apk"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border border-teal-500/30 font-bold transition shadow-sm"
+            title="Baixar APK Android para conexão com scanner Bluetooth Serial SPP"
           >
-            Fechar
-          </button>
-          <button
-            type="button"
-            onClick={handleImprimir}
-            className="inline-flex items-center gap-2 px-5 py-2 text-xs font-bold text-white bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 rounded-xl shadow-lg shadow-cyan-900/30 transition transform active:scale-95"
-          >
-            <Printer className="w-4 h-4" />
-            <span>Imprimir Adesivo da Viatura</span>
-          </button>
+            <span>🤖 Baixar APK Android (Bluetooth Serial)</span>
+          </a>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-semibold text-slate-400 hover:text-white bg-slate-800/60 hover:bg-slate-800 border border-slate-700 rounded-xl transition"
+            >
+              Fechar
+            </button>
+            <button
+              type="button"
+              onClick={handleImprimir}
+              className="inline-flex items-center gap-2 px-5 py-2 text-xs font-bold text-white bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 rounded-xl shadow-lg shadow-cyan-900/30 transition transform active:scale-95"
+            >
+              <Printer className="w-4 h-4" />
+              <span>Imprimir Adesivo da Viatura</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

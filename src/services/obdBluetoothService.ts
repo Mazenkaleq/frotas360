@@ -118,9 +118,29 @@ class ObdBluetoothService {
    * No navegador web (PWA): Web Bluetooth API (BLE 4.0/5.0)
    */
   public async conectar(): Promise<boolean> {
-    if (this.isNativeAndroid()) {
-      return this.conectarNativoSPP();
+    const isNative = Capacitor.isNativePlatform();
+    console.log('[OBD] Plataforma nativa detectada?', isNative);
+
+    if (isNative) {
+      // FLUXO ESTRITAMENTE NATIVO (APK ANDROID COM ELM327 MINI AZUL)
+      return this.conectarNativoSerial();
     }
+
+    // Se não for nativo, cai no Web Bluetooth BLE com aviso
+    return this.conectarWebBle();
+  }
+
+  /**
+   * Alias explícito para conectarNativoSPP
+   */
+  public async conectarNativoSerial(): Promise<boolean> {
+    return this.conectarNativoSPP();
+  }
+
+  /**
+   * Alias explícito para conectarWebBLE
+   */
+  public async conectarWebBle(): Promise<boolean> {
     return this.conectarWebBLE();
   }
 

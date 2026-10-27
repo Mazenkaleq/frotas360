@@ -10,7 +10,10 @@ import {
   ShieldCheck, 
   User, 
   CreditCard,
-  Building
+  Building,
+  Download,
+  QrCode as QrCodeIcon,
+  Cpu
 } from 'lucide-react';
 import { Motorista } from '../types';
 import { useStore } from '../store/useStore';
@@ -29,35 +32,38 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const { tenantAtivo, tenantAtual, departamentos } = useStore();
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
   const [copiado, setCopiado] = useState(false);
+  const [modoQr, setModoQr] = useState<'pwa' | 'apk'>('pwa');
 
   const activeTenant = tenantAtivo || tenantAtual;
   const token = motorista?.token_acesso || '';
-  const urlAcesso = typeof window !== 'undefined' 
-    ? `${window.location.origin}/condutor?token=${motorista?.token_acesso || ''}`
-    : `https://frotas360.com/condutor?token=${motorista?.token_acesso || ''}`;
+  
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://frotas360.vercel.app';
+  const urlAcessoPwa = `${origin}/condutor?token=${motorista?.token_acesso || ''}`;
+  const urlDownloadApk = `${origin}/download/frotas360.apk`;
+  const urlAtual = modoQr === 'apk' ? urlDownloadApk : urlAcessoPwa;
 
   const depto = departamentos.find(d => String(d.id) === String(motorista?.departamento_id));
 
   useEffect(() => {
-    if (isOpen && motorista && token) {
-      QRCode.toDataURL(urlAcesso, {
+    if (isOpen && motorista) {
+      QRCode.toDataURL(urlAtual, {
         width: 320,
         margin: 2,
         color: {
-          dark: '#090d16',
+          dark: modoQr === 'apk' ? '#042f2e' : '#090d16',
           light: '#ffffff'
         }
       })
       .then(url => setQrCodeDataUrl(url))
       .catch(err => console.error('Erro ao gerar QR Code do motorista:', err));
     }
-  }, [isOpen, motorista, token, urlAcesso]);
+  }, [isOpen, motorista, token, urlAtual, modoQr]);
 
   if (!isOpen || !motorista) return null;
 
   const handleCopiarLink = async () => {
     try {
-      await navigator.clipboard.writeText(urlAcesso);
+      await navigator.clipboard.writeText(urlAtual);
       setCopiado(true);
       setTimeout(() => setCopiado(false), 2500);
     } catch (e) {
@@ -94,6 +100,46 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
           </button>
         </div>
 
+        {/* Alternador de Modo QR Code (print:hidden) */}
+        <div className="px-6 pt-3 pb-1 bg-slate-950/40 border-b border-slate-800/80 flex items-center justify-between gap-3 print:hidden">
+          <div className="flex items-center gap-1.5 p-1 bg-slate-900 rounded-xl border border-slate-800 text-xs">
+            <button
+              type="button"
+              onClick={() => setModoQr('pwa')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition ${
+                modoQr === 'pwa'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <QrCodeIcon className="w-3.5 h-3.5" />
+              <span>Acesso PWA (Web)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setModoQr('apk')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition ${
+                modoQr === 'apk'
+                  ? 'bg-teal-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5" />
+              <span>Instalação APK Nativo</span>
+            </button>
+          </div>
+
+          <a
+            href={urlDownloadApk}
+            download="frotas360.apk"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-bold transition shrink-0"
+            title="Download direto do arquivo frotas360.apk"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Baixar APK (SPP)</span>
+          </a>
+        </div>
+
         {/* Conteúdo Imprimível do Crachá */}
         <div className="p-6 overflow-y-auto space-y-5 print:p-0">
           <div 
@@ -127,7 +173,7 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
                 {qrCodeDataUrl ? (
                   <img 
                     src={qrCodeDataUrl} 
-                    alt={`QR Code de acesso para ${motorista.nome}`}
+                    alt={`QR Code para ${motorista.nome}`}
                     className="w-56 h-56 object-contain"
                   />
                 ) : (
@@ -137,7 +183,11 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
                 )}
               </div>
               <p className="mt-2.5 text-xs text-center text-slate-500 font-medium">
-                Aponte a câmera para abrir o <strong className="text-slate-800">PWA do Condutor</strong>
+                {modoQr === 'apk' ? (
+                  <span>Aponte a câmera para <strong className="text-teal-700">Baixar o APK Android Nativo</strong> (OBD2 Bluetooth Serial)</span>
+                ) : (
+                  <span>Aponte a câmera para abrir o <strong className="text-slate-800">PWA do Condutor</strong></span>
+                )}
               </p>
             </div>
 
@@ -179,12 +229,21 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
 
           {/* Link direto e instruções (print:hidden) */}
           <div className="bg-slate-800/80 rounded-xl p-3.5 border border-slate-700/60 space-y-2 print:hidden">
-            <span className="text-[11px] font-medium text-slate-400">Link Direto de Acesso Rápido:</span>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-slate-400">
+                {modoQr === 'apk' ? 'Link Direto de Download do APK:' : 'Link Direto de Acesso Rápido:'}
+              </span>
+              {modoQr === 'apk' && (
+                <span className="text-[10px] text-teal-400 font-semibold bg-teal-500/10 px-2 py-0.5 rounded border border-teal-500/20">
+                  Android 8.0+ • SPP Clássico
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <input
                 type="text"
                 readOnly
-                value={urlAcesso}
+                value={urlAtual}
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-300 font-mono select-all focus:outline-none"
               />
               <button
@@ -201,15 +260,27 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
 
         {/* Rodapé com Ações (print:hidden) */}
         <div className="flex items-center justify-between px-6 py-4 border-t border-slate-800 bg-slate-950/60 print:hidden">
-          <a
-            href={urlAcesso}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300 font-medium"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>Testar no Navegador</span>
-          </a>
+          <div className="flex items-center gap-2">
+            <a
+              href={urlDownloadApk}
+              download="frotas360.apk"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border border-teal-500/30 font-bold transition shadow-sm"
+              title="Baixar APK Android para scanner Bluetooth Clássico"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Baixar APK Android (Bluetooth Serial)</span>
+            </a>
+
+            <a
+              href={urlAcessoPwa}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hidden md:inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white px-2 py-2"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>PWA Web</span>
+            </a>
+          </div>
 
           <div className="flex items-center gap-2.5">
             <button

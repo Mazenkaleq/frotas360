@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { Html5Qrcode } from 'html5-qrcode';
 import { 
   Camera, 
@@ -1297,22 +1298,51 @@ export const CondutorPWA: React.FC = () => {
   // ZERO textboxes manuais, ZERO botões fictícios (GCM/SAMU)
   if (!motorista) {
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between p-6 max-w-md mx-auto">
-        <div className="pt-10 text-center space-y-4">
-          <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-black text-3xl flex items-center justify-center mx-auto shadow-2xl shadow-emerald-950/50 border border-emerald-400/30">
-            F360
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between max-w-md mx-auto relative border-x border-slate-900 shadow-2xl">
+        {/* Banner de download do APK para usuários web */}
+        {!Capacitor.isNativePlatform() && (
+          <div className="bg-gradient-to-r from-amber-600 via-orange-600 to-amber-700 p-2.5 px-4 text-center sticky top-0 z-40 shadow-lg border-b border-amber-500/30">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
+              <div className="text-left">
+                <p className="text-[11px] font-bold text-white leading-tight">
+                  Para conectar leitores OBD2 Bluetooth Clássicos (SPP/PIN 1234), utilize o Aplicativo Nativo.
+                </p>
+              </div>
+              <a
+                href="/download/frotas360.apk"
+                download="frotas360.apk"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white text-slate-950 hover:bg-slate-100 rounded-xl font-black text-xs uppercase tracking-wide shadow-md transition shrink-0 active:scale-95"
+              >
+                <Download className="w-3.5 h-3.5 text-amber-600" />
+                <span>Baixar e Instalar APK</span>
+              </a>
+            </div>
           </div>
-          <div>
-            <h1 className="text-2xl font-black tracking-tight text-white uppercase">
-              Frotas 360 Condutor
-            </h1>
-            <p className="text-xs text-slate-400 mt-1">
-              {activeTenant?.nome_fantasia || activeTenant?.razao_social || activeTenant?.nome || 'Gestão Integrada de Frotas'}
-            </p>
-          </div>
-        </div>
+        )}
 
-        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-6 my-auto text-center">
+        <div className="p-6 flex flex-col justify-between flex-1">
+          <div className="pt-6 text-center space-y-4">
+            <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-black text-3xl flex items-center justify-center mx-auto shadow-2xl shadow-emerald-950/50 border border-emerald-400/30">
+              F360
+            </div>
+            <div>
+              <div className="flex items-center justify-center gap-2">
+                <h1 className="text-2xl font-black tracking-tight text-white uppercase">
+                  Frotas 360 Condutor
+                </h1>
+                {Capacitor.isNativePlatform() && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold text-[10px]">
+                    🤖 APK Nativo
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                {activeTenant?.nome_fantasia || activeTenant?.razao_social || activeTenant?.nome || 'Gestão Integrada de Frotas'}
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-6 my-auto text-center">
           <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto">
             <UserCheck className="w-7 h-7" />
           </div>
@@ -1390,6 +1420,7 @@ export const CondutorPWA: React.FC = () => {
             </div>
           </div>
         )}
+        </div>
       </div>
     );
   }
@@ -1401,21 +1432,28 @@ export const CondutorPWA: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between max-w-md mx-auto border-x border-slate-900 shadow-2xl relative">
       {/* ============================================================== */}
-      {/* BOTÃO DESTACADO DE INSTALAÇÃO PWA (QUANDO NÃO STANDALONE)       */}
+      {/* BANNER FIXO NO TOPO: AVISO E DOWNLOAD DO APK NATIVO (SE WEB)   */}
       {/* ============================================================== */}
-      {!isStandalone && (
-        <div className="bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 p-2.5 px-4 text-center sticky top-0 z-40 shadow-lg">
-          <button
-            onClick={handleInstalarPwa}
-            className="w-full flex items-center justify-center gap-2 text-white font-black text-xs uppercase tracking-wide cursor-pointer active:scale-98 transition py-1"
-          >
-            <Smartphone className="w-4 h-4 animate-bounce" />
-            <span>📲 Instalar Aplicativo no Telemóvel</span>
-          </button>
+      {!Capacitor.isNativePlatform() && (
+        <div className="bg-gradient-to-r from-amber-600 via-orange-600 to-amber-700 p-2.5 px-4 text-center sticky top-0 z-40 shadow-lg border-b border-amber-500/30">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
+            <div className="text-left">
+              <p className="text-[11px] font-bold text-white leading-tight">
+                Para conectar leitores OBD2 Bluetooth Clássicos (SPP/PIN 1234), utilize o Aplicativo Nativo.
+              </p>
+            </div>
+            <a
+              href="/download/frotas360.apk"
+              download="frotas360.apk"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white text-slate-950 hover:bg-slate-100 rounded-xl font-black text-xs uppercase tracking-wide shadow-md transition shrink-0 active:scale-95"
+            >
+              <Download className="w-3.5 h-3.5 text-amber-600" />
+              <span>Baixar e Instalar APK do Frotas 360</span>
+            </a>
+          </div>
         </div>
       )}
 
-      {/* ============================================================== */}
       {/* CABEÇALHO: LOGO DA ENTIDADE, NOME DO CONDUTOR E SECRETARIA     */}
       {/* ============================================================== */}
       <header className="bg-slate-900/95 border-b border-slate-800/80 p-4 sticky top-0 z-30 backdrop-blur-md">
@@ -1466,6 +1504,22 @@ export const CondutorPWA: React.FC = () => {
               )}
               <span>{trackerState.isOnline ? 'Online D1' : 'Offline'}</span>
             </span>
+
+            {/* Indicador de Ambiente Nativo APK (SPP) vs Web PWA (BLE) */}
+            {Capacitor.isNativePlatform() ? (
+              <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold text-[10px]">
+                🤖 App Nativo - OBD2 Serial Ativo
+              </span>
+            ) : (
+              <a
+                href="/download/frotas360.apk"
+                download="frotas360.apk"
+                className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-semibold text-[10px] hover:bg-amber-500/25 transition"
+                title="Para scanners SPP (como ELM327 azul), clique para baixar o APK nativo"
+              >
+                🌐 Web PWA (BLE) • Baixar APK
+              </a>
+            )}
 
             {(trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth') && (
               <button
