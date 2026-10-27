@@ -35,18 +35,32 @@ import {
   SEED_PARAMETRIZACAO,
   SEED_HISTORICO_VEICULO_1
 } from '../data/seedData';
+import { Capacitor } from '@capacitor/core';
 import { telemetriaService } from './telemetriaService';
+
+// Se estiver rodando nativo no Android (Capacitor), aponta para a Vercel de produção
+export const API_BASE_URL = Capacitor.isNativePlatform()
+  ? 'https://frotas360.vercel.app'
+  : '';
+
+export async function fetchApi(endpoint: string, options?: RequestInit) {
+  const url = endpoint.startsWith('http') 
+    ? endpoint 
+    : `${API_BASE_URL}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`;
+  
+  return fetch(url, options);
+}
 
 // Configurações do Cloudflare D1 via variáveis de ambiente Vite (.env)
 const CF_ACCOUNT_ID = import.meta.env.VITE_CF_ACCOUNT_ID || '';
 const CF_DATABASE_ID = import.meta.env.VITE_CF_DATABASE_ID || '';
 const CF_API_TOKEN = import.meta.env.VITE_CF_API_TOKEN || '';
 
-const D1_ENDPOINT = import.meta.env.DEV
+const D1_ENDPOINT = (import.meta.env.DEV && !Capacitor.isNativePlatform())
   ? (CF_ACCOUNT_ID && CF_DATABASE_ID
       ? `/api/cloudflare-d1/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
       : '/api/d1')
-  : '/api/d1';
+  : `${API_BASE_URL}/api/d1`;
 
 // Estado local em memória e persistido via LocalStorage para resiliência e fallback offline
 class LocalD1Database {
