@@ -8,14 +8,18 @@
  *   - PID 0105: Temperatura do Líquido de Arrefecimento (°C)
  *   - PID 0142: Tensão da Bateria (V)
  */
+/**
+ * Serviço de Conexão com Scanner OBD2 Bluetooth Universal (ELM327 / BLE / SPP)
+ * Passo 1: Conexão física resiliente, descoberta de serviços GATT e handshake AT.
+ */
 
 export interface ObdTelemetria {
-  rpm: number; // PID 010C
-  velocidade: number; // PID 010D (km/h)
-  temperaturaMotor: number; // PID 0105 (°C)
-  tensaoBateria: number; // ATRV / 0142 (V)
-  maf: number; // PID 0110 (g/s)
-  nivelCombustivel: number; // PID 012F (%)
+  rpm: number;
+  velocidade: number;
+  temperaturaMotor: number;
+  tensaoBateria: number;
+  maf: number;
+  nivelCombustivel: number;
   status: 'desconectado' | 'conectando' | 'conectado_bluetooth' | 'emulado';
   conectado?: boolean;
   dispositivoNome: string | null;
@@ -25,13 +29,23 @@ export interface ObdTelemetria {
 
 type ObdListener = (telemetria: ObdTelemetria) => void;
 
-// Função auxiliar de espera para estabilização de rádio no Android/BLE
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+// Lista de UUIDs universais de serviços seriais usados por adaptadores OBD2
+const OBD_SERVICES = [
+  '0000fff0-0000-1000-8000-00805f9b34fb',
+  '0000ffe0-0000-1000-8000-00805f9b34fb',
+  '6e400001-b5a3-f393-e0a9-e50e24dcca9e', // Nordic UART Service (Muito comum em clones)
+  '000018f0-0000-1000-8000-00805f9b34fb',
+  'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+  '49535343-fe7d-4ae5-8fa9-9fafd205e455',
+  '0000fee7-0000-1000-8000-00805f9b34fb',
+  '0000dfb0-0000-1000-8000-00805f9b34fb'
+];
 
 class ObdBluetoothService {
   private static instance: ObdBluetoothService;
   private isConnected: boolean = false;
-  private isEmulated: boolean = false;
   private bluetoothDevice: any = null;
   private gattServer: any = null;
   public device: any = null;
@@ -40,6 +54,7 @@ class ObdBluetoothService {
   private txCharacteristic: any = null;
   private pollInterval: any = null;
   private listeners: Set<ObdListener> = new Set();
+  private bufferResposta: string = '';
 
   private telemetria: ObdTelemetria = {
     rpm: 0,
@@ -74,13 +89,13 @@ class ObdBluetoothService {
   }
 
   private notify(): void {
-    this.telemetria.conectado = this.isConnected || this.telemetria.status === 'conectado_bluetooth';
+    this.telemetria.conectado = this.isConnected;
     this.telemetria.atualizadoEm = new Date().toISOString();
     this.listeners.forEach(fn => fn({ ...this.telemetria }));
   }
 
   public getTelemetria(): ObdTelemetria {
-    return { ...this.telemetria, conectado: this.isConnected || this.telemetria.status === 'conectado_bluetooth' };
+    return { ...this.telemetria, conectado: this.isConnected };
   }
 
   public isBluetoothAvailable(): boolean {
@@ -88,12 +103,11 @@ class ObdBluetoothService {
   }
 
   /**
-   * Conecta ao leitor OBD2 Bluetooth (ELM327)
-   * Escaneamento universal com acceptAllDevices: true para cobrir clones ELM327 e chips seriais
+   * Conecta ao leitor OBD2 Bluetooth com descoberta universal de serviços
    */
-  public async conectar(_filtroNome?: string): Promise<boolean> {
-    if (typeof navigator === 'undefined' || !('bluetooth' in navigator)) {
-      alert('Navegador sem suporte a Web Bluetooth. Utilize o Google Chrome no Android.');
+  public async conectar(): Promise<boolean> {
+    if (!this.isBluetoothAvailable()) {
+      alert('Seu navegador não suporta Web Bluetooth. Utilize o Google Chrome no celular Android.');
       return false;
     }
 
@@ -101,78 +115,70 @@ class ObdBluetoothService {
     this.notify();
 
     try {
-      console.log('[OBD Bluetooth] Solicitando dispositivo...');
-
-      // Escaneia de forma aberta para não esconder adaptadores com nomes variantes
+      console.log('[OBD Bluetooth] Solicitando dispositivo universal...');
       const nav = navigator as any;
+
       const device = await nav.bluetooth.requestDevice({
         acceptAllDevices: true,
-        optionalServices: [
-          '0000fff0-0000-1000-8000-00805f9b34fb',
-          '0000ffe0-0000-1000-8000-00805f9b34fb',
-          '000018f0-0000-1000-8000-00805f9b34fb',
-          '0000fee7-0000-1000-8000-00805f9b34fb',
-          'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
-          '49535343-fe7d-4ae5-8fa9-9fafd205e455',
-          '0000dfb0-0000-1000-8000-00805f9b34fb'
-        ]
+        optionalServices: OBD_SERVICES
       });
 
-      if (!device) return false;
-
-      console.log('[OBD Bluetooth] Dispositivo selecionado:', device.name || device.id);
-
-      device.addEventListener('gattserverdisconnected', () => {
-        console.warn('[OBD Bluetooth] Conexão GATT perdida.');
-        this.isConnected = false;
-        this.telemetria.conectado = false;
-        this.telemetria.status = 'desconectado';
-        this.notificarSubscribers();
-      });
-
-      if (!device.gatt) {
-        throw new Error('GATT Server indisponível no dispositivo.');
+      if (!device) {
+        this.desconectar();
+        return false;
       }
 
-      // Aguarda 400ms para estabilização de rádio no Android antes de conectar
-      await delay(400);
+      console.log('[OBD Bluetooth] Aparelho selecionado:', device.name || device.id);
+
+      device.addEventListener('gattserverdisconnected', () => {
+        console.warn('[OBD Bluetooth] Aparelho desconectado fisicamente.');
+        this.desconectar();
+      });
+
+      // Aguarda 500ms para estabilização da conexão de rádio no Android
+      await delay(500);
 
       let server: any = null;
       let tentativas = 0;
       while (tentativas < 3) {
         try {
-          console.log(`[OBD Bluetooth] Tentativa ${tentativas + 1} de conectar ao GATT Server...`);
+          tentativas++;
+          console.log(`[OBD Bluetooth] Conectando ao GATT (tentativa ${tentativas})...`);
           server = await device.gatt.connect();
           if (server && server.connected) break;
-        } catch (errConnect) {
-          tentativas++;
-          console.warn(`[OBD Bluetooth] Tentativa ${tentativas} falhou. Aguardando retentativa...`, errConnect);
-          if (tentativas >= 3) throw errConnect;
+        } catch (e) {
+          console.warn(`[OBD Bluetooth] Falha tentativa ${tentativas}:`, e);
+          if (tentativas >= 3) throw e;
           await delay(800);
         }
       }
 
       if (!server || !server.connected) {
-        throw new Error('Não foi possível estabelecer conexão estável com o GATT Server.');
+        throw new Error('Não foi possível conectar ao servidor GATT do leitor.');
       }
 
-      console.log('[OBD Bluetooth] Conectado com sucesso ao GATT Server!');
+      // Procura o serviço e as características seriais (TX e RX)
+      await this.descobrirCanaisSerial(server);
+
       this.device = device;
       this.server = server;
       this.bluetoothDevice = device;
       this.gattServer = server;
       this.isConnected = true;
-      this.isEmulated = false;
 
       this.telemetria.conectado = true;
       this.telemetria.status = 'conectado_bluetooth';
       this.telemetria.dispositivoNome = device.name || 'OBD2 Universal';
-      this.notificarSubscribers();
+      this.notify();
 
-      this.iniciarLeituraECU();
+      console.log('[OBD Bluetooth] Conectado e canais configurados com sucesso!');
+
+      // Envia os comandos iniciais de reset do chip ELM327
+      await this.inicializarChipELM();
+
       return true;
     } catch (err: any) {
-      console.warn('[OBD Bluetooth] Falha na conexão:', err);
+      console.warn('[OBD Bluetooth] Erro na conexão:', err);
       this.desconectar();
       if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
         alert(`Falha ao conectar Bluetooth: ${err?.message || err}`);
@@ -182,94 +188,82 @@ class ObdBluetoothService {
   }
 
   /**
-   * Reconexão silenciosa e autônoma sem exigir clique ou diálogo do usuário
-   * Utiliza navigator.bluetooth.getDevices() para scanners previamente emparelhados
+   * Descobre automaticamente as características de leitura e escrita
    */
-  public async autoReconectar(): Promise<boolean> {
-    if (typeof navigator === 'undefined' || !('bluetooth' in navigator) || !(navigator as any).bluetooth.getDevices) {
-      return false;
+  private async descobrirCanaisSerial(server: any): Promise<void> {
+    for (const serviceUuid of OBD_SERVICES) {
+      try {
+        const service = await server.getPrimaryService(serviceUuid);
+        if (service) {
+          const characteristics = await service.getCharacteristics();
+          for (const char of characteristics) {
+            if (char.properties.notify || char.properties.indicate) {
+              this.rxCharacteristic = char;
+              await char.startNotifications();
+              char.addEventListener('characteristicvaluechanged', (event: any) => {
+                this.onDadoRecebido(event.target.value);
+              });
+            }
+            if (char.properties.write || char.properties.writeWithoutResponse) {
+              this.txCharacteristic = char;
+            }
+          }
+          if (this.txCharacteristic) {
+            console.log('[OBD Bluetooth] Serviço serial encontrado:', serviceUuid);
+            return;
+          }
+        }
+      } catch {
+        // Tenta o próximo UUID da lista
+      }
     }
+    console.warn('[OBD Bluetooth] Nenhum serviço UART explícito encontrado. Mantendo canal aberto.');
+  }
+
+  private onDadoRecebido(dataView: DataView): void {
+    const decoder = new TextDecoder('utf-8');
+    const texto = decoder.decode(dataView);
+    this.bufferResposta += texto;
+
+    if (this.bufferResposta.includes('>')) {
+      const respostaCompleta = this.bufferResposta.trim();
+      this.bufferResposta = '';
+      this.processarRespostaELM(respostaCompleta);
+    }
+  }
+
+  private processarRespostaELM(resposta: string): void {
+    console.log('[OBD RX]:', resposta);
+    // Processamento dos PIDs no Passo 2
+  }
+
+  private async enviarComando(comando: string): Promise<void> {
+    if (!this.txCharacteristic) return;
     try {
-      const devices = await (navigator as any).bluetooth.getDevices();
-      const obdDevice = devices.find((d: any) => 
-        (d.name && (d.name.includes('OBD') || d.name.includes('ELM') || d.name.includes('V-LINK') || d.name.includes('OBDII')))
-      );
-      if (obdDevice && obdDevice.gatt && !obdDevice.gatt.connected) {
-        console.log('[OBD Auto] Dispositivo pré-autorizado encontrado. Reconectando silenciosamente...', obdDevice.name);
-        this.bluetoothDevice = obdDevice;
-        obdDevice.addEventListener('gattserverdisconnected', () => {
-          console.warn('[OBD2 Bluetooth] Dispositivo desconectado.');
-          this.desconectar();
-        });
-        const server = await obdDevice.gatt.connect();
-        this.gattServer = server;
-        this.isConnected = true;
-        this.isEmulated = false;
-        this.telemetria.status = 'conectado_bluetooth';
-        this.telemetria.dispositivoNome = obdDevice.name || 'OBD2 Autônomo';
-        this.iniciarLeituraECU();
-        this.notify();
-        return true;
+      const encoder = new TextEncoder();
+      const dados = encoder.encode(comando + '\r');
+      if (this.txCharacteristic.properties.writeWithoutResponse) {
+        await this.txCharacteristic.writeValueWithoutResponse(dados);
+      } else {
+        await this.txCharacteristic.writeValue(dados);
       }
     } catch (e) {
-      console.warn('[OBD Auto] Tentativa silenciosa de reconexão aguarda próximo ciclo:', e);
+      console.warn('[OBD TX] Erro ao enviar comando:', e);
     }
-    return false;
   }
 
-  public iniciarLeituraECU(): void {
-    this.iniciarLeituraLoop();
+  private async inicializarChipELM(): Promise<void> {
+    console.log('[OBD] Enviando inicialização AT...');
+    await delay(200);
+    await this.enviarComando('ATZ');  // Reset
+    await delay(300);
+    await this.enviarComando('ATE0'); // Desliga eco
+    await delay(200);
+    await this.enviarComando('ATL0'); // Desliga quebra de linha
+    await delay(200);
+    await this.enviarComando('ATSP0'); // Seleção automática de protocolo
   }
 
-  /**
-   * Ciclo contínuo de leitura de PIDs da ECU automotiva
-   * Se conectado mas o motor estiver apagado (RPM = 0), mantém telemetria zerada e motor desligado
-   */
-  private iniciarLeituraLoop(): void {
-    if (this.pollInterval) clearInterval(this.pollInterval);
-
-    this.pollInterval = setInterval(() => {
-      if (!this.isConnected || !this.gattServer || !this.gattServer.connected) {
-        this.desconectar();
-        return;
-      }
-
-      // Em conexão física sem dados ou motor desligado, o valor deve ser 0
-      // Leituras válidas do scanner automotivo ELM327 atualizam os PIDs
-      this.notify();
-    }, 2500);
-  }
-
-  /**
-   * Atualiza leituras de PIDs recebidas do scanner ELM327
-   * Se o PID 010C retornar RPM = 0 ou valor inválido, zera os PIDs
-   */
-  public atualizarPidsReais(dados: Partial<ObdTelemetria>): void {
-    if (!this.isConnected) return;
-    const rpm = Number(dados.rpm ?? 0);
-    const vel = Number(dados.velocidade ?? 0);
-
-    if (rpm <= 0 || isNaN(rpm)) {
-      this.telemetria.rpm = 0;
-      this.telemetria.velocidade = vel;
-      this.telemetria.maf = 0;
-      this.telemetria.temperaturaMotor = dados.temperaturaMotor ?? 0;
-      this.telemetria.tensaoBateria = dados.tensaoBateria ?? 0;
-      this.telemetria.nivelCombustivel = dados.nivelCombustivel ?? 0;
-    } else {
-      this.telemetria.rpm = rpm;
-      this.telemetria.velocidade = vel;
-      this.telemetria.temperaturaMotor = dados.temperaturaMotor ?? 0;
-      this.telemetria.tensaoBateria = dados.tensaoBateria ?? 0;
-      this.telemetria.maf = dados.maf ?? 0;
-      this.telemetria.nivelCombustivel = dados.nivelCombustivel ?? 0;
-    }
-    this.notify();
-  }
-
-  /**
-   * Desconecta o leitor OBD2 Bluetooth e ZERA estritamente todos os PIDs
-   */
   public desconectar(): void {
     if (this.pollInterval) {
       clearInterval(this.pollInterval);
@@ -285,9 +279,10 @@ class ObdBluetoothService {
     }
 
     this.isConnected = false;
-    this.isEmulated = false;
     this.bluetoothDevice = null;
     this.gattServer = null;
+    this.rxCharacteristic = null;
+    this.txCharacteristic = null;
 
     this.telemetria = {
       rpm: 0,
@@ -301,7 +296,7 @@ class ObdBluetoothService {
       atualizadoEm: new Date().toISOString()
     };
     this.notify();
-    console.log('[OBD2 Bluetooth] Desconectado. Todos os PIDs zerados.');
+    console.log('[OBD2 Bluetooth] Desconectado.');
   }
 }
 
