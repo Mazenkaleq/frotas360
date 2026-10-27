@@ -166,6 +166,16 @@ class ObdBluetoothService {
       this.gattServer = server;
       this.isConnected = true;
 
+      // Salva identificador do leitor autorizado pelo Administrador no storage local
+      try {
+        if (typeof localStorage !== 'undefined') {
+          if (device.id) localStorage.setItem('frotas360_obd_paired_id', device.id);
+          localStorage.setItem('frotas360_obd_paired_name', device.name || 'OBDII');
+        }
+      } catch (stErr) {
+        console.warn('[OBD Bluetooth] Erro ao persistir pareamento no localStorage:', stErr);
+      }
+
       this.telemetria.conectado = true;
       this.telemetria.status = 'conectado_bluetooth';
       this.telemetria.dispositivoNome = device.name || 'OBD2 Universal';
@@ -188,45 +198,84 @@ class ObdBluetoothService {
   }
 
   /**
-   * Reconexão silenciosa e autônoma sem exigir clique ou diálogo do usuário
-   * Utiliza navigator.bluetooth.getDevices() para scanners previamente emparelhados
+   * Alias explícito de autorização única via admin
    */
-  public async autoReconectar(): Promise<boolean> {
+  public async conectarAdmin(): Promise<boolean> {
+    return this.conectar();
+  }
+
+  /**
+   * Reconexão autônoma transparente sem diálogo para os motoristas no cotidiano.
+   * Utiliza navigator.bluetooth.getDevices() sem acionar permissões ou prompts do navegador.
+   */
+  public async tentarReconexaoSilenciosa(): Promise<boolean> {
     if (typeof navigator === 'undefined' || !('bluetooth' in navigator) || !(navigator as any).bluetooth.getDevices) {
       return false;
     }
+
+    // Evita múltiplas tentativas se já estiver conectado ou em processo
+    if (this.isConnected || this.telemetria.status === 'conectando') {
+      return this.isConnected;
+    }
+
     try {
       const devices = await (navigator as any).bluetooth.getDevices();
-      const obdDevice = devices.find((d: any) => 
-        (d.name && (d.name.includes('OBD') || d.name.includes('ELM') || d.name.includes('V-LINK') || d.name.includes('OBDII')))
+      if (!devices || devices.length === 0) return false;
+
+      const savedId = typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_obd_paired_id') : null;
+      // Busca o aparelho salvo ou qualquer leitor OBD pré-autorizado
+      const targetDevice = devices.find((d: any) => 
+        (savedId && d.id === savedId) || 
+        (d.name && (d.name.includes('OBD') || d.name.includes('ELM') || d.name.includes('V-LINK')))
       );
-      if (obdDevice && obdDevice.gatt && !obdDevice.gatt.connected) {
-        console.log('[OBD Auto] Dispositivo pré-autorizado encontrado. Reconectando silenciosamente...', obdDevice.name);
-        this.bluetoothDevice = obdDevice;
-        this.device = obdDevice;
-        obdDevice.addEventListener('gattserverdisconnected', () => {
-          console.warn('[OBD Bluetooth] Aparelho desconectado fisicamente.');
-          this.desconectar();
-        });
-        const server = await obdDevice.gatt.connect();
-        this.gattServer = server;
-        this.server = server;
-        this.isConnected = true;
 
-        await this.descobrirCanaisSerial(server);
+      if (!targetDevice || !targetDevice.gatt) return false;
 
-        this.telemetria.conectado = true;
-        this.telemetria.status = 'conectado_bluetooth';
-        this.telemetria.dispositivoNome = obdDevice.name || 'OBD2 Autônomo';
-        this.notify();
+      console.log('[OBD Auto] Dispositivo pré-autorizado encontrado:', targetDevice.name);
+      this.telemetria.status = 'conectando';
+      this.notify();
 
-        await this.inicializarChipELM();
-        return true;
-      }
+      // Listener de desconexão acidental
+      targetDevice.addEventListener('gattserverdisconnected', () => {
+        console.warn('[OBD Auto] Enlace perdido. Aguardando próximo ciclo de aproximação.');
+        this.desconectar();
+      });
+
+      const server = await targetDevice.gatt.connect();
+      if (!server || !server.connected) return false;
+
+      await this.descobrirCanaisSerial(server);
+
+      this.device = targetDevice;
+      this.server = server;
+      this.bluetoothDevice = targetDevice;
+      this.gattServer = server;
+      this.isConnected = true;
+
+      this.telemetria.conectado = true;
+      this.telemetria.status = 'conectado_bluetooth';
+      this.telemetria.dispositivoNome = targetDevice.name || 'OBD2 Conectado';
+      this.notify();
+
+      console.log('[OBD Auto] Reconexão em background concluída com sucesso!');
+      await this.inicializarChipELM();
+      return true;
     } catch (e) {
-      console.warn('[OBD Auto] Tentativa silenciosa de reconexão aguarda próximo ciclo:', e);
+      // Falha silenciosa: não emite alert na tela do motorista
+      console.debug('[OBD Auto] Dispositivo fora de alcance ou rádio ocupado.');
+      this.isConnected = false;
+      this.telemetria.conectado = false;
+      this.telemetria.status = 'desconectado';
+      this.notify();
+      return false;
     }
-    return false;
+  }
+
+  /**
+   * Mantido para retrocompatibilidade
+   */
+  public async autoReconectar(): Promise<boolean> {
+    return this.tentarReconexaoSilenciosa();
   }
 
   /**

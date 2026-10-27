@@ -260,12 +260,12 @@ export const CondutorPWA: React.FC = () => {
       }
     });
 
-    // Tentativa autônoma de reconexão Bluetooth transparente (zero toque)
-    obdBluetoothService.autoReconectar().catch(() => {});
+    // Tentativa autônoma de reconexão Bluetooth transparente (zero toque para o condutor)
+    obdBluetoothService.tentarReconexaoSilenciosa().catch(() => {});
     const autoBtInterval = setInterval(() => {
       const state = obdBluetoothService.getTelemetria();
       if (state.status === 'desconectado') {
-        obdBluetoothService.autoReconectar().catch(() => {});
+        obdBluetoothService.tentarReconexaoSilenciosa().catch(() => {});
       }
     }, 15000);
 
@@ -1063,10 +1063,14 @@ export const CondutorPWA: React.FC = () => {
 
       setSelecaoManualAberta(false);
 
-      // Se a viatura utilizar OBD2 Bluetooth, tenta abrir a janela de pareamento durante o gesto do utilizador
+      // Se a viatura utilizar OBD2 Bluetooth, prioriza reconexão silenciosa e autônoma sem diálogo
       if (veiculo.tipo_fonte_rastreamento === 'obd_bluetooth') {
         try {
-          await obdBluetoothService.conectar();
+          const reconectado = await obdBluetoothService.tentarReconexaoSilenciosa();
+          if (!reconectado) {
+            // Se ainda não houver autorização prévia pelo admin, tenta conexão com gesture do clique
+            await obdBluetoothService.conectar();
+          }
         } catch (err: any) {
           if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
             console.warn('[OBD Bluetooth] Erro:', err);
