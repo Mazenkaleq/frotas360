@@ -36,6 +36,43 @@ import { SnapToRoadService, Coordenada } from '../services/snapToRoadService';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
+/**
+ * Parser inteligente de Token de Crachá
+ * Extrai o token limpo quer o QR Code contenha a URL completa, JSON ou o token direto.
+ */
+export function extrairTokenCracha(conteudoLido: string): string {
+  if (!conteudoLido) return '';
+  const texto = conteudoLido.trim();
+
+  // Caso 1: O QR Code contém a URL completa (ex: https://.../condutor?token=tok-xxx)
+  if (texto.includes('token=')) {
+    try {
+      const urlParams = new URLSearchParams(texto.split('?')[1] || '');
+      const token = urlParams.get('token');
+      if (token) return token.trim();
+    } catch (e) {
+      const match = texto.match(/token=([^&#]+)/);
+      if (match) return decodeURIComponent(match[1]).trim();
+    }
+  }
+
+  // Caso 2: Objeto JSON contendo token ou token_acesso
+  if (texto.startsWith('{') && texto.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(texto);
+      if (parsed.token_acesso) return String(parsed.token_acesso).trim();
+      if (parsed.token) return String(parsed.token).trim();
+    } catch (e) {}
+  }
+
+  // Caso 3: O QR Code contém o token direto (ex: tok-xxx)
+  if (texto.startsWith('tok-')) {
+    return texto;
+  }
+
+  return texto;
+}
+
 // Geocodificação reversa real consultando Nominatim / OpenStreetMap
 async function obterEnderecoReverso(lat: number, lng: number): Promise<string> {
   if (!lat || !lng || isNaN(lat) || isNaN(lng)) {
@@ -856,16 +893,8 @@ export const CondutorPWA: React.FC = () => {
       }
 
       // 2. SE NÃO FOR VIATURA, PROCESSA COMO CRACHÁ DO MOTORISTA
-      let token = textoLimpo;
-      if (token.includes('token=')) {
-        try {
-          const u = new URL(token);
-          token = u.searchParams.get('token') || token;
-        } catch (e) {
-          const match = token.match(/token=([^&]+)/);
-          if (match) token = match[1];
-        }
-      }
+      const token = extrairTokenCracha(textoLimpo);
+      console.log('[CondutorPWA] Texto lido do crachá:', textoLimpo, '-> Token extraído:', token);
 
       setCarregandoAuth(true);
       try {

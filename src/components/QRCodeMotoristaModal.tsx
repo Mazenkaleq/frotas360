@@ -35,10 +35,10 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const [modoQr, setModoQr] = useState<'pwa' | 'apk'>('pwa');
 
   const activeTenant = tenantAtivo || tenantAtual;
-  const token = motorista?.token_acesso || '';
+  const token = motorista?.token_acesso || (motorista as any)?.token || (motorista?.id ? `tok-${motorista.id}` : '');
   
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://frotas360.vercel.app';
-  const urlAcessoPwa = `${origin}/condutor?token=${motorista?.token_acesso || ''}`;
+  const urlAcessoPwa = `${origin}/condutor?token=${token}`;
   const urlDownloadApk = `${origin}/download/frotas360.apk`;
   const urlAtual = modoQr === 'apk' ? urlDownloadApk : urlAcessoPwa;
 
