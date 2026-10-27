@@ -115,11 +115,18 @@ class ObdBluetoothService {
     this.notify();
 
     try {
-      console.log('[OBD Bluetooth] Solicitando dispositivo universal...');
+      console.log('[OBD Bluetooth] Solicitando dispositivo automotivo com filtros...');
       const nav = navigator as any;
 
       const device = await nav.bluetooth.requestDevice({
-        acceptAllDevices: true,
+        filters: [
+          { namePrefix: 'OBD' },
+          { namePrefix: 'ELM' },
+          { namePrefix: 'V-LINK' },
+          { namePrefix: 'Viecar' },
+          { namePrefix: 'VGATE' },
+          { namePrefix: 'IOS-Vlink' }
+        ],
         optionalServices: OBD_SERVICES
       });
 
@@ -191,7 +198,12 @@ class ObdBluetoothService {
       console.warn('[OBD Bluetooth] Erro na conexão:', err);
       this.desconectar();
       if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
-        alert(`Falha ao conectar Bluetooth: ${err?.message || err}`);
+        const msg = String(err?.message || err);
+        if (msg.includes('GATT') || msg.includes('Connection attempt failed') || msg.includes('Service not found')) {
+          alert('Atenção: Este scanner pode ser Bluetooth Clássico (SPP) sem suporte à Web Bluetooth API do navegador. Recomendamos o uso de scanners OBD2 BLE 4.0/5.0 (como VGate iCar Pro BLE, Viecar BLE ou similares compatíveis com Android Chrome).');
+        } else {
+          alert(`Falha ao conectar Bluetooth: ${msg}`);
+        }
       }
       return false;
     }
