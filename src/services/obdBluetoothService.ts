@@ -13,6 +13,9 @@
  * Passo 1: Conexão física resiliente, descoberta de serviços GATT e handshake AT.
  */
 
+import { Capacitor } from '@capacitor/core';
+import { BluetoothSerial } from '@awesome-cordova-plugins/bluetooth-serial';
+
 export interface ObdTelemetria {
   rpm: number;
   velocidade: number;
@@ -55,6 +58,8 @@ class ObdBluetoothService {
   private pollInterval: any = null;
   private listeners: Set<ObdListener> = new Set();
   private bufferResposta: string = '';
+  private modoConexao: 'spp' | 'ble' | null = null;
+  private serialSubscription: any = null;
 
   private telemetria: ObdTelemetria = {
     rpm: 0,
@@ -78,6 +83,10 @@ class ObdBluetoothService {
     return ObdBluetoothService.instance;
   }
 
+  public isNativeAndroid(): boolean {
+    return typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
+  }
+
   public subscribe(listener: ObdListener): () => void {
     this.listeners.add(listener);
     listener(this.telemetria);
@@ -99,13 +108,116 @@ class ObdBluetoothService {
   }
 
   public isBluetoothAvailable(): boolean {
+    if (this.isNativeAndroid()) return true;
     return typeof navigator !== 'undefined' && 'bluetooth' in navigator;
   }
 
   /**
-   * Conecta ao leitor OBD2 Bluetooth com descoberta universal de serviços
+   * Conecta ao leitor OBD2 Bluetooth
+   * No app nativo Android (Capacitor): Conexão direta SPP (RFCOMM / Bluetooth 2.1)
+   * No navegador web (PWA): Web Bluetooth API (BLE 4.0/5.0)
    */
   public async conectar(): Promise<boolean> {
+    if (this.isNativeAndroid()) {
+      return this.conectarNativoSPP();
+    }
+    return this.conectarWebBLE();
+  }
+
+  /**
+   * Modo Nativo Android: Lista dispositivos emparelhados e conecta via SPP (RFCOMM)
+   */
+  private async conectarNativoSPP(): Promise<boolean> {
+    this.telemetria.status = 'conectando';
+    this.notify();
+
+    try {
+      console.log('[OBD Nativo SPP] Verificando se o Bluetooth está habilitado...');
+      const isEnabled = await BluetoothSerial.isEnabled().catch(() => false);
+      if (!isEnabled) {
+        await BluetoothSerial.enable().catch(() => {});
+      }
+
+      console.log('[OBD Nativo SPP] Listando dispositivos emparelhados no Android...');
+      const bondedDevices = await BluetoothSerial.list();
+      console.log('[OBD Nativo SPP] Dispositivos emparelhados:', bondedDevices);
+
+      if (!bondedDevices || bondedDevices.length === 0) {
+        alert('Nenhum scanner OBD2 emparelhado. Por favor, emparelhe seu leitor OBD2 (PIN 1234 ou 0000) nas configurações de Bluetooth do Android.');
+        this.desconectar();
+        return false;
+      }
+
+      // Procura primeiro pelo ID salvo ou por nomes padrão de adaptadores OBD2 / ELM327
+      const savedAddress = typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_obd_paired_id') : null;
+      let target = bondedDevices.find((d: any) => 
+        (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
+        (d.name && (d.name.includes('OBD') || d.name.includes('ELM') || d.name.includes('V-LINK') || d.name.includes('VGATE')))
+      );
+
+      // Se não encontrou por filtro, utiliza o primeiro dispositivo emparelhado
+      if (!target && bondedDevices.length > 0) {
+        target = bondedDevices[0];
+      }
+
+      if (!target) {
+        alert('Scanner OBD2 não identificado nos dispositivos emparelhados.');
+        this.desconectar();
+        return false;
+      }
+
+      const targetAddress = target.address || target.id;
+      console.log('[OBD Nativo SPP] Conectando a:', target.name, targetAddress);
+
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('Timeout ao conectar canal serial SPP')), 12000);
+        this.serialSubscription = BluetoothSerial.connect(targetAddress).subscribe(
+          () => {
+            clearTimeout(timeout);
+            resolve();
+          },
+          (err: any) => {
+            clearTimeout(timeout);
+            reject(err);
+          }
+        );
+      });
+
+      this.isConnected = true;
+      this.modoConexao = 'spp';
+      this.device = target;
+
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('frotas360_obd_paired_id', targetAddress);
+        localStorage.setItem('frotas360_obd_paired_name', target.name || 'OBD2 Serial');
+      }
+
+      this.telemetria.conectado = true;
+      this.telemetria.status = 'conectado_bluetooth';
+      this.telemetria.dispositivoNome = target.name || 'OBD2 Serial SPP';
+      this.notify();
+
+      console.log('[OBD Nativo SPP] Conectado com sucesso via RFCOMM!');
+
+      // Configura leitor contínuo de dados seriais
+      BluetoothSerial.subscribe('\r').subscribe((data: string) => {
+        this.processarRespostaELM(data.trim());
+      });
+
+      await this.inicializarChipELM();
+      return true;
+    } catch (err: any) {
+      console.warn('[OBD Nativo SPP] Falha na conexão:', err);
+      this.desconectar();
+      alert(`Falha ao conectar leitor OBD2 serial: ${err?.message || err}`);
+      return false;
+    }
+  }
+
+  /**
+   * Modo Web PWA: Conexão via Web Bluetooth API (GATT / BLE)
+   */
+  public async conectarWebBLE(): Promise<boolean> {
     if (!this.isBluetoothAvailable()) {
       alert('Seu navegador não suporta Web Bluetooth. Utilize o Google Chrome no celular Android.');
       return false;
@@ -221,13 +333,70 @@ class ObdBluetoothService {
    * Utiliza navigator.bluetooth.getDevices() sem acionar permissões ou prompts do navegador.
    */
   public async tentarReconexaoSilenciosa(): Promise<boolean> {
-    if (typeof navigator === 'undefined' || !('bluetooth' in navigator) || !(navigator as any).bluetooth.getDevices) {
-      return false;
-    }
-
     // Evita múltiplas tentativas se já estiver conectado ou em processo
     if (this.isConnected || this.telemetria.status === 'conectando') {
       return this.isConnected;
+    }
+
+    if (this.isNativeAndroid()) {
+      try {
+        const isEnabled = await BluetoothSerial.isEnabled().catch(() => false);
+        if (!isEnabled) return false;
+
+        const bondedDevices = await BluetoothSerial.list();
+        if (!bondedDevices || bondedDevices.length === 0) return false;
+
+        const savedAddress = typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_obd_paired_id') : null;
+        const target = bondedDevices.find((d: any) => 
+          (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
+          (d.name && (d.name.includes('OBD') || d.name.includes('ELM') || d.name.includes('V-LINK')))
+        );
+
+        if (!target) return false;
+
+        const targetAddress = target.address || target.id;
+        console.log('[OBD Auto SPP] Reconectando silenciosamente ao leitor:', target.name, targetAddress);
+
+        this.telemetria.status = 'conectando';
+        this.notify();
+
+        await new Promise<void>((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error('Timeout SPP')), 8000);
+          this.serialSubscription = BluetoothSerial.connect(targetAddress).subscribe(
+            () => {
+              clearTimeout(timeout);
+              resolve();
+            },
+            (err: any) => {
+              clearTimeout(timeout);
+              reject(err);
+            }
+          );
+        });
+
+        this.isConnected = true;
+        this.modoConexao = 'spp';
+        this.device = target;
+        this.telemetria.conectado = true;
+        this.telemetria.status = 'conectado_bluetooth';
+        this.telemetria.dispositivoNome = target.name || 'OBD2 Serial SPP';
+        this.notify();
+
+        BluetoothSerial.subscribe('\r').subscribe((data: string) => {
+          this.processarRespostaELM(data.trim());
+        });
+
+        await this.inicializarChipELM();
+        return true;
+      } catch (e) {
+        console.debug('[OBD Auto SPP] Falha silenciosa na reconexão:', e);
+        this.desconectar();
+        return false;
+      }
+    }
+
+    if (typeof navigator === 'undefined' || !('bluetooth' in navigator) || !(navigator as any).bluetooth.getDevices) {
+      return false;
     }
 
     try {
@@ -263,6 +432,7 @@ class ObdBluetoothService {
       this.bluetoothDevice = targetDevice;
       this.gattServer = server;
       this.isConnected = true;
+      this.modoConexao = 'ble';
 
       this.telemetria.conectado = true;
       this.telemetria.status = 'conectado_bluetooth';
@@ -337,10 +507,18 @@ class ObdBluetoothService {
 
   private processarRespostaELM(resposta: string): void {
     console.log('[OBD RX]:', resposta);
-    // Processamento dos PIDs no Passo 2
   }
 
   private async enviarComando(comando: string): Promise<void> {
+    if (this.modoConexao === 'spp') {
+      try {
+        await BluetoothSerial.write(comando + '\r');
+      } catch (errSpp) {
+        console.warn('[OBD TX SPP] Falha ao enviar comando:', errSpp);
+      }
+      return;
+    }
+
     if (!this.txCharacteristic) return;
     try {
       const encoder = new TextEncoder();
@@ -351,7 +529,7 @@ class ObdBluetoothService {
         await this.txCharacteristic.writeValue(dados);
       }
     } catch (e) {
-      console.warn('[OBD TX] Erro ao enviar comando:', e);
+      console.warn('[OBD TX BLE] Erro ao enviar comando:', e);
     }
   }
 
@@ -373,6 +551,18 @@ class ObdBluetoothService {
       this.pollInterval = null;
     }
 
+    if (this.modoConexao === 'spp') {
+      try {
+        if (this.serialSubscription) {
+          this.serialSubscription.unsubscribe();
+          this.serialSubscription = null;
+        }
+        BluetoothSerial.disconnect().catch(() => {});
+      } catch (e) {
+        console.warn('Erro ao desconectar SPP:', e);
+      }
+    }
+
     if (this.gattServer && this.gattServer.connected) {
       try {
         this.gattServer.disconnect();
@@ -382,6 +572,7 @@ class ObdBluetoothService {
     }
 
     this.isConnected = false;
+    this.modoConexao = null;
     this.bluetoothDevice = null;
     this.gattServer = null;
     this.rxCharacteristic = null;
