@@ -182,13 +182,7 @@ export const Dashboard: React.FC = () => {
     };
   }, [targetTid, departamentoSelecionadoId]);
 
-  // Simulação viva de deslocamento para viaturas sem telemetria em tempo real ativa
-  useEffect(() => {
-    const timer = setInterval(() => {
-      atualizarTelemetriaSimulada();
-    }, 4500);
-    return () => clearInterval(timer);
-  }, []);
+
 
   // Filtro rigoroso de isolamento multi-tenant
   const veiculosDoTenant = (veiculos || []).filter(v => {
@@ -647,9 +641,7 @@ export const Dashboard: React.FC = () => {
               onFinalizarTurno={finalizarTurno}
               isEmConducao={trackerState.isTracking && String(trackerState.veiculoId) === String(veiculoAtivo.id)}
               usuarioNome={usuarioAtual?.nome}
-              onInjetarPontoTeste={(veicId) => {
-                gpsTrackerService.injetarPontoTeste(veicId, (Math.random() - 0.5) * 0.002, (Math.random() - 0.5) * 0.002);
-              }}
+              onInjetarPontoTeste={() => {}}
               gpsAviso={gpsAviso}
               onFecharGpsAviso={() => setGpsAviso(null)}
               queueLength={trackerState.queueLength}

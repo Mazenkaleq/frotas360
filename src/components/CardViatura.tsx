@@ -107,18 +107,21 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
   const tooltipOBD = "Disponível com leitor OBD2 Bluetooth ou Rastreador 4G";
 
-  // Telemetria só é exibida com sessão ativa e viatura em operação; caso contrário, mostra "--"
+  // Telemetria só é exibida com sessão ativa e viatura em operação com dados recentes; caso contrário, mostra "--"
   const estaAtivoOuEmTransito = veiculo.status_operacional === 'em_transito' || veiculo.status_operacional === 'parado_ligado';
-  const temTelemetriaViva = Boolean(estaAtivoOuEmTransito && (veiculo.motorista_ativo_id || veiculo.motorista_id));
-  const semDadosOBD = isExclusivoCelular || !temTelemetriaViva;
+  const tempoDesdeUltimaAtualizacao = veiculo.ultima_atualizacao ? (Date.now() - new Date(veiculo.ultima_atualizacao).getTime()) : Infinity;
+  const sinalGpsValido = !isNaN(tempoDesdeUltimaAtualizacao) && tempoDesdeUltimaAtualizacao <= 60000;
+  const temTelemetriaViva = Boolean(estaAtivoOuEmTransito && (veiculo.motorista_ativo_id || veiculo.motorista_id) && sinalGpsValido);
+  const semDadosOBD = isExclusivoCelular || !temTelemetriaViva || Number(veiculo.ultimo_rpm || 0) <= 0;
 
   // Velocímetro OBD2: sempre ativo se for obd_bluetooth, obd2 ou tiver leitor OBD vinculado
   const tipoRastreio = veiculo.tipo_fonte_rastreamento as string | undefined;
   const estaEmTransito = estaAtivoOuEmTransito;
   const isModalidadeOBD = tipoRastreio === 'obd_bluetooth' || tipoRastreio === 'obd2' || tipoRastreio === 'obd_4g' || Boolean((veiculo as any).leitor_obd_id || (veiculo as any).id_obd);
+  const temSinalObdReal = isModalidadeOBD && temTelemetriaViva && Number(veiculo.ultimo_rpm || 0) > 0;
   const medidorOBDAtivo = isModalidadeOBD;
-  const velocidadeKmh = Number(veiculo.ultima_velocidade) || 0;
-  const rpmAtual = Number(veiculo.ultimo_rpm) || 0;
+  const velocidadeKmh = sinalGpsValido ? (Number(veiculo.ultima_velocidade) || 0) : 0;
+  const rpmAtual = temSinalObdReal ? (Number(veiculo.ultimo_rpm) || 0) : 0;
   const intensidadeAceleracao = Math.min(100, Math.max(0, Math.round((velocidadeKmh / 140) * 60 + (rpmAtual / 6000) * 40)));
 
   // Aceleração instantânea (km/h por segundo) entre amostras consecutivas
@@ -490,20 +493,20 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
               Tacômetro ECU • Giro do Motor
             </span>
             <span className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded-full border ${
-              medidorOBDAtivo 
+              temSinalObdReal 
                 ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30' 
+                : isModalidadeOBD
+                ? 'bg-slate-800 text-slate-400 border-slate-700'
                 : 'bg-sky-500/10 text-sky-300 border-sky-500/30'
             }`}>
-              {medidorOBDAtivo ? 'RPM LIVE' : 'Modo Celular GPS'}
+              {temSinalObdReal ? 'RPM LIVE' : (isModalidadeOBD ? 'Sem Sinal OBD2' : 'Modo Celular GPS')}
             </span>
           </div>
 
-          {/* Mostrador Principal: RPM com Dígito Gigante ou -- quando em modo Celular */}
+          {/* Mostrador Principal: RPM com Dígito Gigante ou -- quando sem sinal OBD2 */}
           <div className="flex items-baseline justify-center gap-1.5 my-1">
             <span className="font-mono text-4xl font-black text-white tracking-tight drop-shadow-[0_0_15px_rgba(16,185,129,0.4)]">
-              {medidorOBDAtivo 
-                ? (estaAtivoOuEmTransito ? (veiculo.ultimo_rpm || 0) : 0)
-                : '--'}
+              {temSinalObdReal ? rpmAtual : '--'}
             </span>
             <span className="text-xs font-bold text-emerald-400 uppercase tracking-widest">RPM</span>
           </div>
@@ -542,13 +545,13 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
           {/* Rodapé Interno com Velocidade Real e Estado */}
           <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 font-medium">
             <span>
-              Velocidade {medidorOBDAtivo ? 'ECU' : 'GPS'}: <strong className="text-white font-mono">{veiculo.ultima_velocidade || 0} km/h</strong>
+              Velocidade {medidorOBDAtivo ? 'ECU' : 'GPS'}: <strong className="text-white font-mono">{sinalGpsValido ? `${velocidadeKmh} km/h` : '-- km/h'}</strong>
             </span>
             <span>
-              {medidorOBDAtivo ? (
-                <>Acelerador: <strong className="text-emerald-300 font-mono">{(veiculo.ultimo_rpm || 0) > 900 ? '⚡ Acionado' : 'Marcha Lenta'}</strong></>
+              {temSinalObdReal ? (
+                <>Acelerador: <strong className="text-emerald-300 font-mono">{rpmAtual > 900 ? '⚡ Acionado' : 'Marcha Lenta'}</strong></>
               ) : (
-                <span className="text-slate-400 italic">Tacômetro requer OBD2</span>
+                <span className="text-slate-400 italic">Sem sinal de hardware</span>
               )}
             </span>
           </div>
@@ -655,19 +658,19 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
               <Key className="w-3 h-3 text-purple-400" /> Ignição
             </span>
             <span className="font-mono text-[9px] text-slate-500">
-              {isExclusivoCelular ? 'OBD2' : (temTelemetriaViva ? `${telemetria.rpm} rpm` : '0 rpm')}
+              {temSinalObdReal ? `${rpmAtual} rpm` : (isModalidadeOBD ? 'Sem Sinal' : 'OBD2')}
             </span>
           </div>
           <div className="flex items-center gap-1.5 mt-0.5">
             <span
               className={`w-2 h-2 rounded-full ${
-                estaAtivoOuEmTransito
+                estaAtivoOuEmTransito && (!isModalidadeOBD || temSinalObdReal)
                   ? 'bg-emerald-400 shadow-sm shadow-emerald-400'
                   : 'bg-slate-600'
               }`}
             />
             <span className="text-xs font-bold text-white uppercase">
-              {estaAtivoOuEmTransito ? 'Ligada' : 'Desligada'}
+              {estaAtivoOuEmTransito && (!isModalidadeOBD || temSinalObdReal) ? 'Ligada' : 'DESLIGADA / OFF-LINE'}
             </span>
           </div>
         </div>

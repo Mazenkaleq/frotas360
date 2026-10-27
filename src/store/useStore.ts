@@ -643,61 +643,7 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   atualizarTelemetriaSimulada: () => {
-    set(state => {
-      const veiculosAtualizados = state.veiculos.map(v => {
-        if (
-          v.status_operacional !== 'em_transito' ||
-          v.motorista_ativo_id ||
-          v.tipo_fonte_rastreamento === 'celular' ||
-          v.tipo_fonte_rastreamento === 'obd_bluetooth' ||
-          v.dispositivo_id === 'celular'
-        ) {
-          return v;
-        }
-
-        const deltaLat = (Math.random() - 0.48) * 0.0006;
-        const deltaLng = (Math.random() - 0.48) * 0.0006;
-        
-        const velDelta = (Math.random() - 0.5) * 2;
-        const novaVel = Math.max(20, Math.min(125, +(v.ultima_velocidade + velDelta).toFixed(1)));
-        const novoRpm = Math.round(1100 + (novaVel * 14) + (Math.random() * 40));
-        
-        let tempDelta = (Math.random() - 0.5) * 0.3;
-        const baseTemp = v.ultima_temperatura_motor ?? 88.0;
-        let novaTemp = +(baseTemp + tempDelta).toFixed(1);
-        if (v.id === 'veic-02') {
-          novaTemp = Math.max(103.5, Math.min(106.8, novaTemp));
-        } else {
-          novaTemp = Math.max(85.0, Math.min(91.5, novaTemp));
-        }
-
-        // Calcula consumo instantâneo dinâmico no deslocamento simulado
-        const metricas = telemetriaService.calcularMetricas({
-          velocidade_kmh: novaVel,
-          rpm: novoRpm,
-          temperatura_motor: novaTemp,
-          nivel_combustivel_pct: v.ultimo_nivel_combustivel ?? 68,
-          tensao_bateria_v: v.ultima_tensao_bateria ?? 14.1,
-          tipo_combustivel: v.tipo_combustivel,
-          ignicao: 1
-        });
-
-        return {
-          ...v,
-          ultima_latitude: +(v.ultima_latitude + deltaLat).toFixed(6),
-          ultima_longitude: +(v.ultima_longitude + deltaLng).toFixed(6),
-          ultima_velocidade: novaVel,
-          ultimo_rpm: novoRpm,
-          ultima_temperatura_motor: novaTemp,
-          ultimo_nivel_combustivel: metricas.nivel_tanque_pct,
-          ultimo_consumo_kml: metricas.km_l,
-          ultimo_consumo_lh: metricas.consumo_lh,
-          ultima_atualizacao: new Date().toLocaleTimeString('pt-BR')
-        };
-      });
-
-      return { veiculos: veiculosAtualizados };
-    });
+    // Tolerância zero a mocks: simulação desativada para manter fidedignidade estrita aos dados reais do hardware
   },
 
   /**

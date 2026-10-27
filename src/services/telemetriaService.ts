@@ -70,10 +70,10 @@ class TelemetriaService {
    */
   public calcularMetricas(input: TelemetriaPidsInput): MetricasConsumoECU {
     const velocidade = Math.max(0, Number(input.velocidade_kmh ?? 0));
-    const rpm = Math.max(0, Number(input.rpm ?? (velocidade > 0 ? 1800 : 700)));
-    const tempMotor = Number(input.temperatura_motor ?? 88.0);
-    const tensaoBateria = +(Number(input.tensao_bateria_v ?? 14.1)).toFixed(1);
-    const nivelTanque = Math.min(100, Math.max(0, Math.round(Number(input.nivel_combustivel_pct ?? 68))));
+    const rpm = Math.max(0, Number(input.rpm ?? 0));
+    const tempMotor = Number(input.temperatura_motor ?? 0);
+    const tensaoBateria = +(Number(input.tensao_bateria_v ?? 0)).toFixed(1);
+    const nivelTanque = Math.min(100, Math.max(0, Math.round(Number(input.nivel_combustivel_pct ?? 0))));
     const ignicaoAtiva = input.ignicao === undefined || input.ignicao === null 
       ? (velocidade > 0 || rpm > 400) 
       : Boolean(input.ignicao);
