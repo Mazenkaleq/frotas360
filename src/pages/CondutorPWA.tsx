@@ -22,7 +22,8 @@ import {
   Download,
   Building2,
   UserCheck,
-  Play
+  Play,
+  Check
 } from 'lucide-react';
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
@@ -102,6 +103,7 @@ export const CondutorPWA: React.FC = () => {
   // Fallback de seleção manual em caso de falha de hardware de câmera
   const [selecaoManualAberta, setSelecaoManualAberta] = useState<boolean>(false);
   const [veiculosDisponiveis, setVeiculosDisponiveis] = useState<Veiculo[]>([]);
+  const [modalConfirmarEncerramento, setModalConfirmarEncerramento] = useState<boolean>(false);
   const [modalAvisoOcupado, setModalAvisoOcupado] = useState<{
     veiculo: Veiculo;
     motoristaNome: string;
@@ -294,16 +296,28 @@ export const CondutorPWA: React.FC = () => {
 
         let motAuth: Motorista | null = null;
 
-        if (urlToken) {
+        // Recupera token da URL ou do storage
+        const tokenAtivo = urlToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_condutor_token') : null);
+
+        if (tokenAtivo) {
+          // Salva no storage persistente do APK/PWA
+          try {
+            localStorage.setItem('frotas360_condutor_token', tokenAtivo);
+          } catch (e) {}
+
           // Consulta direta ao Cloudflare D1
-          motAuth = await d1Api.buscarMotoristaPorToken(urlToken);
+          motAuth = await d1Api.buscarMotoristaPorToken(tokenAtivo);
           if (motAuth) {
             // Guarda o registro completo no localStorage (chave condutor_auth)
             localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(motAuth));
             // Remove o token da URL para manter a navegação limpa
-            window.history.replaceState({}, document.title, window.location.pathname);
+            if (urlToken && typeof window !== 'undefined') {
+              window.history.replaceState({}, document.title, window.location.pathname);
+            }
           } else {
-            setErroAuth(`Token "${urlToken}" não foi localizado no Cloudflare D1 ou condutor inativo.`);
+            // Se o token salvo for inválido ou foi revogado, remove do storage
+            localStorage.removeItem('frotas360_condutor_token');
+            setErroAuth(`Token "${tokenAtivo}" não foi localizado no Cloudflare D1 ou condutor inativo.`);
           }
         } else {
           // Busca no localStorage pela chave condutor_auth (ou migração de chave legada)
@@ -311,6 +325,9 @@ export const CondutorPWA: React.FC = () => {
           if (stored) {
             try {
               motAuth = JSON.parse(stored);
+              if (motAuth?.token_acesso) {
+                localStorage.setItem('frotas360_condutor_token', motAuth.token_acesso);
+              }
             } catch (e) {}
           }
         }
@@ -854,6 +871,7 @@ export const CondutorPWA: React.FC = () => {
       try {
         const mot = await d1Api.buscarMotoristaPorToken(token);
         if (mot) {
+          localStorage.setItem('frotas360_condutor_token', token);
           localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(mot));
           window.history.replaceState({}, document.title, window.location.pathname);
           setMotorista(mot);
@@ -1096,12 +1114,8 @@ export const CondutorPWA: React.FC = () => {
   };
 
   // ENCERRAMENTO DO TURNO (ESTADO B -> ESTADO A)
-  const handleEncerrarTurno = async (silencioso: boolean = false) => {
+  const handleEncerrarTurno = async (silencioso: boolean = false, deslogarCondutor: boolean = false) => {
     if (!sessaoAtiva || !veiculoAtivo || !motorista) return;
-
-    if (!silencioso && !confirm(`Deseja realmente encerrar seu turno e liberar a viatura ${veiculoAtivo.placa}?`)) {
-      return;
-    }
 
     try {
       setEncerrando(true);
@@ -1272,14 +1286,23 @@ export const CondutorPWA: React.FC = () => {
       ultimoPontoCalculoVelRef.current = null;
       ultimaVelocidadeRef.current = 0;
 
-      // Retorna de imediato ao ESTADO A (Aguardando Viatura)
+      // Retorna ao ESTADO A (Aguardando Viatura) ou Desloga conforme escolha
       setSessaoAtiva(null);
       setVeiculoAtivo(null);
+      setModalConfirmarEncerramento(false);
+
+      if (deslogarCondutor) {
+        localStorage.removeItem(CONDUTOR_AUTH_KEY);
+        localStorage.removeItem('frotas360_driver_session');
+        localStorage.removeItem('frotas360_condutor_token');
+        setMotorista(null);
+      }
     } catch (err: any) {
       console.error('[CondutorPWA] Erro ao encerrar turno:', err);
       alert('Falha ao encerrar turno no Cloudflare D1. Tente novamente.');
     } finally {
       setEncerrando(false);
+      setModalConfirmarEncerramento(false);
     }
   };
 
@@ -1328,7 +1351,7 @@ export const CondutorPWA: React.FC = () => {
             <div>
               <div className="flex items-center justify-center gap-2">
                 <h1 className="text-2xl font-black tracking-tight text-white uppercase">
-                  Frotas 360 Condutor
+                  Frotas 360 - Cockpit do Condutor
                 </h1>
                 {Capacitor.isNativePlatform() && (
                   <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold text-[10px]">
@@ -1337,43 +1360,83 @@ export const CondutorPWA: React.FC = () => {
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-1">
-                {activeTenant?.nome_fantasia || activeTenant?.razao_social || activeTenant?.nome || 'Gestão Integrada de Frotas'}
+                Aponte a câmera para o QR Code do seu Crachá para iniciar
               </p>
             </div>
           </div>
 
-          <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-6 my-auto text-center">
-          <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto">
-            <UserCheck className="w-7 h-7" />
-          </div>
-
-          <div>
-            <h2 className="text-base font-bold text-white">Autenticação Direta do Condutor</h2>
-            <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-              Aponte a câmera para o <strong>QR Code do seu Crachá</strong> para entrar diretamente na operação.
-            </p>
-          </div>
-
-          {erroAuth && (
-            <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs flex items-center gap-2 text-left">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
-              <span>{erroAuth}</span>
+          <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5 my-auto text-center">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto">
+              <UserCheck className="w-7 h-7" />
             </div>
-          )}
 
-          {/* Botão de Leitura de Crachá */}
-          <button
-            onClick={() => abrirScanner('cracha')}
-            className="w-full py-4 px-6 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-emerald-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
-          >
-            <Camera className="w-5 h-5" />
-            <span>📷 LER QR CODE DO MEU CRACHÁ</span>
-          </button>
-        </div>
+            <div>
+              <h2 className="text-base font-bold text-white">Autenticação Direta do Condutor</h2>
+              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                Aponte a câmera para o <strong>QR Code do seu Crachá</strong> para entrar diretamente na operação.
+              </p>
+            </div>
 
-        <div className="text-center text-[11px] text-slate-500 pb-2">
-          CCO Frotas 360 • Acesso Operacional via Cloudflare D1
-        </div>
+            {erroAuth && (
+              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs flex items-center gap-2 text-left">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+                <span>{erroAuth}</span>
+              </div>
+            )}
+
+            {/* Botão de Leitura de Crachá */}
+            <button
+              onClick={() => abrirScanner('cracha')}
+              className="w-full py-4 px-6 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-emerald-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
+            >
+              <Camera className="w-5 h-5" />
+              <span>📷 LER QR CODE DO MEU CRACHÁ</span>
+            </button>
+
+            {/* Inserir Token Manualmente */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const form = e.currentTarget;
+                const input = form.elements.namedItem('tokenInput') as HTMLInputElement;
+                if (input && input.value.trim()) {
+                  handleQrCodeLido(input.value.trim(), 'cracha');
+                }
+              }}
+              className="pt-2 border-t border-slate-800/80 flex items-center gap-2"
+            >
+              <input
+                name="tokenInput"
+                type="text"
+                placeholder="Ou digite o Token do crachá..."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 font-mono"
+              />
+              <button
+                type="submit"
+                className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-slate-700 rounded-xl text-xs font-bold transition shrink-0"
+              >
+                Entrar
+              </button>
+            </form>
+          </div>
+
+          <div className="text-center text-[11px] text-slate-500 pb-2 space-y-1">
+            <div>CCO Frotas 360 • Acesso Operacional via Cloudflare D1</div>
+            {Capacitor.isNativePlatform() && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sessionStorage.setItem('frotas360_acesso_admin', '1');
+                    window.location.href = '/login';
+                  }}
+                  className="text-slate-500 hover:text-slate-300 underline text-[10px] cursor-pointer"
+                >
+                  Acesso Administrativo CCO (Gestores)
+                </button>
+              </div>
+            )}
+          </div>
 
         {/* Modal de Câmera */}
         {cameraAberta && (
@@ -1838,7 +1901,7 @@ export const CondutorPWA: React.FC = () => {
             {/* BOTÃO PRINCIPAL: ENCERRAR TURNO / LIBERAR CARRO */}
             <button
               id="btn-encerrar-turno"
-              onClick={() => handleEncerrarTurno()}
+              onClick={() => setModalConfirmarEncerramento(true)}
               disabled={encerrando}
               className="w-full py-4 px-6 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-rose-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
             >
@@ -2102,6 +2165,72 @@ export const CondutorPWA: React.FC = () => {
               className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider rounded-xl shadow-lg transition cursor-pointer"
             >
               Entendido
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE CONFIRMAÇÃO DE ENCERRAMENTO (MANTER CRACHÁ OU TROCAR) */}
+      {/* ============================================================== */}
+      {modalConfirmarEncerramento && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 animate-fade-in">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-5 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto shadow-inner">
+              <Power className="w-7 h-7" />
+            </div>
+
+            <div>
+              <h3 className="text-base font-black text-white">Encerrar Turno & Liberar Carro</h3>
+              <p className="text-xs text-slate-400 mt-1">
+                A viatura <strong className="text-white font-mono">{veiculoAtivo?.placa}</strong> será marcada como disponível no CCO.
+              </p>
+            </div>
+
+            <div className="bg-slate-950 rounded-2xl p-4 border border-slate-800 space-y-3 text-xs text-left">
+              <span className="text-[11px] font-bold text-slate-300 block">Como deseja prosseguir no aparelho?</span>
+              
+              <button
+                type="button"
+                onClick={() => handleEncerrarTurno(true, false)}
+                disabled={encerrando}
+                className="w-full py-3 px-3 bg-slate-800 hover:bg-slate-750 border border-slate-700 hover:border-emerald-500/50 rounded-xl text-left transition flex items-center justify-between group cursor-pointer"
+              >
+                <div>
+                  <div className="font-bold text-white group-hover:text-emerald-400 text-xs">
+                    Manter Meu Crachá Salvo
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Libera a viatura mas mantém {motorista?.nome} conectado
+                  </div>
+                </div>
+                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleEncerrarTurno(true, true)}
+                disabled={encerrando}
+                className="w-full py-3 px-3 bg-slate-800 hover:bg-slate-750 border border-slate-700 hover:border-rose-500/50 rounded-xl text-left transition flex items-center justify-between group cursor-pointer"
+              >
+                <div>
+                  <div className="font-bold text-white group-hover:text-rose-400 text-xs">
+                    Trocar de Condutor
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Desloga e pede novo QR Code de crachá
+                  </div>
+                </div>
+                <LogOut className="w-4 h-4 text-rose-400 shrink-0" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setModalConfirmarEncerramento(false)}
+              disabled={encerrando}
+              className="w-full py-2 text-xs font-semibold text-slate-400 hover:text-white transition"
+            >
+              Cancelar
             </button>
           </div>
         </div>

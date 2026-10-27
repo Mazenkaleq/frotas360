@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { ThemeProvider } from './context/ThemeContext';
 import { useStore } from './store/useStore';
 import { Sidebar } from './components/Sidebar';
@@ -106,6 +107,15 @@ const AppContent: React.FC = () => {
 
   // Rota direta PWA do Condutor (Acesso via QR Code sem necessidade de login administrativo)
   if (typeof window !== 'undefined' && (window.location.pathname.startsWith('/condutor') || window.location.pathname.startsWith('/motorista'))) {
+    return <CondutorPWA />;
+  }
+
+  // MODO NATIVO CAPACITOR (APK ANDROID):
+  // O APK é o cockpit operacional do condutor com Bluetooth Serial SPP (sem credenciais de e-mail/senha)
+  const isNative = typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
+  const querLoginAdmin = typeof window !== 'undefined' && (window.location.pathname === '/login' || window.location.search.includes('admin=true') || window.sessionStorage.getItem('frotas360_acesso_admin') === '1');
+
+  if (isNative && !querLoginAdmin && !usuarioAtual) {
     return <CondutorPWA />;
   }
 
