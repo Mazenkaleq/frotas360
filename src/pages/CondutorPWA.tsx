@@ -36,42 +36,42 @@ import { SnapToRoadService, Coordenada } from '../services/snapToRoadService';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
-/**
- * Parser inteligente de Token de Crachá
- * Extrai o token limpo quer o QR Code contenha a URL completa, JSON ou o token direto.
- */
-export function extrairTokenCracha(conteudoLido: string): string {
-  if (!conteudoLido) return '';
-  const texto = conteudoLido.trim();
+export function extrairIdentificadorQrCode(conteudo: string): string {
+  if (!conteudo) return '';
+  const texto = conteudo.trim();
 
-  // Caso 1: O QR Code contém a URL completa (ex: https://.../condutor?token=tok-xxx)
+  // Se for uma URL que contém o parâmetro ?token=
   if (texto.includes('token=')) {
     try {
-      const urlParams = new URLSearchParams(texto.split('?')[1] || '');
-      const token = urlParams.get('token');
+      const url = new URL(texto.startsWith('http') ? texto : `https://${texto}`);
+      const token = url.searchParams.get('token');
       if (token) return token.trim();
-    } catch (e) {
-      const match = texto.match(/token=([^&#]+)/);
-      if (match) return decodeURIComponent(match[1]).trim();
+    } catch {
+      const match = texto.match(/token=([a-zA-Z0-9\-_]+)/);
+      if (match && match[1]) return match[1].trim();
     }
   }
 
-  // Caso 2: Objeto JSON contendo token ou token_acesso
+  // Se o QR Code vier como JSON
   if (texto.startsWith('{') && texto.endsWith('}')) {
     try {
       const parsed = JSON.parse(texto);
       if (parsed.token_acesso) return String(parsed.token_acesso).trim();
       if (parsed.token) return String(parsed.token).trim();
-    } catch (e) {}
+    } catch {}
   }
 
-  // Caso 3: O QR Code contém o token direto (ex: tok-xxx)
+  // Se já for diretamente um token de condutor
   if (texto.startsWith('tok-')) {
     return texto;
   }
 
+  // Se for código ou placa de viatura, retorna o texto limpo
   return texto;
 }
+
+// Alias de retrocompatibilidade
+export const extrairTokenCracha = extrairIdentificadorQrCode;
 
 // Geocodificação reversa real consultando Nominatim / OpenStreetMap
 async function obterEnderecoReverso(lat: number, lng: number): Promise<string> {
@@ -814,12 +814,58 @@ export const CondutorPWA: React.FC = () => {
     const textoLimpo = (conteudoLido || '').trim();
 
     try {
+      // 0. VERIFICAÇÃO PRIORITÁRIA DE CRACHÁ DE CONDUTOR:
+      // Se a URL ou texto contiver 'token=' ou começar com 'tok-', é indiscutivelmente o Crachá do Condutor
+      if (textoLimpo.includes('token=') || textoLimpo.startsWith('tok-') || modo === 'cracha') {
+        const tokenExtraido = extrairIdentificadorQrCode(textoLimpo);
+        console.log('[CondutorPWA] Prioridade Crachá - Texto:', textoLimpo, '-> Token:', tokenExtraido);
+
+        if (tokenExtraido) {
+          setCarregandoAuth(true);
+          try {
+            const mot = await d1Api.buscarMotoristaPorToken(tokenExtraido);
+            if (mot) {
+              localStorage.setItem('frotas360_condutor_token', tokenExtraido);
+              localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(mot));
+              window.history.replaceState({}, document.title, window.location.pathname);
+              setMotorista(mot);
+
+              const sessao = await d1Api.getSessaoAtivaMotorista(mot.id);
+              if (sessao && sessao.status === 'ativo') {
+                setSessaoAtiva(sessao);
+                setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
+                const veics = await d1Api.getVeiculos(undefined, sessao.tenant_id);
+                const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
+                if (v) setVeiculoAtivo(v);
+              }
+
+              // Se havia uma viatura pré-escaneada, assume imediatamente
+              const pendingVeicId = sessionStorage.getItem('frotas360_pending_veiculo_id');
+              if (pendingVeicId && (!sessao || sessao.status !== 'ativo')) {
+                sessionStorage.removeItem('frotas360_pending_veiculo_id');
+                const target = (await d1Api.getVeiculos()).find(v => String(v.id) === String(pendingVeicId));
+                if (target) {
+                  setTimeout(() => {
+                    assumirViaturaOperacional(target);
+                  }, 400);
+                }
+              }
+              return;
+            }
+          } catch (e) {
+            console.error('[CondutorPWA] Erro ao buscar motorista por token:', e);
+          } finally {
+            setCarregandoAuth(false);
+          }
+        }
+      }
+
       // 1. AUTO-DETECÇÃO: VERIFICA SE É QR CODE DE VIATURA / CARRO
-      // Suporta URLs (ex: https://dominio/condutor?veiculo_id=UUID ou ?placa=ABC1234), JSON ou ID/Placa direta
+      // Suporta URLs (ex: ?veiculo_id=UUID ou ?placa=ABC1234), JSON ou ID/Placa direta
       let veiculoIdDetectado: string | null = null;
       let placaDetectada: string | null = null;
 
-      if (textoLimpo.includes('veiculo_id=') || textoLimpo.includes('placa=') || (textoLimpo.startsWith('http') && textoLimpo.includes('/condutor'))) {
+      if (textoLimpo.includes('veiculo_id=') || textoLimpo.includes('placa=')) {
         try {
           const urlObj = new URL(textoLimpo.startsWith('http') ? textoLimpo : `https://frotas360.local/${textoLimpo.replace(/^\//, '')}`);
           veiculoIdDetectado = urlObj.searchParams.get('veiculo_id') || urlObj.searchParams.get('veicId');
