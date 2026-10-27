@@ -35,6 +35,7 @@ import { HistoricoPosicao, RelatorioSessao, MetricasConsolidadasViagem, STATUS_R
 import { d1Api } from '../services/d1Api';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { RouteMatchingService } from '../services/routeMatchingService';
+import { SnapToRoadService } from '../services/snapToRoadService';
 
 // ============================================================================
 // PARADAS / OCIOSIDADE

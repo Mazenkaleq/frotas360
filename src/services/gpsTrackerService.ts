@@ -3,6 +3,9 @@ import { d1Api } from './d1Api';
 import { obdBluetoothService } from './obdBluetoothService';
 import { telemetriaService } from './telemetriaService';
 import { telemetriaQueue } from './telemetriaQueue';
+import { SnapToRoadService } from './snapToRoadService';
+
+export { SnapToRoadService };
 
 export interface TrackerState {
   isTracking: boolean;
@@ -251,7 +254,7 @@ class GpsTrackerService {
     if (options?.tipoFonte === 'obd_bluetooth') {
       this.fonteDado = 'obd_bluetooth';
       // Tenta apenas reconexão silenciosa com dispositivos previamente autorizados sem abrir popup do navegador
-      obdBluetoothService.autoReconectar().then((reconnected) => {
+      obdBluetoothService.autoReconectar().then((reconnected: boolean) => {
         this.bluetoothConnected = !!reconnected;
         if (reconnected) {
           const telemetria = obdBluetoothService.getTelemetria();

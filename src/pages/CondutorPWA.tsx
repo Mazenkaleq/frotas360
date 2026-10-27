@@ -30,6 +30,7 @@ import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
 import { Motorista, Veiculo, SessaoViatura, PontoOfflineFila, STATUS_ROTULOS } from '../types';
 import { encodePolyline } from '../utils/polyline';
+import { SnapToRoadService, Coordenada } from '../services/snapToRoadService';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
@@ -1150,8 +1151,22 @@ export const CondutorPWA: React.FC = () => {
       const kmPercorrido = +(Math.max(1.0, (duracaoMinutos * 0.45))).toFixed(1);
       const kmFinal = (veiculoAtivo.odometro_km || 0) + kmPercorrido;
 
-      // Codifica a polilinha comprimida da rota percorrida
-      const trajetoPolilinha = coordenadasTrajeto.length > 0 ? encodePolyline(coordenadasTrajeto) : null;
+      // Ajusta os pontos de GPS na malha viária real (Snap to Roads) para o asfalto das vias
+      let trajetoParaGravar: [number, number][] = coordenadasTrajeto;
+      if (coordenadasTrajeto.length >= 2) {
+        try {
+          const pontosCoord: Coordenada[] = coordenadasTrajeto.map(([lat, lng]) => ({ lat, lng }));
+          const pontosCasados = await SnapToRoadService.ajustarNaMalhaViaria(pontosCoord);
+          if (pontosCasados && pontosCasados.length >= 2) {
+            trajetoParaGravar = pontosCasados.map(p => [p.lat, p.lng]);
+          }
+        } catch (snapErr) {
+          console.warn('[CondutorPWA] Snap to road fallback para coordenadas originais:', snapErr);
+        }
+      }
+
+      // Codifica a polilinha comprimida da rota percorrida e cravada nas vias
+      const trajetoPolilinha = trajetoParaGravar.length > 0 ? encodePolyline(trajetoParaGravar) : null;
 
       // Consolidação das métricas reais acumuladas durante o percurso
       const consumoMedio = amostrasConsumoRef.current.length > 0

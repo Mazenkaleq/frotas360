@@ -188,6 +188,48 @@ class ObdBluetoothService {
   }
 
   /**
+   * Reconexão silenciosa e autônoma sem exigir clique ou diálogo do usuário
+   * Utiliza navigator.bluetooth.getDevices() para scanners previamente emparelhados
+   */
+  public async autoReconectar(): Promise<boolean> {
+    if (typeof navigator === 'undefined' || !('bluetooth' in navigator) || !(navigator as any).bluetooth.getDevices) {
+      return false;
+    }
+    try {
+      const devices = await (navigator as any).bluetooth.getDevices();
+      const obdDevice = devices.find((d: any) => 
+        (d.name && (d.name.includes('OBD') || d.name.includes('ELM') || d.name.includes('V-LINK') || d.name.includes('OBDII')))
+      );
+      if (obdDevice && obdDevice.gatt && !obdDevice.gatt.connected) {
+        console.log('[OBD Auto] Dispositivo pré-autorizado encontrado. Reconectando silenciosamente...', obdDevice.name);
+        this.bluetoothDevice = obdDevice;
+        this.device = obdDevice;
+        obdDevice.addEventListener('gattserverdisconnected', () => {
+          console.warn('[OBD Bluetooth] Aparelho desconectado fisicamente.');
+          this.desconectar();
+        });
+        const server = await obdDevice.gatt.connect();
+        this.gattServer = server;
+        this.server = server;
+        this.isConnected = true;
+
+        await this.descobrirCanaisSerial(server);
+
+        this.telemetria.conectado = true;
+        this.telemetria.status = 'conectado_bluetooth';
+        this.telemetria.dispositivoNome = obdDevice.name || 'OBD2 Autônomo';
+        this.notify();
+
+        await this.inicializarChipELM();
+        return true;
+      }
+    } catch (e) {
+      console.warn('[OBD Auto] Tentativa silenciosa de reconexão aguarda próximo ciclo:', e);
+    }
+    return false;
+  }
+
+  /**
    * Descobre automaticamente as características de leitura e escrita
    */
   private async descobrirCanaisSerial(server: any): Promise<void> {
