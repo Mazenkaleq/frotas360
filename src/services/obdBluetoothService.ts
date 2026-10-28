@@ -795,12 +795,15 @@ class ObdBluetoothService {
           console.log('[OBD Fallback 0100]:', r0100Auto.trim());
         }
 
-        // Faz leitura imediata da bateria (ATRV) e do RPM (010C) logo após abrir a rede CAN
+        // Faz leitura imediata da bateria (ATRV), RPM (010C) e Nível de Combustível (012F) logo após abrir a rede CAN
         const rBatInit = await this.enviarComandoSerial('ATRV', 800);
         this.processarRespostaELM(rBatInit, 'ATRV');
 
         const rRpmInit = await this.enviarComandoSerial('010C', 1000);
         this.processarRespostaELM(rRpmInit, '010C');
+
+        const rFuelInit = await this.enviarComandoSerial('012F', 900);
+        this.processarRespostaELM(rFuelInit, '012F');
 
         console.log('[OBD] Handshake CAN concluído! Iniciando loop contínuo de leitura de PIDs...');
         this.iniciarLoopLeitura();
@@ -901,6 +904,14 @@ class ObdBluetoothService {
           this.processarRespostaELM(respMaf, '0110');
         }
 
+        if (!this.isConnected) return;
+
+        // 5. Nível de Tanque de Combustível (PID 012F) - lido periodicamente
+        if (this.cicloContador % 4 === 0 || this.telemetria.nivelCombustivel <= 0) {
+          const respFuel = await this.enviarComandoSerial('012F', 900);
+          this.processarRespostaELM(respFuel, '012F');
+        }
+
         this.notify();
       } else if (this.modoConexao === 'ble') {
         await this.enviarComando('010C');
@@ -910,6 +921,10 @@ class ObdBluetoothService {
         await this.enviarComando('010D');
         await delay(250);
         await this.enviarComando('0105');
+        if (this.cicloContador % 4 === 0 || this.telemetria.nivelCombustivel <= 0) {
+          await delay(250);
+          await this.enviarComando('012F');
+        }
       }
     } catch (err: any) {
       console.warn('[OBD Loop] Erro na leitura serial:', err);

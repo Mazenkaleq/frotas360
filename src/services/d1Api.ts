@@ -3712,6 +3712,7 @@ export class D1ApiClient {
     rpm?: number;
     temperatura_motor?: number;
     tensao_bateria?: number;
+    nivel_combustivel?: number;
   }): Promise<boolean> {
     const {
       veiculo_id,
@@ -3729,7 +3730,8 @@ export class D1ApiClient {
       gravar_historico,
       rpm = 0,
       temperatura_motor,
-      tensao_bateria
+      tensao_bateria,
+      nivel_combustivel
     } = dados;
 
     const velFinal = Number(velocidade) < 3.5 ? 0 : Number(velocidade);
@@ -3749,6 +3751,7 @@ export class D1ApiClient {
             ultima_velocidade = ?,
             ultimo_rpm = ?,
             ultima_tensao_bateria = COALESCE(?, ultima_tensao_bateria),
+            ultima_temperatura_motor = COALESCE(?, ultima_temperatura_motor),
             ultima_ignicao = ?,
             ultimo_rumo = ?,
             status_operacional = ?,
@@ -3763,6 +3766,7 @@ export class D1ApiClient {
           velFinal,
           Number(rpm || 0),
           tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null,
+          temperatura_motor !== undefined && temperatura_motor !== null ? Number(temperatura_motor) : null,
           Number(ignicao !== undefined ? ignicao : 1),
           Number(rumo || 0),
           statusFinal,
@@ -3776,8 +3780,10 @@ export class D1ApiClient {
               ultima_latitude = ?,
               ultima_longitude = ?,
               ultima_velocidade = ?,
-              ultimo_rumo = ?,
+              ultimo_rpm = ?,
+              ultima_tensao_bateria = COALESCE(?, ultima_tensao_bateria),
               ultima_ignicao = ?,
+              ultimo_rumo = ?,
               status_operacional = ?,
               motorista_id = COALESCE(?, motorista_id),
               ultima_atualizacao = datetime('now'),
@@ -3788,27 +3794,32 @@ export class D1ApiClient {
             Number(latitude),
             Number(longitude),
             velFinal,
-            Number(rumo || 0),
+            Number(rpm || 0),
+            tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null,
             Number(ignicao !== undefined ? ignicao : 1),
+            Number(rumo || 0),
             statusFinal,
             motorista_id ? String(motorista_id) : null,
             String(veiculo_id)
           ]);
         }
 
-        // 2. Insere em historico_posicoes apenas quando deveGravarHistorico for verdadeiro (evita linhas triangulares com veículo parado)
+        // 2. Insere em historico_posicoes se gravar_historico for verdadeiro ou primeiro ponto da corrida
         if (deveGravarHistorico) {
+          const dadosExtras = nivel_combustivel !== undefined && nivel_combustivel !== null
+            ? JSON.stringify({ nivel_combustivel: Number(nivel_combustivel) })
+            : null;
           const sqlHistDireto = `
             INSERT INTO historico_posicoes (
               tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id,
               latitude, longitude, velocidade, rumo, ignicao,
-              rpm, temperatura_motor, tensao_bateria,
+              rpm, temperatura_motor, tensao_bateria, dados_extras_json,
               data_hora_gps, data_hora_servidor, sincronizado_em
             ) VALUES (
               COALESCE((SELECT tenant_id FROM veiculos WHERE id = ?), ?, 'tenant-pmcv'),
               ?, ?, ?, ?,
               ?, ?, ?, ?, ?,
-              ?, ?, ?,
+              ?, ?, ?, ?,
               datetime('now'), datetime('now'), datetime('now')
             );
           `;
@@ -3826,7 +3837,8 @@ export class D1ApiClient {
             Number(ignicao !== undefined ? ignicao : 1),
             rpm !== undefined && rpm !== null ? Number(rpm) : null,
             temperatura_motor !== undefined && temperatura_motor !== null ? Number(temperatura_motor) : null,
-            tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null
+            tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null,
+            dadosExtras
           ]);
         }
       } catch (err) {

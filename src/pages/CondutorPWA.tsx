@@ -652,6 +652,7 @@ export const CondutorPWA: React.FC = () => {
             }
 
             try {
+              // Durante corrida ativa, sempre envia a telemetria viva para atualizar a tabela veiculos e CCO
               const resEnvio = await d1Api.enviarTelemetriaPosicao({
                 veiculo_id: veiculoAtivo.id,
                 tenant_id: tenantIdFinal,
@@ -663,12 +664,13 @@ export const CondutorPWA: React.FC = () => {
                 longitude: lngEnvio,
                 velocidade: velKmH,
                 rumo: heading || 0,
-                ignicao: 1,
-                rpm: obdLive.rpm > 0 ? obdLive.rpm : undefined,
+                ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
+                rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
                 temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
                 tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
-                status_operacional: statusOperacional,
-                gravar_historico: deveGravarHistorico
+                nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
+                status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
+                gravar_historico: deveGravarHistorico || isPrimeiroPonto
               });
 
               if (resEnvio && pontoOfflineCriado) {
@@ -691,7 +693,56 @@ export const CondutorPWA: React.FC = () => {
 
     watchIdRef.current = watchId;
 
+    // Batimento cardíaco contínuo (a cada 4 segundos) para garantir envio ao D1 mesmo com veículo parado
+    const heartbeatTimer = setInterval(() => {
+      const agora = Date.now();
+      const tempoDesdeUltimoEnvio = agora - (ultimoEnvioD1TimeRef.current || 0);
+      if (tempoDesdeUltimoEnvio < 4000) return;
+
+      ultimoEnvioD1TimeRef.current = agora;
+      const obdLive = obdBluetoothService.getTelemetria();
+      const velObd = (obdLive.status === 'conectado_bluetooth' && obdLive.velocidade > 0) ? obdLive.velocidade : 0;
+      const velKmH = velObd >= 3.5 ? Math.round(velObd) : (ultimaVelocidadeRef.current >= 3.5 ? ultimaVelocidadeRef.current : 0);
+
+      const latEnvio = ultimaPosicaoGravadaRef.current?.lat
+        ?? ultimoPontoCalculoVelRef.current?.lat
+        ?? Number(veiculoAtivo.ultima_latitude || -15.5458);
+      const lngEnvio = ultimaPosicaoGravadaRef.current?.lng
+        ?? ultimoPontoCalculoVelRef.current?.lng
+        ?? Number(veiculoAtivo.ultima_longitude || -54.2966);
+
+      const isPrimeiroPonto = !ultimaPosicaoGravadaRef.current;
+      if (isPrimeiroPonto) {
+        ultimaPosicaoGravadaRef.current = { lat: latEnvio, lng: lngEnvio };
+      }
+
+      const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
+      const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
+      const tenantIdFinal = veiculoAtivo.tenant_id || sessaoAtiva.tenant_id || motorista.tenant_id;
+
+      d1Api.enviarTelemetriaPosicao({
+        veiculo_id: veiculoAtivo.id,
+        tenant_id: tenantIdFinal,
+        dispositivo_id: dispIdFinal,
+        device_uuid: deviceIdSessao,
+        motorista_id: motorista.id,
+        sessao_id: sessaoAtiva.id,
+        latitude: latEnvio,
+        longitude: lngEnvio,
+        velocidade: velKmH,
+        rumo: ultimoHeadingGravadoRef.current || 0,
+        ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
+        rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
+        temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
+        tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
+        nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
+        status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
+        gravar_historico: isPrimeiroPonto
+      }).catch(() => {});
+    }, 4000);
+
     return () => {
+      clearInterval(heartbeatTimer);
       if (watchId !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
         navigator.geolocation.clearWatch(watchId);
       }
