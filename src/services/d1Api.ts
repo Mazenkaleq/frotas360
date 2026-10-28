@@ -61,12 +61,10 @@ const CF_ACCOUNT_ID = import.meta.env.VITE_CF_ACCOUNT_ID || '';
 const CF_DATABASE_ID = import.meta.env.VITE_CF_DATABASE_ID || '';
 const CF_API_TOKEN = import.meta.env.VITE_CF_API_TOKEN || '';
 
-const CLOUDFLARE_DIRECT_URL = (CF_ACCOUNT_ID && CF_DATABASE_ID)
-  ? `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
-  : '';
-
-// No APK nativo, prioriza a chamada direta à Cloudflare API ou endpoint funcional da Vercel
-const D1_ENDPOINT = CLOUDFLARE_DIRECT_URL || (isNativeApk ? 'https://frotas360.vercel.app/api/d1' : '/api/d1');
+// O endpoint deve passar pelo proxy da Vercel (Edge Function) que tem CORS liberado e credenciais seguras
+const D1_ENDPOINT = isNativeApk
+  ? 'https://frotas360.vercel.app/api/d1'
+  : '/api/d1';
 
 // Estado local em memória e persistido via LocalStorage para resiliência e fallback offline
 class LocalD1Database {
@@ -3742,192 +3740,54 @@ export class D1ApiClient {
     velocidade: number;
     rumo?: number;
     ignicao?: number;
-    status_operacional?: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | StatusOperacionalVeiculo;
+    status_operacional?: string;
     gravar_historico?: boolean;
     rpm?: number;
     temperatura_motor?: number;
     tensao_bateria?: number;
     nivel_combustivel?: number;
   }): Promise<boolean> {
-    const {
-      veiculo_id,
-      tenant_id,
-      dispositivo_id,
-      device_uuid,
-      motorista_id,
-      sessao_id,
-      latitude,
-      longitude,
-      velocidade = 0,
-      rumo = 0,
-      ignicao = 1,
-      status_operacional,
-      gravar_historico,
-      rpm = 0,
-      temperatura_motor,
-      tensao_bateria,
-      nivel_combustivel
-    } = dados;
+    const payload = {
+      action: 'enviarTelemetriaPosicao',
+      veiculo_id: String(dados.veiculo_id),
+      tenant_id: dados.tenant_id ? String(dados.tenant_id) : undefined,
+      dispositivo_id: dados.dispositivo_id || dados.device_uuid || 'app-condutor-apk',
+      device_uuid: dados.device_uuid || 'app-condutor-apk',
+      motorista_id: dados.motorista_id ? String(dados.motorista_id) : null,
+      sessao_id: dados.sessao_id ? String(dados.sessao_id) : null,
+      latitude: Number(dados.latitude),
+      longitude: Number(dados.longitude),
+      velocidade: Number(dados.velocidade || 0),
+      rumo: Number(dados.rumo || 0),
+      ignicao: Number(dados.ignicao !== undefined ? dados.ignicao : 1),
+      status_operacional: dados.status_operacional,
+      gravar_historico: dados.gravar_historico,
+      rpm: Number(dados.rpm || 0),
+      temperatura_motor: dados.temperatura_motor ? Number(dados.temperatura_motor) : null,
+      tensao_bateria: dados.tensao_bateria ? Number(dados.tensao_bateria) : null,
+      nivel_combustivel: dados.nivel_combustivel ? Number(dados.nivel_combustivel) : null
+    };
 
-    const velFinal = Number(velocidade) < 3.5 ? 0 : Number(velocidade);
-    const deveGravarHistorico = gravar_historico !== undefined ? Boolean(gravar_historico) : (velFinal >= 3.5);
-    const v = localDb.getVeiculos().find(veic => String(veic.id) === String(veiculo_id));
-    const tenantIdFinal = tenant_id ? String(tenant_id) : String(v?.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv');
-    const dispositivoIdFinal = String(dispositivo_id || v?.dispositivo_id || device_uuid || 'app-condutor-apk');
-    const statusFinal = status_operacional || (velFinal >= 3.5 ? 'em_transito' : 'parado_ligado');
-
-    if (this.isConfigured) {
-      let gravouNoD1 = false;
-      try {
-        // 1. Atualiza a viatura (veiculos) conforme estado real (em_transito ou parado_ligado)
-        const sqlVeiculo = `
-          UPDATE veiculos SET
-            ultima_latitude = ?,
-            ultima_longitude = ?,
-            ultima_velocidade = ?,
-            ultimo_rpm = ?,
-            ultima_tensao_bateria = COALESCE(?, ultima_tensao_bateria),
-            ultima_temperatura_motor = COALESCE(?, ultima_temperatura_motor),
-            ultima_ignicao = ?,
-            ultimo_rumo = ?,
-            status_operacional = ?,
-            motorista_id = COALESCE(?, motorista_id),
-            ultima_atualizacao = datetime('now'),
-            sincronizado_em = datetime('now')
-          WHERE id = ?;
-        `;
-        const resVeic = await this.executeD1Http(sqlVeiculo, [
-          Number(latitude),
-          Number(longitude),
-          velFinal,
-          Number(rpm || 0),
-          tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null,
-          temperatura_motor !== undefined && temperatura_motor !== null ? Number(temperatura_motor) : null,
-          Number(ignicao !== undefined ? ignicao : 1),
-          Number(rumo || 0),
-          statusFinal,
-          motorista_id ? String(motorista_id) : null,
-          String(veiculo_id)
-        ]);
-
-        if (resVeic.success) {
-          gravouNoD1 = true;
-        } else {
-          const sqlVeiculoFallback = `
-            UPDATE veiculos SET
-              ultima_latitude = ?,
-              ultima_longitude = ?,
-              ultima_velocidade = ?,
-              ultimo_rpm = ?,
-              ultima_tensao_bateria = COALESCE(?, ultima_tensao_bateria),
-              ultima_ignicao = ?,
-              ultimo_rumo = ?,
-              status_operacional = ?,
-              motorista_id = COALESCE(?, motorista_id),
-              ultima_atualizacao = datetime('now'),
-              sincronizado_em = datetime('now')
-            WHERE id = ?;
-          `;
-          const resVeicFb = await this.executeD1Http(sqlVeiculoFallback, [
-            Number(latitude),
-            Number(longitude),
-            velFinal,
-            Number(rpm || 0),
-            tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null,
-            Number(ignicao !== undefined ? ignicao : 1),
-            Number(rumo || 0),
-            statusFinal,
-            motorista_id ? String(motorista_id) : null,
-            String(veiculo_id)
-          ]);
-          gravouNoD1 = resVeicFb.success;
-        }
-
-        // 2. Insere em historico_posicoes se gravar_historico for verdadeiro ou primeiro ponto da corrida
-        if (deveGravarHistorico) {
-          const dadosExtras = nivel_combustivel !== undefined && nivel_combustivel !== null
-            ? JSON.stringify({ nivel_combustivel: Number(nivel_combustivel) })
-            : null;
-          const sqlHistDireto = `
-            INSERT INTO historico_posicoes (
-              tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id,
-              latitude, longitude, velocidade, rumo, ignicao,
-              rpm, temperatura_motor, tensao_bateria, dados_extras_json,
-              data_hora_gps, data_hora_servidor, sincronizado_em
-            ) VALUES (
-              COALESCE((SELECT tenant_id FROM veiculos WHERE id = ?), ?, 'tenant-pmcv'),
-              ?, ?, ?, ?,
-              ?, ?, ?, ?, ?,
-              ?, ?, ?, ?,
-              datetime('now'), datetime('now'), datetime('now')
-            );
-          `;
-          const resHist = await this.executeD1Http(sqlHistDireto, [
-            String(veiculo_id),
-            tenantIdFinal,
-            String(veiculo_id),
-            dispositivoIdFinal || 'app-condutor-apk',
-            motorista_id ? String(motorista_id) : null,
-            sessao_id ? String(sessao_id) : null,
-            Number(latitude),
-            Number(longitude),
-            velFinal,
-            Number(rumo || 0),
-            Number(ignicao !== undefined ? ignicao : 1),
-            rpm !== undefined && rpm !== null ? Number(rpm) : null,
-            temperatura_motor !== undefined && temperatura_motor !== null ? Number(temperatura_motor) : null,
-            tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null,
-            dadosExtras
-          ]);
-          gravouNoD1 = gravouNoD1 && resHist.success;
-        }
-      } catch (err) {
-        console.warn('[D1 API] Erro ao enviar telemetria para o D1:', err);
-        gravouNoD1 = false;
-      }
-
-      localDb.atualizarLocalizacaoVeiculo(veiculo_id, latitude, longitude, velFinal, rumo);
-
-      if (deveGravarHistorico) {
-        const pontoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}`;
-        localDb.adicionarPontoHistorico({
-          id: pontoId,
-          veiculo_id,
-          motorista_id: motorista_id || null,
-          sessao_id: sessao_id || null,
-          latitude,
-          longitude,
-          velocidade: velFinal,
-          rumo,
-          ignicao: Number(ignicao !== undefined ? ignicao : 1),
-          capturado_em: new Date().toISOString(),
-          fonte_dado: 'celular'
-        });
-      }
-
-      return gravouNoD1;
-    }
-
-    localDb.atualizarLocalizacaoVeiculo(veiculo_id, latitude, longitude, velFinal, rumo);
-
-    if (deveGravarHistorico) {
-      const pontoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}`;
-      localDb.adicionarPontoHistorico({
-        id: pontoId,
-        veiculo_id,
-        motorista_id: motorista_id || null,
-        sessao_id: sessao_id || null,
-        latitude,
-        longitude,
-        velocidade: velFinal,
-        rumo,
-        ignicao: Number(ignicao !== undefined ? ignicao : 1),
-        capturado_em: new Date().toISOString(),
-        fonte_dado: 'celular'
+    try {
+      const res = await fetch(D1_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
       });
+
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        // Atualiza o estado em memória local também
+        localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
+        return true;
+      }
+    } catch (err) {
+      console.warn('[D1 API] Falha ao enviar telemetria via proxy Vercel:', err);
     }
 
-    return true;
+    // Fallback para cache local se estiver offline
+    localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
+    return false;
   }
 
   /**
@@ -3938,20 +3798,6 @@ export class D1ApiClient {
     motoristaId?: string | number | null,
     dadosFinais?: Partial<SessaoViatura>
   ): Promise<boolean> {
-    const sqlVeiculo = `
-      UPDATE veiculos SET
-        motorista_id = NULL,
-        motorista_padrao_id = NULL,
-        ultima_ignicao = 0,
-        ultima_velocidade = 0,
-        ultimo_rpm = 0,
-        status_operacional = 'disponivel',
-        status = 'ativo',
-        ultima_atualizacao = datetime('now'),
-        sincronizado_em = datetime('now')
-      WHERE id = ?;
-    `;
-
     const sqlSessao = `
       UPDATE sessoes_viatura SET
         status = 'finalizado',
@@ -3977,29 +3823,43 @@ export class D1ApiClient {
 
     if (this.isConfigured) {
       try {
-        await this.executeD1Http(sqlVeiculo, [String(veiculoId)]);
-        await this.executeD1Http(sqlSessao, [
-          dadosFinais?.destino_nome || null,
-          dadosFinais?.destino_lat || null,
-          dadosFinais?.destino_lng || null,
-          dadosFinais?.km_final || null,
-          dadosFinais?.distancia_km || null,
-          dadosFinais?.duracao_minutos || null,
-          dadosFinais?.consumo_medio_kml || null,
-          dadosFinais?.velocidade_maxima || null,
-          dadosFinais?.tempo_parado_minutos ?? null,
-          dadosFinais?.paradas_json ?? null,
-          dadosFinais?.temp_motor_max ?? null,
-          dadosFinais?.alerta_superaquecimento ?? null,
-          dadosFinais?.rpm_maximo ?? null,
-          dadosFinais?.tensao_bateria_min ?? null,
-          dadosFinais?.trajeto_polilinha ?? null,
-          dadosFinais?.expurgo_status ?? 'consolidado',
-          dadosFinais?.id || null,
-          String(veiculoId)
-        ]);
-      } catch (err) {
-        console.warn('[D1 API] Erro ao encerrar turno condutor no D1:', err);
+        await fetch(D1_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'encerrarTurnoCondutor',
+            veiculo_id: String(veiculoId)
+          })
+        });
+      } catch (e) {
+        console.warn('[D1 API] Erro ao encerrar turno via proxy:', e);
+      }
+
+      if (dadosFinais) {
+        try {
+          await this.executeD1Http(sqlSessao, [
+            dadosFinais?.destino_nome || null,
+            dadosFinais?.destino_lat || null,
+            dadosFinais?.destino_lng || null,
+            dadosFinais?.km_final || null,
+            dadosFinais?.distancia_km || null,
+            dadosFinais?.duracao_minutos || null,
+            dadosFinais?.consumo_medio_kml || null,
+            dadosFinais?.velocidade_maxima || null,
+            dadosFinais?.tempo_parado_minutos ?? null,
+            dadosFinais?.paradas_json ?? null,
+            dadosFinais?.temp_motor_max ?? null,
+            dadosFinais?.alerta_superaquecimento ?? null,
+            dadosFinais?.rpm_maximo ?? null,
+            dadosFinais?.tensao_bateria_min ?? null,
+            dadosFinais?.trajeto_polilinha ?? null,
+            dadosFinais?.expurgo_status ?? 'consolidado',
+            dadosFinais?.id || null,
+            String(veiculoId)
+          ]);
+        } catch (err) {
+          console.warn('[D1 API] Erro ao atualizar dados finais da sessão no D1:', err);
+        }
       }
     }
 
