@@ -221,9 +221,9 @@ export const CondutorPWA: React.FC = () => {
       // Dispara também a sincronização interna do gpsTrackerService se houver fila em memória
       await gpsTrackerService.sincronizarFila().catch(() => {});
 
-      const pontosPendentes = await telemetriaQueue.obterPontosPendentes(50);
+      const pontosPendentes = await telemetriaQueue.obterPontosPendentes(100);
+      console.log('[Sincronizador] Despejando fila pendente no D1:', pontosPendentes.length);
       if (pontosPendentes.length > 0) {
-        console.log(`[CondutorPWA] Descarregando lote de ${pontosPendentes.length} posições offline no D1...`);
         const sucesso = await d1Api.salvarLotePosicoes(pontosPendentes);
         if (sucesso) {
           const idsSincronizados = pontosPendentes.map(p => p.id);
@@ -431,6 +431,7 @@ export const CondutorPWA: React.FC = () => {
     };
 
     inicializarCondutor();
+    descarregarFilaOffline();
     fetch('https://frotas360.vercel.app/version.json?nocache=' + Date.now())
       .then(res => (res.ok ? res.json() : null))
       .then(data => {
@@ -673,13 +674,14 @@ export const CondutorPWA: React.FC = () => {
                 gravar_historico: deveGravarHistorico || isPrimeiroPonto
               });
 
-              if (resEnvio && pontoOfflineCriado) {
-                // Sucesso na escrita D1: remove da fila offline
-                await telemetriaQueue.deletarPontosSincronizados([pontoFilaId]);
+              if (resEnvio) {
+                if (pontoOfflineCriado) {
+                  // Sucesso na escrita D1: remove da fila offline
+                  await telemetriaQueue.deletarPontosSincronizados([pontoFilaId]);
+                }
+                // Assim que o D1 confirmar a gravação com sucesso, despeja todos os pontos pendentes da fila
+                descarregarFilaOffline();
               }
-
-              // Se a conexão respondeu OK, tenta descarregar quaisquer pontos pendentes que ficaram para trás
-              descarregarFilaOffline();
             } catch (err) {
               // Conexão oscilou ou 4G caiu: o ponto PERMANECE SEGURO no IndexedDB para sincronização posterior
               console.warn('[CondutorPWA] Rede instável: ponto retido no IndexedDB para sincronização posterior:', err);
@@ -738,6 +740,10 @@ export const CondutorPWA: React.FC = () => {
         nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
         status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
         gravar_historico: isPrimeiroPonto
+      }).then((ok) => {
+        if (ok) {
+          descarregarFilaOffline();
+        }
       }).catch(() => {});
     }, 4000);
 

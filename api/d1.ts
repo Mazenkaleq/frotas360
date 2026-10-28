@@ -2,35 +2,37 @@ export const config = {
   runtime: 'edge',
 };
 
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-Id, X-Device-Uuid',
+};
+
 export default async function handler(req: Request) {
   if (req.method === 'OPTIONS') {
     return new Response(null, {
       status: 204,
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-Id, X-Device-Uuid',
-      },
+      headers: CORS_HEADERS,
     });
   }
 
   if (req.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Método não permitido' }), {
       status: 405,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...CORS_HEADERS },
     });
   }
 
   try {
     const body = await req.json();
-    const accountId = process.env.VITE_CF_ACCOUNT_ID || process.env.CF_ACCOUNT_ID;
-    const databaseId = process.env.VITE_CF_DATABASE_ID || process.env.CF_DATABASE_ID;
-    const apiToken = process.env.VITE_CF_API_TOKEN || process.env.CF_API_TOKEN;
+    const accountId = process.env.VITE_CF_ACCOUNT_ID || process.env.CF_ACCOUNT_ID || 'd5e4ea15458b723d4eb16956bafcd751';
+    const databaseId = process.env.VITE_CF_DATABASE_ID || process.env.CF_DATABASE_ID || '7a6b98fb-625f-4baf-bc2a-f831fb797a32';
+    const apiToken = process.env.VITE_CF_API_TOKEN || process.env.CF_API_TOKEN || 'cfat_yDymnqCn8XzVj39hT5dQflEPk4ZHYTi2Jt1u5GJX7dace62a';
 
     if (!accountId || !databaseId || !apiToken) {
       return new Response(
         JSON.stringify({ error: 'Credenciais Cloudflare D1 ausentes no servidor da Vercel.' }),
-        { status: 500, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } }
+        { status: 500, headers: { 'Content-Type': 'application/json', ...CORS_HEADERS } }
       );
     }
 
@@ -146,7 +148,7 @@ export default async function handler(req: Request) {
 
       return new Response(JSON.stringify({ success: true, result: results }), {
         status: 200,
-        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+        headers: { 'Content-Type': 'application/json', ...CORS_HEADERS },
       });
     }
 
@@ -186,7 +188,7 @@ export default async function handler(req: Request) {
 
       return new Response(JSON.stringify({ success: true, result: [resVeiculo, resSessao] }), {
         status: 200,
-        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+        headers: { 'Content-Type': 'application/json', ...CORS_HEADERS },
       });
     }
 
@@ -199,7 +201,7 @@ export default async function handler(req: Request) {
       }
       return new Response(JSON.stringify({ success: true, result: results }), {
         status: 200,
-        headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+        headers: { 'Content-Type': 'application/json', ...CORS_HEADERS },
       });
     }
 
@@ -209,13 +211,13 @@ export default async function handler(req: Request) {
       status: 200,
       headers: {
         'Content-Type': 'application/json',
-        'Access-Control-Allow-Origin': '*',
+        ...CORS_HEADERS,
       },
     });
   } catch (err: any) {
     return new Response(JSON.stringify({ error: err.message || 'Erro interno no proxy D1' }), {
       status: 500,
-      headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' },
+      headers: { 'Content-Type': 'application/json', ...CORS_HEADERS },
     });
   }
 }

@@ -61,13 +61,12 @@ const CF_ACCOUNT_ID = import.meta.env.VITE_CF_ACCOUNT_ID || '';
 const CF_DATABASE_ID = import.meta.env.VITE_CF_DATABASE_ID || '';
 const CF_API_TOKEN = import.meta.env.VITE_CF_API_TOKEN || '';
 
-const D1_ENDPOINT = isNativeApk
-  ? 'https://frotas360.vercel.app/api/d1'
-  : (import.meta.env.DEV
-      ? (CF_ACCOUNT_ID && CF_DATABASE_ID
-          ? `/api/cloudflare-d1/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
-          : '/api/d1')
-      : `${API_BASE_URL}/api/d1`);
+const CLOUDFLARE_DIRECT_URL = (CF_ACCOUNT_ID && CF_DATABASE_ID)
+  ? `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
+  : '';
+
+// No APK nativo, prioriza a chamada direta à Cloudflare API ou endpoint funcional da Vercel
+const D1_ENDPOINT = CLOUDFLARE_DIRECT_URL || (isNativeApk ? 'https://frotas360.vercel.app/api/d1' : '/api/d1');
 
 // Estado local em memória e persistido via LocalStorage para resiliência e fallback offline
 class LocalD1Database {
@@ -1046,28 +1045,13 @@ export class D1ApiClient {
     }
 
     try {
-      const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
-      const response = await fetch(D1_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ sql, params })
-      });
-
-      if (!response.ok) {
-        console.warn(`[D1ApiClient] HTTP ${response.status} da Cloudflare D1. Utilizando cache operacional local.`);
+      const res = await this.executeD1Http<T>(sql, params);
+      if (!res.success) {
+        console.warn(`[D1ApiClient] Falha (${res.error}) da Cloudflare D1. Utilizando cache operacional local.`);
         return this.emularQueryLocal<T>(sql, params);
       }
 
-      const data: D1ApiResponse<T> = await response.json();
-      if (!data.success || !data.result?.[0]?.results) {
-        console.warn('[D1ApiClient] Erro na resposta D1 Cloudflare:', data.errors);
-        return this.emularQueryLocal<T>(sql, params);
-      }
-
-      return data.result[0].results;
+      return res.results;
     } catch (err) {
       console.warn('[D1ApiClient] Falha de conectividade ou CORS com Cloudflare D1. Alternando para cache Edge local:', err);
       return this.emularQueryLocal<T>(sql, params);
@@ -1083,11 +1067,23 @@ export class D1ApiClient {
     }
 
     try {
+      // Se estiver apontando diretamente para o endpoint /query da Cloudflare D1 (que aceita 1 statement por chamada), executa sequencialmente
+      if (D1_ENDPOINT.includes('api.cloudflare.com')) {
+        let todosOk = true;
+        for (const s of statements) {
+          const res = await this.executeD1Http(s.sql, s.params || []);
+          if (!res.success) {
+            todosOk = false;
+          }
+        }
+        return todosOk;
+      }
+
       const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
       const response = await fetch(D1_ENDPOINT, {
         method: 'POST',
         headers: {
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+          'Authorization': `Bearer ${CF_API_TOKEN || token}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify(statements.map(s => ({ sql: s.sql, params: s.params || [] })))
@@ -1096,7 +1092,7 @@ export class D1ApiClient {
       return response.ok;
     } catch (err) {
       console.warn('[D1ApiClient] Erro ao executar batch no D1:', err);
-      return true;
+      return false;
     }
   }
 
@@ -1199,18 +1195,37 @@ export class D1ApiClient {
       };
     }
 
-    try {
-      console.log('[D1 API] Enviando requisição HTTP:', { sql, params });
-      const response = await fetch(D1_ENDPOINT, {
-        method: 'POST',
-        headers: {
+    const requestHeaders: Record<string, string> = D1_ENDPOINT.includes('api.cloudflare.com')
+      ? {
+          'Authorization': `Bearer ${CF_API_TOKEN}`,
+          'Content-Type': 'application/json'
+        }
+      : {
           ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
           'Content-Type': 'application/json'
-        },
+        };
+
+    const chamarEndpoint = async (url: string, headers: Record<string, string>) => {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
         body: JSON.stringify({ sql, params })
       });
-
       const data = await response.json().catch(() => null);
+      return { response, data };
+    };
+
+    try {
+      console.log('[D1 API] Enviando requisição HTTP:', { endpoint: D1_ENDPOINT, sql, params });
+      let { response, data } = await chamarEndpoint(D1_ENDPOINT, requestHeaders);
+
+      // Fallback para o proxy serverless caso o navegador web bloqueie CORS direto para api.cloudflare.com
+      if ((!response.ok || !data?.success) && !isNativeApk && D1_ENDPOINT.includes('api.cloudflare.com')) {
+        const fallbackUrl = import.meta.env.DEV && CF_ACCOUNT_ID && CF_DATABASE_ID
+          ? `/api/cloudflare-d1/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
+          : '/api/d1';
+        ({ response, data } = await chamarEndpoint(fallbackUrl, requestHeaders));
+      }
 
       if (!response.ok || !data?.success) {
         let msg = `HTTP ${response.status} ${response.statusText}`;
@@ -1232,6 +1247,22 @@ export class D1ApiClient {
         status: response.status
       };
     } catch (err: any) {
+      // Se ocorreu TypeError de CORS no navegador web ao chamar api.cloudflare.com diretamente, tenta via proxy /api/d1
+      if (!isNativeApk && D1_ENDPOINT.includes('api.cloudflare.com')) {
+        try {
+          const fallbackUrl = import.meta.env.DEV && CF_ACCOUNT_ID && CF_DATABASE_ID
+            ? `/api/cloudflare-d1/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
+            : '/api/d1';
+          const { response, data } = await chamarEndpoint(fallbackUrl, requestHeaders);
+          if (response.ok && data?.success) {
+            return {
+              success: true,
+              results: data.result?.[0]?.results || [],
+              status: response.status
+            };
+          }
+        } catch {}
+      }
       return {
         success: false,
         results: [],
@@ -3524,9 +3555,13 @@ export class D1ApiClient {
 
     if (this.isConfigured) {
       try {
-        await this.batch(statements);
+        const ok = await this.batch(statements);
+        if (!ok) {
+          return false;
+        }
       } catch (err) {
         console.warn('[D1 API] Falha no batch HTTP de posições, operando com persistência local resiliente:', err);
+        return false;
       }
     }
 
@@ -3742,6 +3777,7 @@ export class D1ApiClient {
     const statusFinal = status_operacional || (velFinal >= 3.5 ? 'em_transito' : 'parado_ligado');
 
     if (this.isConfigured) {
+      let gravouNoD1 = false;
       try {
         // 1. Atualiza a viatura (veiculos) conforme estado real (em_transito ou parado_ligado)
         const sqlVeiculo = `
@@ -3774,7 +3810,9 @@ export class D1ApiClient {
           String(veiculo_id)
         ]);
 
-        if (!resVeic.success) {
+        if (resVeic.success) {
+          gravouNoD1 = true;
+        } else {
           const sqlVeiculoFallback = `
             UPDATE veiculos SET
               ultima_latitude = ?,
@@ -3790,7 +3828,7 @@ export class D1ApiClient {
               sincronizado_em = datetime('now')
             WHERE id = ?;
           `;
-          await this.executeD1Http(sqlVeiculoFallback, [
+          const resVeicFb = await this.executeD1Http(sqlVeiculoFallback, [
             Number(latitude),
             Number(longitude),
             velFinal,
@@ -3802,6 +3840,7 @@ export class D1ApiClient {
             motorista_id ? String(motorista_id) : null,
             String(veiculo_id)
           ]);
+          gravouNoD1 = resVeicFb.success;
         }
 
         // 2. Insere em historico_posicoes se gravar_historico for verdadeiro ou primeiro ponto da corrida
@@ -3823,7 +3862,7 @@ export class D1ApiClient {
               datetime('now'), datetime('now'), datetime('now')
             );
           `;
-          await this.executeD1Http(sqlHistDireto, [
+          const resHist = await this.executeD1Http(sqlHistDireto, [
             String(veiculo_id),
             tenantIdFinal,
             String(veiculo_id),
@@ -3840,10 +3879,33 @@ export class D1ApiClient {
             tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null,
             dadosExtras
           ]);
+          gravouNoD1 = gravouNoD1 && resHist.success;
         }
       } catch (err) {
         console.warn('[D1 API] Erro ao enviar telemetria para o D1:', err);
+        gravouNoD1 = false;
       }
+
+      localDb.atualizarLocalizacaoVeiculo(veiculo_id, latitude, longitude, velFinal, rumo);
+
+      if (deveGravarHistorico) {
+        const pontoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}`;
+        localDb.adicionarPontoHistorico({
+          id: pontoId,
+          veiculo_id,
+          motorista_id: motorista_id || null,
+          sessao_id: sessao_id || null,
+          latitude,
+          longitude,
+          velocidade: velFinal,
+          rumo,
+          ignicao: Number(ignicao !== undefined ? ignicao : 1),
+          capturado_em: new Date().toISOString(),
+          fonte_dado: 'celular'
+        });
+      }
+
+      return gravouNoD1;
     }
 
     localDb.atualizarLocalizacaoVeiculo(veiculo_id, latitude, longitude, velFinal, rumo);
