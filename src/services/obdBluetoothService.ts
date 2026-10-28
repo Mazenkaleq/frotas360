@@ -148,42 +148,57 @@ class ObdBluetoothService {
   }
 
   /**
-   * Conecta ao canal RFCOMM (tenta connect seguro e faz fallback para connectInsecure em clones ELM327)
+   * Conecta ao canal RFCOMM (prioriza connectInsecure para clones ELM327 e faz fallback para connect regular)
    */
-  private conectarCanalRfcomm(targetAddress: string, timeoutMs: number = 12000): Promise<void> {
+  private conectarCanalRfcomm(targetAddress: string, timeoutMs: number = 15000): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
-      const timeout = setTimeout(() => reject(new Error('Timeout ao conectar canal serial SPP')), timeoutMs);
+      let finalizado = false;
 
-      const tentarInsecure = (errOriginal: any) => {
-        if (btRaw && typeof btRaw.connectInsecure === 'function') {
-          console.log('[OBD Nativo SPP] Tentando fallback connectInsecure para ELM327...');
-          btRaw.connectInsecure(
-            targetAddress,
-            () => {
-              clearTimeout(timeout);
-              resolve();
-            },
-            (errInsecure: any) => {
-              clearTimeout(timeout);
-              reject(errInsecure || errOriginal);
-            }
-          );
-        } else {
-          clearTimeout(timeout);
-          reject(errOriginal);
+      const timer = setTimeout(() => {
+        if (!finalizado) {
+          finalizado = true;
+          reject(new Error('Timeout ao conectar canal serial SPP'));
+        }
+      }, timeoutMs);
+
+      const onSucesso = () => {
+        if (!finalizado) {
+          finalizado = true;
+          clearTimeout(timer);
+          console.log('[OBD SPP] Canal RFCOMM aberto com sucesso!');
+          resolve();
         }
       };
 
-      this.serialSubscription = BluetoothSerial.connect(targetAddress).subscribe(
-        () => {
-          clearTimeout(timeout);
-          resolve();
-        },
-        (err: any) => {
-          tentarInsecure(err);
+      const onFalha = (err: any) => {
+        if (!finalizado) {
+          finalizado = true;
+          clearTimeout(timer);
+          console.warn('[OBD SPP] Falha na abertura RFCOMM:', err);
+          reject(err || new Error('Falha ao abrir canal serial'));
         }
-      );
+      };
+
+      // Prioriza connectInsecure para evitar travas de handshake seguro no ELM327
+      if (btRaw && typeof btRaw.connectInsecure === 'function') {
+        console.log('[OBD SPP] Conectando via connectInsecure em:', targetAddress);
+        btRaw.connectInsecure(targetAddress, onSucesso, (errInsecure: any) => {
+          console.warn('[OBD SPP] connectInsecure falhou, tentando fallback connect regular...', errInsecure);
+          // Fallback para connect padrão
+          if (typeof btRaw.connect === 'function') {
+            btRaw.connect(targetAddress, onSucesso, onFalha);
+          } else {
+            onFalha(errInsecure);
+          }
+        });
+      } else {
+        // Fallback via plugin padrão
+        this.serialSubscription = BluetoothSerial.connect(targetAddress).subscribe(
+          () => onSucesso(),
+          (err: any) => onFalha(err)
+        );
+      }
     });
   }
 
@@ -193,6 +208,15 @@ class ObdBluetoothService {
   private async conectarNativoSPP(): Promise<boolean> {
     this.telemetria.status = 'conectando';
     this.notify();
+
+    try {
+      const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+      if (btRaw && typeof btRaw.disconnect === 'function') {
+        await new Promise<void>((res) => btRaw.disconnect(() => res(), () => res()));
+      }
+    } catch (e) {
+      // Ignora se já estava desconectado
+    }
 
     try {
       console.log('[OBD Nativo SPP] Verificando se o Bluetooth está habilitado...');
@@ -239,7 +263,7 @@ class ObdBluetoothService {
       const targetAddress = target.address || target.id;
       console.log('[OBD Nativo SPP] Conectando a:', target.name, targetAddress);
 
-      await this.conectarCanalRfcomm(targetAddress, 12000);
+      await this.conectarCanalRfcomm(targetAddress, 15000);
 
       this.isConnected = true;
       this.modoConexao = 'spp';
@@ -420,7 +444,16 @@ class ObdBluetoothService {
         this.telemetria.status = 'conectando';
         this.notify();
 
-        await this.conectarCanalRfcomm(targetAddress, 8000);
+        try {
+          const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+          if (btRaw && typeof btRaw.disconnect === 'function') {
+            await new Promise<void>((res) => btRaw.disconnect(() => res(), () => res()));
+          }
+        } catch (e) {
+          // Ignora se já estava desconectado
+        }
+
+        await this.conectarCanalRfcomm(targetAddress, 15000);
 
         this.isConnected = true;
         this.modoConexao = 'spp';

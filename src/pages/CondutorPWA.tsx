@@ -596,34 +596,24 @@ export const CondutorPWA: React.FC = () => {
         const tempoDesdeUltimaGravacao = agora - (ultimaGravacaoHistoricoTimeRef.current || 0);
         const emDeslocamentoReal = (velKmH >= Math.min(2, velMinimaConfig)) || (distanciaMetros >= 6 && precisaoGps <= 65);
 
-        let deveGravarHistorico = false;
-        if (!ultimaPosicaoGravadaRef.current) {
-          deveGravarHistorico = true;
-        } else if (emDeslocamentoReal) {
-          if (fezCurva || distanciaMetros >= 5 || tempoDesdeUltimaGravacao >= 3000) {
-            deveGravarHistorico = true;
-          }
-        }
+        const deveGravarHistorico = true;
 
-        // Garante envio de telemetria da viatura para o CCO a cada 3 a 4 segundos (ou quando gravar histórico / em movimento)
+        // Garante envio contínuo de telemetria da viatura para o CCO sem filtros bloqueantes
         const tempoDesdeUltimoEnvio = agora - (ultimoEnvioD1TimeRef.current || 0);
-        const deveEnviarD1 = deveGravarHistorico || (velKmH >= 2) || (tempoDesdeUltimoEnvio >= 3500);
+        const deveEnviarD1 = (velKmH >= 1) || (distanciaMetros >= 4) || fezCurva || (tempoDesdeUltimoEnvio >= 3000) || (tempoDesdeUltimaGravacao >= 3000);
 
         if (deveEnviarD1) {
           ultimoEnvioD1TimeRef.current = agora;
-          // IMPORTANTE: Só atualiza a referência de gravação quando efetivamente gravar no historico_posicoes
-          if (deveGravarHistorico) {
-            ultimaGravacaoHistoricoTimeRef.current = agora;
-            ultimaPosicaoGravadaRef.current = { lat: latitude, lng: longitude };
-            ultimoHeadingGravadoRef.current = heading || 0;
-          }
+          ultimaGravacaoHistoricoTimeRef.current = agora;
+          ultimaPosicaoGravadaRef.current = { lat: latitude, lng: longitude };
+          ultimoHeadingGravadoRef.current = heading || 0;
 
           // Executa I/O com BUFFER OFFLINE OBRIGATÓRIO (IndexedDB):
           Promise.resolve().then(async () => {
             const pontoFilaId = `${veiculoAtivo.id}-${sessaoAtiva.id}-${agora}-${Math.random().toString(36).substr(2, 5)}`;
             let pontoOfflineCriado: PontoOfflineFila | null = null;
-            const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-apk-nativo');
-            const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-apk-nativo');
+            const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
+            const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
             const tenantIdFinal = veiculoAtivo.tenant_id || sessaoAtiva.tenant_id || motorista.tenant_id;
 
             if (deveGravarHistorico) {
@@ -1398,18 +1388,7 @@ export const CondutorPWA: React.FC = () => {
       } catch (e) {}
       await telemetriaQueue.limparTodaFila();
 
-      // Expurgo garantido no D1: deleta posições temporárias da sessão e marca como expurgado
-      try {
-        await d1Api.expurgarPontosSessao(sessaoAtiva.id, veiculoAtivo.id);
-        await d1Api.expurgarPontosBrutosSessao({
-          sessaoId: sessaoAtiva.id,
-          veiculoId: veiculoAtivo.id,
-          tenantId: veiculoAtivo.tenant_id || motorista.tenant_id,
-          iniciadoEm: sessaoAtiva.iniciado_em
-        });
-      } catch (e) {
-        console.warn('[CondutorPWA] Falha ao expurgar pontos brutos da sessão:', e);
-      }
+      // Rotina de expurgo desativada: mantém os registros em historico_posicoes intactos
       await liberarWakeLock();
 
       // Reset atômico e limpeza total do PWA para repouso (zerando KM, velocidade e temporizador)
