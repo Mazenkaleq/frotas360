@@ -94,9 +94,9 @@ export class RouteMatchingService {
       // Validação básica numérica
       if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) continue;
 
-      // 1. Descarte de precisão fraca > 35m (accuracy ou precisao_gps)
+      // 1. Descarte de precisão muito fraca > 80m (accuracy ou precisao_gps)
       const precisaoVal = (p as any).accuracy !== undefined ? Number((p as any).accuracy) : Number(p.precisao_gps);
-      if (!isNaN(precisaoVal) && precisaoVal > 35) {
+      if (!isNaN(precisaoVal) && precisaoVal > 80) {
         continue;
       }
 

@@ -38,8 +38,13 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { telemetriaService } from './telemetriaService';
 
-// Se estiver rodando nativo no Android (Capacitor), aponta para a Vercel de produção
-export const API_BASE_URL = Capacitor.isNativePlatform()
+// Se estiver rodando nativo no Android (Capacitor), aponta sempre para a URL absoluta da Vercel de produção
+const isNativeApk = typeof Capacitor !== 'undefined' && (
+  Capacitor.isNativePlatform() ||
+  (typeof window !== 'undefined' && window.location && window.location.protocol === 'capacitor:')
+);
+
+export const API_BASE_URL = isNativeApk
   ? 'https://frotas360.vercel.app'
   : '';
 
@@ -56,11 +61,13 @@ const CF_ACCOUNT_ID = import.meta.env.VITE_CF_ACCOUNT_ID || '';
 const CF_DATABASE_ID = import.meta.env.VITE_CF_DATABASE_ID || '';
 const CF_API_TOKEN = import.meta.env.VITE_CF_API_TOKEN || '';
 
-const D1_ENDPOINT = (import.meta.env.DEV && !Capacitor.isNativePlatform())
-  ? (CF_ACCOUNT_ID && CF_DATABASE_ID
-      ? `/api/cloudflare-d1/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
-      : '/api/d1')
-  : `${API_BASE_URL}/api/d1`;
+const D1_ENDPOINT = isNativeApk
+  ? 'https://frotas360.vercel.app/api/d1'
+  : (import.meta.env.DEV
+      ? (CF_ACCOUNT_ID && CF_DATABASE_ID
+          ? `/api/cloudflare-d1/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
+          : '/api/d1')
+      : `${API_BASE_URL}/api/d1`);
 
 // Estado local em memória e persistido via LocalStorage para resiliência e fallback offline
 class LocalD1Database {
@@ -1293,6 +1300,15 @@ export class D1ApiClient {
         if (u?.tenant_id) return u.tenant_id;
       } catch (e) {}
     }
+
+    const condutorJson = localStorage.getItem('condutor_auth');
+    if (condutorJson) {
+      try {
+        const c = JSON.parse(condutorJson);
+        if (c?.tenant_id) return c.tenant_id;
+      } catch (e) {}
+    }
+
     return localDb.getTenant()?.id || 'tenant-pmcv';
   }
 
@@ -2186,26 +2202,43 @@ export class D1ApiClient {
     if (this.isConfigured) {
       try {
         const params = await this.query<ParametrizacaoSistema>('SELECT * FROM parametrizacao_sistema LIMIT 1');
-        if (params && params.length > 0) return params[0];
+        if (params && params.length > 0) {
+          const dados = params[0];
+          const normalizado: ParametrizacaoSistema = {
+            ...dados,
+            tempo_alerta_parada_minutos: Number(dados?.tempo_alerta_parada_minutos || 10)
+          };
+          localDb.salvarParametrizacao(normalizado);
+          return normalizado;
+        }
       } catch (e) {
         // Fallback local
       }
     }
-    return localDb.getParametrizacao();
+    const local = localDb.getParametrizacao();
+    return {
+      ...local,
+      tempo_alerta_parada_minutos: Number(local?.tempo_alerta_parada_minutos || 10)
+    };
   }
 
   public async salvarParametrizacao(dados: Partial<ParametrizacaoSistema>): Promise<ParametrizacaoSistema> {
-    const atualizado = localDb.salvarParametrizacao(dados);
+    const atualizado = localDb.salvarParametrizacao({
+      ...dados,
+      tempo_alerta_parada_minutos: Number(dados.tempo_alerta_parada_minutos ?? localDb.getParametrizacao().tempo_alerta_parada_minutos ?? 10)
+    });
     if (this.isConfigured) {
       try {
         await this.query(
           `INSERT OR REPLACE INTO parametrizacao_sistema 
-           (id, tenant_id, nome_sistema, logo_url, favicon_url, cor_primaria, cor_secundaria, cor_destaque, modo_padrao_tema, atualizado_em)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, tenant_id, nome_sistema, logo_url, favicon_url, cor_primaria, cor_secundaria, cor_destaque, modo_padrao_tema, tempo_alerta_parada_minutos, atualizado_em)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             atualizado.id, atualizado.tenant_id, atualizado.nome_sistema, atualizado.logo_url,
             atualizado.favicon_url, atualizado.cor_primaria, atualizado.cor_secundaria,
-            atualizado.cor_destaque, atualizado.modo_padrao_tema, atualizado.atualizado_em
+            atualizado.cor_destaque, atualizado.modo_padrao_tema,
+            Number(atualizado.tempo_alerta_parada_minutos || 10),
+            atualizado.atualizado_em
           ]
         );
       } catch (err) {
@@ -3288,7 +3321,7 @@ export class D1ApiClient {
               temperatura_motor, rpm, tensao_bateria, odometro_km, dados_extras_json,
               data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
             FROM historico_posicoes
-            WHERE (sessao_id = ? OR (veiculo_id = ? AND datetime(data_hora_gps) >= datetime(?, '-5 seconds') AND datetime(data_hora_gps) <= datetime(COALESCE(?, 'now'), '+30 seconds')))
+            WHERE (sessao_id = ? OR (veiculo_id = ? AND datetime(data_hora_gps) >= datetime(?, '-60 seconds') AND datetime(data_hora_gps) <= datetime(COALESCE(?, 'now'), '+60 seconds')))
           `;
           params = [String(sessaoId), String(veiculoId), inicio, fim || null];
         } else {
@@ -3299,15 +3332,15 @@ export class D1ApiClient {
               data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
             FROM historico_posicoes
             WHERE veiculo_id = ?
-              AND datetime(data_hora_gps) >= datetime(?, '-5 seconds')
-              AND datetime(data_hora_gps) <= datetime(COALESCE(?, 'now'), '+30 seconds')
+              AND datetime(data_hora_gps) >= datetime(?, '-60 seconds')
+              AND datetime(data_hora_gps) <= datetime(COALESCE(?, 'now'), '+60 seconds')
           `;
           params = [String(veiculoId), inicio, fim || null];
-        }
 
-        if (motoristaId && motoristaId !== 'todos') {
-          sql += ' AND motorista_id = ?';
-          params.push(String(motoristaId));
+          if (motoristaId && motoristaId !== 'todos') {
+            sql += ' AND (motorista_id = ? OR motorista_id IS NULL)';
+            params.push(String(motoristaId));
+          }
         }
         sql += ' ORDER BY data_hora_gps ASC LIMIT 3000;';
         const res = await this.executeD1Http<any>(sql, params);
@@ -3458,15 +3491,13 @@ export class D1ApiClient {
     const statements: Array<{ sql: string; params: any[] }> = [];
 
     pontos.forEach(p => {
-      const isCelular = p.fonte_dado === 'celular';
       const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
-      const tenantId = v?.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv';
-      const dispositivoId = v?.dispositivo_id || 'celular';
+      const tenantId = (p as any).tenant_id || v?.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv';
+      const dispositivoId = v?.dispositivo_id || p.device_uuid || 'app-apk-nativo';
       const odometroKm = Number(v?.odometro_km || 0);
-      const dataHoraGps = p.capturado_em ? p.capturado_em.replace('T', ' ').substring(0, 19) : new Date().toISOString().replace('T', ' ').substring(0, 19);
 
-      // 1. Inserir em historico_posicoes APENAS se houver deslocamento real (velocidade >= 3 km/h e precisão < 25m)
-      const isDeslocamentoReal = (Number(p.velocidade || 0) >= 3) && (p.precisao === undefined || p.precisao === null || Number(p.precisao) < 25);
+      // 1. Inserir em historico_posicoes durante deslocamento na sessão
+      const isDeslocamentoReal = (Number(p.velocidade || 0) >= 1) && (p.precisao === undefined || p.precisao === null || Number(p.precisao) < 100);
 
       if (isDeslocamentoReal) {
         statements.push({
@@ -3486,12 +3517,18 @@ export class D1ApiClient {
             data_hora_servidor,
             sincronizado_em
           ) VALUES (
-            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now'), datetime('now')
+            COALESCE(?, (SELECT tenant_id FROM veiculos WHERE id = ?), 'tenant-pmcv'),
+            ?,
+            COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ? OR veiculo_id = ? LIMIT 1), ?, 'app-apk-nativo'),
+            ?, ?, ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now'), datetime('now')
           );`,
           params: [
-            tenantId,
+            String(tenantId),
             String(p.veiculo_id),
-            dispositivoId,
+            String(p.veiculo_id),
+            String(dispositivoId),
+            String(p.veiculo_id),
+            String(dispositivoId),
             p.motorista_id ? String(p.motorista_id) : null,
             p.sessao_id ? String(p.sessao_id) : null,
             Number(p.latitude),
@@ -3507,7 +3544,7 @@ export class D1ApiClient {
       statements.push({
         sql: `UPDATE veiculos 
               SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?, ultima_ignicao = 1,
-                  status_operacional = CASE WHEN ? > 2 THEN 'em_transito' ELSE 'parado_ligado' END,
+                  status_operacional = CASE WHEN ? >= 2 THEN 'em_transito' ELSE 'parado_ligado' END,
                   ultima_atualizacao = datetime('now'),
                   sincronizado_em = datetime('now')
               WHERE id = ?;`,
@@ -3533,8 +3570,8 @@ export class D1ApiClient {
     // Atualiza estado local e posições ativas apenas para deslocamentos reais
     pontos.forEach(p => {
       const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
-      const velMin = v?.velocidade_minima_rastreio ?? 2.0;
-      const isDeslocamentoReal = (Number(p.velocidade || 0) >= velMin) && (p.precisao === undefined || p.precisao === null || Number(p.precisao) < 40);
+      const velMin = v?.velocidade_minima_rastreio ?? 1.0;
+      const isDeslocamentoReal = (Number(p.velocidade || 0) >= velMin) && (p.precisao === undefined || p.precisao === null || Number(p.precisao) < 100);
       if (isDeslocamentoReal) {
         localDb.adicionarPontoHistorico(p);
       }
@@ -3548,6 +3585,9 @@ export class D1ApiClient {
    */
   public async enviarPosicaoReal(dados: {
     veiculo_id: string | number;
+    tenant_id?: string | number | null;
+    dispositivo_id?: string | null;
+    device_uuid?: string | null;
     latitude: number;
     longitude: number;
     velocidade?: number;
@@ -3565,6 +3605,9 @@ export class D1ApiClient {
   }): Promise<boolean> {
     const {
       veiculo_id,
+      tenant_id,
+      dispositivo_id,
+      device_uuid,
       latitude,
       longitude,
       velocidade = 0,
@@ -3591,13 +3634,13 @@ export class D1ApiClient {
       ?? (Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${veiculo_id}`) : null) || 2.0);
 
     const isDeslocamentoReal = forcar_historico || (
-      Number(velocidade) >= velMin && (precisao === undefined || precisao === null || Number(precisao) < 40)
+      Number(velocidade) >= velMin && (precisao === undefined || precisao === null || Number(precisao) < 100)
     );
     const ignicaoNum = Number(ignicao ? 1 : 0);
     const statusOp = status_operacional || (isDeslocamentoReal ? 'em_transito' : (ignicaoNum === 0 ? 'desligado' : 'parado_ligado'));
 
-    const tenantId = v?.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv';
-    const dispositivoId = v?.dispositivo_id || 'celular';
+    const tenantId = tenant_id || v?.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv';
+    const dispositivoId = dispositivo_id || v?.dispositivo_id || device_uuid || 'app-apk-nativo';
     const odometroKm = Number(v?.odometro_km || 0);
 
     // 1. Grava no D1 diretamente via batch atômico
@@ -3620,19 +3663,25 @@ export class D1ApiClient {
             data_hora_servidor,
             sincronizado_em
           ) VALUES (
-            ?, ?, COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ?), 'celular'), ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
+            COALESCE(?, (SELECT tenant_id FROM veiculos WHERE id = ?), 'tenant-pmcv'),
+            ?,
+            COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ? OR veiculo_id = ? LIMIT 1), ?, 'app-apk-nativo'),
+            ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
           );
         `;
         const paramsHist = [
-          tenantId,
+          String(tenantId),
           String(veiculo_id),
-          dispositivoId,
+          String(veiculo_id),
+          String(dispositivoId),
+          String(veiculo_id),
+          String(dispositivoId),
           motorista_id ? String(motorista_id) : null,
           sessao_id ? String(sessao_id) : null,
-          latitude,
-          longitude,
-          velocidade,
-          rumo,
+          Number(latitude),
+          Number(longitude),
+          Number(velocidade),
+          Number(rumo),
           ignicaoNum,
           odometroKm
         ];
@@ -3646,10 +3695,10 @@ export class D1ApiClient {
           WHERE id = ?;
         `;
         const paramsVeic = [
-          latitude,
-          longitude,
-          velocidade,
-          rumo,
+          Number(latitude),
+          Number(longitude),
+          Number(velocidade),
+          Number(rumo),
           ignicaoNum,
           Number(rpm || 0),
           statusOp,
@@ -3658,7 +3707,6 @@ export class D1ApiClient {
 
         const batchStatements: Array<{ sql: string; params: any[] }> = [];
 
-        // Só grava na tabela historico_posicoes quando houver deslocamento real (velocidade >= 3 km/h e precisão < 25m)
         if (isDeslocamentoReal) {
           batchStatements.push({ sql: sqlHist, params: paramsHist });
         }
@@ -3679,6 +3727,8 @@ export class D1ApiClient {
         veiculo_id,
         motorista_id: motorista_id || null,
         motorista_nome: motorista_nome || null,
+        sessao_id: sessao_id || null,
+        device_uuid: String(dispositivoId),
         latitude,
         longitude,
         velocidade,
@@ -3696,11 +3746,13 @@ export class D1ApiClient {
 
   /**
    * Envia o pacote de telemetria em tempo real para o Cloudflare D1
-   * Atualiza a tabela veiculos e insere em historico_posicoes
+   * Atualiza a tabela veiculos e insere em historico_posicoes garantindo todos os campos NOT NULL
    */
   public async enviarTelemetriaPosicao(dados: {
     veiculo_id: string | number;
     tenant_id?: string | number;
+    dispositivo_id?: string | null;
+    device_uuid?: string | null;
     motorista_id?: string | number | null;
     sessao_id?: string | number | null;
     latitude: number;
@@ -3711,10 +3763,14 @@ export class D1ApiClient {
     status_operacional?: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | StatusOperacionalVeiculo;
     gravar_historico?: boolean;
     rpm?: number;
+    temperatura_motor?: number;
+    tensao_bateria?: number;
   }): Promise<boolean> {
     const {
       veiculo_id,
       tenant_id,
+      dispositivo_id,
+      device_uuid,
       motorista_id,
       sessao_id,
       latitude,
@@ -3728,6 +3784,9 @@ export class D1ApiClient {
     } = dados;
 
     const deveGravarHistorico = gravar_historico !== undefined ? Boolean(gravar_historico) : (Number(velocidade) >= 2);
+    const v = localDb.getVeiculos().find(veic => String(veic.id) === String(veiculo_id));
+    const tenantIdFinal = tenant_id ? String(tenant_id) : String(v?.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv');
+    const dispositivoIdFinal = String(dispositivo_id || v?.dispositivo_id || device_uuid || 'app-apk-nativo');
 
     if (this.isConfigured) {
       try {
@@ -3746,7 +3805,7 @@ export class D1ApiClient {
             sincronizado_em = datetime('now')
           WHERE id = ?;
         `;
-        await this.executeD1Http(sqlVeiculo, [
+        const resVeic = await this.executeD1Http(sqlVeiculo, [
           Number(latitude),
           Number(longitude),
           Number(velocidade),
@@ -3758,7 +3817,34 @@ export class D1ApiClient {
           String(veiculo_id)
         ]);
 
-        // 2. Se houver deslocamento real ou fechamento, insere em historico_posicoes
+        if (!resVeic.success) {
+          // Fallback caso a coluna ultimo_rpm não exista em alguma instância antiga
+          const sqlVeiculoFallback = `
+            UPDATE veiculos SET
+              ultima_latitude = ?,
+              ultima_longitude = ?,
+              ultima_velocidade = ?,
+              ultimo_rumo = ?,
+              ultima_ignicao = ?,
+              status_operacional = ?,
+              motorista_id = ?,
+              ultima_atualizacao = datetime('now'),
+              sincronizado_em = datetime('now')
+            WHERE id = ?;
+          `;
+          await this.executeD1Http(sqlVeiculoFallback, [
+            Number(latitude),
+            Number(longitude),
+            Number(velocidade),
+            Number(rumo),
+            Number(ignicao !== undefined ? ignicao : 1),
+            status_operacional,
+            motorista_id ? String(motorista_id) : null,
+            String(veiculo_id)
+          ]);
+        }
+
+        // 2. Se houver deslocamento real ou ponto de partida/fechamento, insere em historico_posicoes
         if (deveGravarHistorico) {
           const sqlHist = `
             INSERT INTO historico_posicoes (
@@ -3766,14 +3852,21 @@ export class D1ApiClient {
               latitude, longitude, velocidade, rumo, ignicao,
               data_hora_gps, data_hora_servidor, sincronizado_em
             ) VALUES (
-              ?, ?, 'celular', ?, ?,
+              COALESCE((SELECT tenant_id FROM veiculos WHERE id = ?), ?, 'tenant-pmcv'),
+              ?,
+              COALESCE((SELECT id FROM dispositivos_rastreador WHERE id = ? OR veiculo_id = ? LIMIT 1), ?, 'app-apk-nativo'),
+              ?, ?,
               ?, ?, ?, ?, ?,
               datetime('now'), datetime('now'), datetime('now')
             );
           `;
-          await this.executeD1Http(sqlHist, [
-            tenant_id ? String(tenant_id) : (this.getTenantAtivoId() || 'tenant-pmcv'),
+          const resHist = await this.executeD1Http(sqlHist, [
             String(veiculo_id),
+            tenantIdFinal,
+            String(veiculo_id),
+            dispositivoIdFinal,
+            String(veiculo_id),
+            dispositivoIdFinal,
             motorista_id ? String(motorista_id) : null,
             sessao_id ? String(sessao_id) : null,
             Number(latitude),
@@ -3782,6 +3875,33 @@ export class D1ApiClient {
             Number(rumo),
             Number(ignicao !== undefined ? ignicao : 1)
           ]);
+
+          if (!resHist.success) {
+            console.warn('[D1 API] Tentando INSERT direto em historico_posicoes com dispositivo_id da sessão:', resHist.error);
+            const sqlHistDireto = `
+              INSERT INTO historico_posicoes (
+                tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id,
+                latitude, longitude, velocidade, rumo, ignicao,
+                data_hora_gps, data_hora_servidor, sincronizado_em
+              ) VALUES (
+                ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?,
+                datetime('now'), datetime('now'), datetime('now')
+              );
+            `;
+            await this.executeD1Http(sqlHistDireto, [
+              tenantIdFinal,
+              String(veiculo_id),
+              dispositivoIdFinal,
+              motorista_id ? String(motorista_id) : null,
+              sessao_id ? String(sessao_id) : null,
+              Number(latitude),
+              Number(longitude),
+              Number(velocidade),
+              Number(rumo),
+              Number(ignicao !== undefined ? ignicao : 1)
+            ]);
+          }
         }
       } catch (err) {
         console.warn('[D1 API] Erro ao enviar telemetria para o D1:', err);

@@ -2,7 +2,6 @@ package com.megster.cordova;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
-import android.os.Build;
 
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
@@ -88,10 +87,7 @@ public class BluetoothSerial extends CordovaPlugin {
     // Android 23 requires user to explicitly grant permission for location to discover unpaired
     private static final String ACCESS_COARSE_LOCATION = Manifest.permission.ACCESS_COARSE_LOCATION;
     private static final int CHECK_PERMISSIONS_REQ_CODE = 2;
-    private static final int CHECK_PERMISSIONS_CONNECT_REQ_CODE = 3;
     private CallbackContext permissionCallback;
-    private CordovaArgs pendingConnectArgs;
-    private boolean pendingConnectSecure;
 
     @Override
     public boolean execute(String action, CordovaArgs args, CallbackContext callbackContext) throws JSONException {
@@ -110,24 +106,12 @@ public class BluetoothSerial extends CordovaPlugin {
 
         if (action.equals(LIST)) {
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !cordova.hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
-                this.permissionCallback = callbackContext;
-                cordova.requestPermission(this, CHECK_PERMISSIONS_CONNECT_REQ_CODE, Manifest.permission.BLUETOOTH_CONNECT);
-            } else {
-                listBondedDevices(callbackContext);
-            }
+            listBondedDevices(callbackContext);
 
         } else if (action.equals(CONNECT)) {
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !cordova.hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
-                this.pendingConnectArgs = args;
-                this.pendingConnectSecure = true;
-                this.permissionCallback = callbackContext;
-                cordova.requestPermission(this, CHECK_PERMISSIONS_CONNECT_REQ_CODE, Manifest.permission.BLUETOOTH_CONNECT);
-            } else {
-                boolean secure = true;
-                connect(args, secure, callbackContext);
-            }
+            boolean secure = true;
+            connect(args, secure, callbackContext);
 
         } else if (action.equals(CONNECT_INSECURE)) {
 
@@ -500,21 +484,6 @@ public class BluetoothSerial extends CordovaPlugin {
             case CHECK_PERMISSIONS_REQ_CODE:
                 LOG.d(TAG, "User granted location permission");
                 discoverUnpairedDevices(permissionCallback);
-                break;
-            case CHECK_PERMISSIONS_CONNECT_REQ_CODE:
-                LOG.d(TAG, "User granted bluetooth connect permission");
-                if (pendingConnectArgs != null) {
-                    CordovaArgs a = pendingConnectArgs;
-                    boolean s = pendingConnectSecure;
-                    CallbackContext cb = permissionCallback;
-                    pendingConnectArgs = null;
-                    permissionCallback = null;
-                    connect(a, s, cb);
-                } else if (permissionCallback != null) {
-                    CallbackContext cb = permissionCallback;
-                    permissionCallback = null;
-                    listBondedDevices(cb);
-                }
                 break;
         }
     }

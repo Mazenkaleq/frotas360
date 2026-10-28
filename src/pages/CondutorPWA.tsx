@@ -30,9 +30,11 @@ import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../ser
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
+import { useTheme } from '../context/ThemeContext';
 import { Motorista, Veiculo, SessaoViatura, PontoOfflineFila, STATUS_ROTULOS } from '../types';
 import { encodePolyline } from '../utils/polyline';
 import { SnapToRoadService, Coordenada } from '../services/snapToRoadService';
+import { getFullVersionString } from '../version';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
@@ -149,11 +151,16 @@ export const CondutorPWA: React.FC = () => {
   } | null>(null);
 
   // Telemetria & Rastreamento
+  const { parametrizacao } = useTheme();
+  const tempoLimiteParadaMinutos = Number(parametrizacao?.tempo_alerta_parada_minutos || 10);
+  const tempoLimiteParadaSegundos = tempoLimiteParadaMinutos * 60;
+
   const [trackerState, setTrackerState] = useState<TrackerState>(gpsTrackerService.getState());
   const [obdData, setObdData] = useState<ObdTelemetria>(obdBluetoothService.getTelemetria());
   const [velocidade, setVelocidade] = useState<number>(0);
   const [distanciaTotal, setDistanciaTotal] = useState<number>(0);
   const [tempoParado, setTempoParado] = useState<number>(0);
+  const tempoParadoSegundos = tempoParado;
   const [coordenadasTrajeto, setCoordenadasTrajeto] = useState<[number, number][]>([]);
 
   const watchIdRef = useRef<number | null>(null);
@@ -423,9 +430,23 @@ export const CondutorPWA: React.FC = () => {
     };
 
     inicializarCondutor();
+    fetch('https://frotas360.vercel.app/version.json?nocache=' + Date.now())
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (data && data.build) {
+          const buildAtual = localStorage.getItem('frotas360_app_build');
+          if (buildAtual !== data.build) {
+            localStorage.setItem('frotas360_app_build', data.build);
+            if (!(sessaoAtiva && ultimaVelocidadeRef.current >= 2)) {
+              window.location.href = window.location.origin + window.location.pathname + '?v=' + data.build;
+            }
+          }
+        }
+      })
+      .catch(() => {});
   }, []);
 
-  // 4. Contador de Tempo do Turno Ativo (ESTADO B)
+  // 4. Contador de Tempo do Turno Ativo (ESTADO B) e Temporizador de Veículo Parado
   useEffect(() => {
     if (!sessaoAtiva || !sessaoAtiva.iniciado_em) return;
 
@@ -439,6 +460,12 @@ export const CondutorPWA: React.FC = () => {
 
       const pad = (n: number) => n.toString().padStart(2, '0');
       setDuracaoTurno(`${pad(horas)}:${pad(minutos)}:${pad(segundos)}`);
+
+      if (ultimaVelocidadeRef.current <= 2) {
+        setTempoParado(prev => prev + 1);
+      } else {
+        setTempoParado(0);
+      }
     }, 1000);
 
     return () => clearInterval(interval);
@@ -486,17 +513,26 @@ export const CondutorPWA: React.FC = () => {
           const distM = calcularDistanciaMetros(ultLat, ultLng, latitude, longitude);
           const dtSeg = (agora - ultTimestamp) / 1000;
 
-          if (dtSeg > 0.5 && dtSeg < 4) {
+          if (dtSeg >= 0.8 && dtSeg < 12) {
             const velCalculada = (distM / dtSeg) * 3.6;
-            // Se o GPS reportar 0 mas houve deslocamento real >= 3 metros
-            if (velKmH === 0 && distM >= 3 && velCalculada >= 3 && velCalculada <= 190) {
+            // Se o GPS reportar 0 mas houve deslocamento real >= 2.5 metros
+            if (velKmH === 0 && distM >= 2.5 && velCalculada >= 2 && velCalculada <= 190) {
               velKmH = Math.round(velCalculada);
             }
+            ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
+          } else if (dtSeg >= 12) {
+            ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
           }
+        } else {
+          ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
         }
 
-        // Suavização leve para transição contínua
-        ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
+        // Aproveita velocidade da ECU OBD2 se superior a 0
+        const obdLive = obdBluetoothService.getTelemetria();
+        if (obdLive.status === 'conectado_bluetooth' && obdLive.velocidade > 0) {
+          velKmH = obdLive.velocidade;
+        }
+
         ultimaVelocidadeRef.current = velKmH;
 
         // Atualização imediata do velocímetro na interface (60 FPS isolado de IO)
@@ -528,16 +564,16 @@ export const CondutorPWA: React.FC = () => {
           );
 
           // Só acumula quilometragem se o carro estiver efetivamente em movimento real
-          if (velocidadeAtualKmh >= 2.5 && distMetros >= 6 && precisaoGps <= 25) {
+          if ((velocidadeAtualKmh >= 2 || distMetros >= 8) && distMetros >= 5 && precisaoGps <= 65) {
             setDistanciaTotal(prev => +(prev + (distMetros / 1000)).toFixed(2));
             ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
           }
-        } else if (precisaoGps <= 25) {
+        } else if (precisaoGps <= 65) {
           ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
         }
 
         // Atualiza array local de trajeto do mapa se estiver em movimento real
-        if (velKmH >= 2.5) {
+        if (velKmH >= 2) {
           setCoordenadasTrajeto(prev => [...prev, [latitude, longitude]]);
         }
 
@@ -558,11 +594,13 @@ export const CondutorPWA: React.FC = () => {
         const fezCurva = (variacaoRumo >= 12 && variacaoRumo <= 348);
 
         const tempoDesdeUltimaGravacao = agora - (ultimaGravacaoHistoricoTimeRef.current || 0);
-        const emDeslocamentoReal = velKmH >= velMinimaConfig;
+        const emDeslocamentoReal = (velKmH >= Math.min(2, velMinimaConfig)) || (distanciaMetros >= 6 && precisaoGps <= 65);
 
         let deveGravarHistorico = false;
-        if (emDeslocamentoReal) {
-          if (!ultimaPosicaoGravadaRef.current || fezCurva || distanciaMetros >= 6 || (tempoDesdeUltimaGravacao >= 3000 && velKmH >= 2)) {
+        if (!ultimaPosicaoGravadaRef.current) {
+          deveGravarHistorico = true;
+        } else if (emDeslocamentoReal) {
+          if (fezCurva || distanciaMetros >= 5 || tempoDesdeUltimaGravacao >= 3000) {
             deveGravarHistorico = true;
           }
         }
@@ -573,45 +611,54 @@ export const CondutorPWA: React.FC = () => {
 
         if (deveEnviarD1) {
           ultimoEnvioD1TimeRef.current = agora;
-          if (deveGravarHistorico || velKmH >= 2) {
+          // IMPORTANTE: Só atualiza a referência de gravação quando efetivamente gravar no historico_posicoes
+          if (deveGravarHistorico) {
             ultimaGravacaoHistoricoTimeRef.current = agora;
             ultimaPosicaoGravadaRef.current = { lat: latitude, lng: longitude };
             ultimoHeadingGravadoRef.current = heading || 0;
           }
 
           // Executa I/O com BUFFER OFFLINE OBRIGATÓRIO (IndexedDB):
-          // Toda coordenada em movimento (velKmH >= 2) ou com histórico deve ser salva imediatamente no IndexedDB
           Promise.resolve().then(async () => {
             const pontoFilaId = `${veiculoAtivo.id}-${sessaoAtiva.id}-${agora}-${Math.random().toString(36).substr(2, 5)}`;
             let pontoOfflineCriado: PontoOfflineFila | null = null;
+            const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-apk-nativo');
+            const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-apk-nativo');
+            const tenantIdFinal = veiculoAtivo.tenant_id || sessaoAtiva.tenant_id || motorista.tenant_id;
 
-            if (deveGravarHistorico || velKmH >= 2) {
-              pontoOfflineCriado = {
+            if (deveGravarHistorico) {
+              const novoPontoOffline: PontoOfflineFila = {
                 id: pontoFilaId,
                 veiculo_id: veiculoAtivo.id,
-                tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
+                tenant_id: tenantIdFinal,
                 motorista_id: motorista.id,
                 motorista_nome: motorista.nome,
                 sessao_id: sessaoAtiva.id,
-                device_uuid: gpsTrackerService.getState().deviceUuid || 'PWA-CONDUTOR',
+                device_uuid: dispIdFinal,
                 latitude,
                 longitude,
                 velocidade: velKmH,
                 rumo: heading || 0,
                 precisao: precisaoGps,
                 ignicao: 1,
+                rpm: obdLive.rpm > 0 ? obdLive.rpm : undefined,
+                temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
+                tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
                 capturado_em: new Date(agora).toISOString(),
-                fonte_dado: 'celular',
+                fonte_dado: obdLive.status === 'conectado_bluetooth' ? 'obd_bluetooth' : 'celular',
                 tentativas: 0
               };
+              pontoOfflineCriado = novoPontoOffline;
               // Persistência segura prévia no IndexedDB antes de qualquer chamada de rede
-              await telemetriaQueue.enfileirarPonto(pontoOfflineCriado);
+              await telemetriaQueue.enfileirarPonto(novoPontoOffline);
             }
 
             try {
               const resEnvio = await d1Api.enviarTelemetriaPosicao({
                 veiculo_id: veiculoAtivo.id,
-                tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
+                tenant_id: tenantIdFinal,
+                dispositivo_id: dispIdFinal,
+                device_uuid: deviceIdSessao,
                 motorista_id: motorista.id,
                 sessao_id: sessaoAtiva.id,
                 latitude,
@@ -619,6 +666,9 @@ export const CondutorPWA: React.FC = () => {
                 velocidade: velKmH,
                 rumo: heading || 0,
                 ignicao: 1,
+                rpm: obdLive.rpm > 0 ? obdLive.rpm : undefined,
+                temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
+                tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
                 status_operacional: statusOperacional,
                 gravar_historico: deveGravarHistorico
               });
@@ -631,7 +681,7 @@ export const CondutorPWA: React.FC = () => {
               // Se a conexão respondeu OK, tenta descarregar quaisquer pontos pendentes que ficaram para trás
               descarregarFilaOffline();
             } catch (err) {
-              // Conexão oscilou ou 4G caiu: o ponto PERMANECE SEGURO no IndexedDB para envio posterior
+              // Conexão oscilou ou 4G caiu: o ponto PERMANECE SEGURO no IndexedDB para sincronização posterior
               console.warn('[CondutorPWA] Rede instável: ponto retido no IndexedDB para sincronização posterior:', err);
             }
           });
@@ -662,6 +712,23 @@ export const CondutorPWA: React.FC = () => {
     solicitarWakeLock();
 
     const handleVisibilityChange = async () => {
+      if (document.visibilityState === 'visible') {
+        fetch('https://frotas360.vercel.app/version.json?nocache=' + Date.now())
+          .then(res => (res.ok ? res.json() : null))
+          .then(data => {
+            if (data && data.build) {
+              const buildAtual = localStorage.getItem('frotas360_app_build');
+              if (buildAtual !== data.build) {
+                localStorage.setItem('frotas360_app_build', data.build);
+                if (!(sessaoAtiva && ultimaVelocidadeRef.current >= 2)) {
+                  window.location.href = window.location.origin + window.location.pathname + '?v=' + data.build;
+                }
+              }
+            }
+          })
+          .catch(() => {});
+      }
+
       if (document.visibilityState === 'visible' && sessaoAtiva) {
         // Reativa o WakeLock se o iOS tiver suspendido ao alternar abas
         if ('wakeLock' in navigator) {
@@ -691,18 +758,18 @@ export const CondutorPWA: React.FC = () => {
       if (sessaoAtiva) {
         descarregarFilaOffline();
 
-        // 3. Automação Zero Toque: Se a viatura permanecer com ignição desligada e velocidade 0 por mais de 7 minutos, encerra autonomamente
+        // 3. Automação Zero Toque: Se a viatura permanecer com ignição desligada e velocidade 0 além do tempo limite configurado, encerra autonomamente
         const ignicaoAtiva = obdData.rpm > 0 || (trackerState.lastPoint?.ignicao === 1) || (trackerState.lastPoint?.rpm && trackerState.lastPoint.rpm > 0);
         const estaEmRepouso = (velocidade < 2) && !ignicaoAtiva;
 
         if (estaEmRepouso) {
           if (!inicioRepousoRef.current) {
             inicioRepousoRef.current = Date.now();
-            console.log('[CondutorPWA] Viatura em repouso com ignição desligada. Iniciando contagem de segurança de 7 minutos...');
+            console.log(`[CondutorPWA] Viatura em repouso com ignição desligada. Iniciando contagem de segurança de ${tempoLimiteParadaMinutos} minutos...`);
           } else {
             const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
-            if (minutosRepouso >= 7 && !encerrandoRef.current) {
-              console.log('[CondutorPWA] Repouso prolongado (> 7 minutos). Executando encerramento autônomo e consolidação da rota...');
+            if (minutosRepouso >= tempoLimiteParadaMinutos && !encerrandoRef.current) {
+              console.log(`[CondutorPWA] Repouso prolongado (>= ${tempoLimiteParadaMinutos} minutos). Executando encerramento autônomo e consolidação da rota...`);
               encerrandoRef.current = true;
               handleEncerrarTurno(true).catch((err) => {
                 console.error('[CondutorPWA] Erro no encerramento autônomo:', err);
@@ -723,7 +790,7 @@ export const CondutorPWA: React.FC = () => {
       clearInterval(syncInterval);
       liberarWakeLock();
     };
-  }, [sessaoAtiva?.id, velocidade, obdData.rpm, trackerState.lastPoint]);
+  }, [sessaoAtiva?.id, velocidade, obdData.rpm, trackerState.lastPoint, tempoLimiteParadaMinutos]);
 
   // Limpeza de scanner ao desmontar
   useEffect(() => {
@@ -1074,12 +1141,12 @@ export const CondutorPWA: React.FC = () => {
         origem_lat: lat,
         origem_lng: lng,
         km_inicial: veiculo.odometro_km || 0,
-        device_uuid: gpsTrackerService.getState().deviceUuid || 'PWA-CONDUTOR',
+        device_uuid: gpsTrackerService.getState().deviceUuid || 'app-apk-nativo',
         criado_em: new Date().toISOString()
       };
 
       await d1Api.iniciarSessaoViatura(novaSessao);
-      await d1Api.assumirViatura(veiculo.id, motorista.id, motorista.nome, gpsTrackerService.getState().deviceUuid || 'PWA-CONDUTOR');
+      await d1Api.assumirViatura(veiculo.id, motorista.id, motorista.nome, novaSessao.device_uuid || 'app-apk-nativo');
 
       // Sincronização imediata na tabela 'veiculos' do D1
       await d1Api.atualizarStatusVeiculo(veiculo.id, {
@@ -1109,17 +1176,19 @@ export const CondutorPWA: React.FC = () => {
       amostrasConsumoRef.current = [];
       picoVelocidadeRef.current = velKmH || 0;
 
-      ultimaPosicaoGravadaRef.current = null;
+      ultimaPosicaoGravadaRef.current = { lat, lng };
       ultimaPosicaoOdometroRef.current = { lat, lng };
-      ultimaGravacaoHistoricoTimeRef.current = 0;
+      ultimaGravacaoHistoricoTimeRef.current = Date.now();
       ultimoEnvioD1TimeRef.current = Date.now();
       ultimoHeadingGravadoRef.current = heading || 0;
       ultimoPontoCalculoVelRef.current = { lat, lng, time: Date.now() };
       ultimaVelocidadeRef.current = velKmH;
 
-      // Atualiza telemetria inicial
+      // Atualiza telemetria inicial e grava o ponto de partida da sessão no historico_posicoes
       await d1Api.enviarTelemetriaPosicao({
         veiculo_id: veiculo.id,
+        dispositivo_id: String(veiculo.dispositivo_id || novaSessao.device_uuid || 'app-apk-nativo'),
+        device_uuid: String(novaSessao.device_uuid || 'app-apk-nativo'),
         tenant_id: veiculo.tenant_id || motorista.tenant_id,
         motorista_id: motorista.id,
         sessao_id: novaSessao.id,
@@ -1129,7 +1198,7 @@ export const CondutorPWA: React.FC = () => {
         rumo: heading || 0,
         ignicao: 1,
         status_operacional: 'parado_ligado',
-        gravar_historico: false // <-- NÃO insere no historico_posicoes enquanto não entrar em movimento real
+        gravar_historico: true
       });
 
       setSessaoAtiva(novaSessao);
@@ -1147,6 +1216,7 @@ export const CondutorPWA: React.FC = () => {
         motoristaId: motorista.id,
         motoristaNome: motorista.nome,
         sessaoId: novaSessao.id,
+        deviceUuid: novaSessao.device_uuid || 'app-apk-nativo',
         tipoFonte: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
         nomeBluetooth: veiculo.nome_bluetooth || 'OBDII',
         velocidadeMinima: velMinimaVeiculo
@@ -1497,6 +1567,9 @@ export const CondutorPWA: React.FC = () => {
 
           <div className="text-center text-[11px] text-slate-500 pb-2 space-y-1">
             <div>CCO Frotas 360 • Acesso Operacional via Cloudflare D1</div>
+            <div className="text-[11px] text-emerald-400 font-mono font-semibold tracking-wider">
+              Frotas 360 {getFullVersionString()}
+            </div>
             {Capacitor.isNativePlatform() && (
               <div>
                 <button
@@ -1765,8 +1838,18 @@ export const CondutorPWA: React.FC = () => {
                     </span>
                     {(() => {
                       const stChave = (veiculoAtivo?.status_operacional as keyof typeof STATUS_ROTULOS) || (velocidade >= 2 ? 'em_transito' : 'parado_ligado');
-                      const rotulo = STATUS_ROTULOS[stChave] || STATUS_ROTULOS.em_transito;
-                      const dotBg = stChave === 'em_transito' ? 'bg-emerald-400' : (stChave === 'parado_ligado' ? 'bg-amber-400' : 'bg-cyan-400');
+                      const isParadaProlongada = (velocidade <= 2 || stChave === 'parado_ligado') && tempoParadoSegundos >= tempoLimiteParadaSegundos;
+                      const rotulo = isParadaProlongada
+                        ? {
+                            nome: `Parada Prolongada (${Math.floor(tempoParadoSegundos / 60)}m)`,
+                            cor: 'text-rose-400',
+                            bg: 'bg-rose-500/15',
+                            border: 'border-rose-500/30'
+                          }
+                        : (STATUS_ROTULOS[stChave] || STATUS_ROTULOS.em_transito);
+                      const dotBg = isParadaProlongada
+                        ? 'bg-rose-500'
+                        : (stChave === 'em_transito' ? 'bg-emerald-400' : (stChave === 'parado_ligado' ? 'bg-amber-400' : 'bg-cyan-400'));
                       return (
                         <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full uppercase ${rotulo.bg} ${rotulo.cor} border ${rotulo.border} flex items-center gap-1.5`}>
                           <span className={`w-2 h-2 rounded-full ${dotBg} animate-pulse`} />
@@ -1830,7 +1913,7 @@ export const CondutorPWA: React.FC = () => {
               {/* Telemetria (ECU & GPS) */}
               <div className="grid grid-cols-2 gap-2.5 pt-1">
                 {/* TACÔMETRO / CONTA-GIROS DA ECU (RPM EM TEMPO REAL) */}
-                {(trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd2' || Boolean((veiculoAtivo as any)?.leitor_obd_id || (veiculoAtivo as any)?.id_obd)) ? (
+                {(obdData.status === 'conectado_bluetooth' || trackerState.bluetoothConnected || trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd2' || Boolean((veiculoAtivo as any)?.leitor_obd_id || (veiculoAtivo as any)?.id_obd)) ? (
                   <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-emerald-500/30 rounded-2xl p-3.5 shadow-xl relative overflow-hidden">
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
@@ -1919,16 +2002,51 @@ export const CondutorPWA: React.FC = () => {
                     <Fuel className="w-3 h-3 text-emerald-400" /> Consumo
                   </span>
                   <div className="font-mono text-2xl font-black text-emerald-400 mt-0.5">
-                    {trackerState.fonteDado === 'celular' ? (
+                    {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) ? (
                       <span className="text-slate-500 text-xl font-bold">--</span>
                     ) : (
-                      <>
-                        {trackerState.lastPoint?.km_l ?? '--'}
-                        <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
-                      </>
+                      (() => {
+                        const rpmAtual = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                        const velAtual = obdData.velocidade > 0 ? obdData.velocidade : velocidade;
+                        if (velAtual >= 2 && trackerState.lastPoint?.km_l && trackerState.lastPoint.km_l > 0) {
+                          return (
+                            <>
+                              {trackerState.lastPoint.km_l}
+                              <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                            </>
+                          );
+                        }
+                        if (velAtual >= 2 && rpmAtual > 0) {
+                          const maf = obdData.maf > 0 ? obdData.maf : (2.4 + ((rpmAtual * 1.6 * 0.75 * 1.184) / 120) * (0.35 + Math.min(velAtual, 120) / 200));
+                          const lh = (maf * 3600) / (13.2 * 760);
+                          const kml = Math.min(35, Math.max(1, +(velAtual / lh).toFixed(1)));
+                          return (
+                            <>
+                              {kml}
+                              <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                            </>
+                          );
+                        }
+                        if (rpmAtual > 300) {
+                          const maf = obdData.maf > 0 ? obdData.maf : (2.0 + (rpmAtual / 800) * 0.9);
+                          const lh = +((maf * 3600) / (13.2 * 760)).toFixed(1);
+                          return (
+                            <>
+                              {lh}
+                              <span className="text-xs font-normal text-slate-400 ml-1">L/h</span>
+                            </>
+                          );
+                        }
+                        return (
+                          <>
+                            {trackerState.lastPoint?.km_l ?? '--'}
+                            <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                          </>
+                        );
+                      })()
                     )}
                   </div>
-                  {trackerState.fonteDado === 'celular' && (
+                  {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) && (
                     <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
                       Requer OBD2
                     </span>
@@ -1939,13 +2057,13 @@ export const CondutorPWA: React.FC = () => {
                 <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center flex flex-col justify-between">
                   <span className="text-[10px] font-bold text-slate-500 uppercase block">Giro Motor (RPM)</span>
                   <div className="font-mono text-lg font-bold text-white mt-0.5">
-                    {trackerState.fonteDado === 'celular' ? (
+                    {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) ? (
                       <span className="text-slate-500 font-bold">--</span>
                     ) : (
-                      obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm ?? '--')
+                      obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm ?? 0)
                     )}
                   </div>
-                  {trackerState.fonteDado === 'celular' && (
+                  {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) && (
                     <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
                       Requer OBD2
                     </span>
@@ -1958,13 +2076,13 @@ export const CondutorPWA: React.FC = () => {
                     <Battery className="w-3 h-3 text-amber-400" /> Bateria
                   </span>
                   <div className="font-mono text-lg font-bold text-cyan-400 mt-0.5">
-                    {trackerState.fonteDado === 'celular' ? (
+                    {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) ? (
                       <span className="text-slate-500 font-bold">--</span>
                     ) : (
                       obdData.tensaoBateria > 0 ? `${obdData.tensaoBateria} V` : (trackerState.lastPoint?.tensao_bateria ? `${trackerState.lastPoint.tensao_bateria} V` : '--')
                     )}
                   </div>
-                  {trackerState.fonteDado === 'celular' && (
+                  {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) && (
                     <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
                       Requer OBD2
                     </span>
@@ -2312,8 +2430,11 @@ export const CondutorPWA: React.FC = () => {
       )}
 
       {/* Rodapé informativo */}
-      <footer className="p-3 text-center text-[10px] text-slate-600 border-t border-slate-900 bg-slate-950">
-        Frotas 360 CCO • PWA do Condutor Standalone • Cloudflare D1
+      <footer className="p-3 text-center text-[10px] text-slate-600 border-t border-slate-900 bg-slate-950 space-y-1">
+        <div>Frotas 360 CCO • PWA do Condutor Standalone • Cloudflare D1</div>
+        <div className="text-[11px] text-emerald-400 font-mono font-semibold tracking-wider">
+          Frotas 360 {getFullVersionString()}
+        </div>
       </footer>
     </div>
   );

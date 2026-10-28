@@ -1,16 +1,16 @@
 /**
- * Serviço de Conexão com Scanner OBD2 Bluetooth (ELM327)
- * - Suporta Web Bluetooth API padrão (Chrome / Android / Edge)
- * - Modo Emulado de Alta Fidelidade (para testes em navegadores ou desktops sem Bluetooth LE)
- * - Faz polling de PIDs automotivos reais:
- *   - PID 010C: RPM do Motor
- *   - PID 010D: Velocidade Real da ECU (km/h)
- *   - PID 0105: Temperatura do Líquido de Arrefecimento (°C)
- *   - PID 0142: Tensão da Bateria (V)
- */
-/**
  * Serviço de Conexão com Scanner OBD2 Bluetooth Universal (ELM327 / BLE / SPP)
- * Passo 1: Conexão física resiliente, descoberta de serviços GATT e handshake AT.
+ * - No app nativo Android (Capacitor): Conexão direta Bluetooth Serial SPP (RFCOMM / ELM327 Mini Azul)
+ * - No navegador web (PWA): Web Bluetooth API padrão (BLE 4.0/5.0)
+ * - Handshake AT com protocolo CAN padrão VW (ATSP6 - ISO 15765-4 CAN 11bit 500kbaud),
+ *   abertura funcional 0100 e fallback automático para ATSP0 (Auto).
+ * - Faz polling contínuo e decodificação em tempo real dos PIDs automotivos da ECU:
+ *   - PID 010C: RPM do Motor (((A * 256) + B) / 4)
+ *   - PID 010D: Velocidade Real da ECU (A km/h)
+ *   - PID 0105: Temperatura do Líquido de Arrefecimento (A - 40 °C)
+ *   - ATRV / PID 0142: Tensão da Bateria / Alternador (V)
+ *   - PID 0110: Fluxo de Ar MAF (((A * 256) + B) / 100 g/s)
+ *   - PID 012F: Nível de Combustível ((A * 100) / 255 %)
  */
 
 import { Capacitor } from '@capacitor/core';
@@ -34,11 +34,11 @@ type ObdListener = (telemetria: ObdTelemetria) => void;
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-// Lista de UUIDs universais de serviços seriais usados por adaptadores OBD2
+// Lista de UUIDs universais de serviços seriais usados por adaptadores OBD2 BLE
 const OBD_SERVICES = [
   '0000fff0-0000-1000-8000-00805f9b34fb',
   '0000ffe0-0000-1000-8000-00805f9b34fb',
-  '6e400001-b5a3-f393-e0a9-e50e24dcca9e', // Nordic UART Service (Muito comum em clones)
+  '6e400001-b5a3-f393-e0a9-e50e24dcca9e', // Nordic UART Service
   '000018f0-0000-1000-8000-00805f9b34fb',
   'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
   '49535343-fe7d-4ae5-8fa9-9fafd205e455',
@@ -56,6 +56,9 @@ class ObdBluetoothService {
   private rxCharacteristic: any = null;
   private txCharacteristic: any = null;
   private pollInterval: any = null;
+  private isPolling: boolean = false;
+  private falhasRpmConsecutivas: number = 0;
+  private cicloContador: number = 0;
   private listeners: Set<ObdListener> = new Set();
   private bufferResposta: string = '';
   private modoConexao: 'spp' | 'ble' | null = null;
@@ -145,6 +148,46 @@ class ObdBluetoothService {
   }
 
   /**
+   * Conecta ao canal RFCOMM (tenta connect seguro e faz fallback para connectInsecure em clones ELM327)
+   */
+  private conectarCanalRfcomm(targetAddress: string, timeoutMs: number = 12000): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+      const timeout = setTimeout(() => reject(new Error('Timeout ao conectar canal serial SPP')), timeoutMs);
+
+      const tentarInsecure = (errOriginal: any) => {
+        if (btRaw && typeof btRaw.connectInsecure === 'function') {
+          console.log('[OBD Nativo SPP] Tentando fallback connectInsecure para ELM327...');
+          btRaw.connectInsecure(
+            targetAddress,
+            () => {
+              clearTimeout(timeout);
+              resolve();
+            },
+            (errInsecure: any) => {
+              clearTimeout(timeout);
+              reject(errInsecure || errOriginal);
+            }
+          );
+        } else {
+          clearTimeout(timeout);
+          reject(errOriginal);
+        }
+      };
+
+      this.serialSubscription = BluetoothSerial.connect(targetAddress).subscribe(
+        () => {
+          clearTimeout(timeout);
+          resolve();
+        },
+        (err: any) => {
+          tentarInsecure(err);
+        }
+      );
+    });
+  }
+
+  /**
    * Modo Nativo Android: Lista dispositivos emparelhados e conecta via SPP (RFCOMM)
    */
   private async conectarNativoSPP(): Promise<boolean> {
@@ -170,10 +213,17 @@ class ObdBluetoothService {
 
       // Procura primeiro pelo ID salvo ou por nomes padrão de adaptadores OBD2 / ELM327
       const savedAddress = typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_obd_paired_id') : null;
-      let target = bondedDevices.find((d: any) => 
-        (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
-        (d.name && (d.name.includes('OBD') || d.name.includes('ELM') || d.name.includes('V-LINK') || d.name.includes('VGATE')))
-      );
+      let target = bondedDevices.find((d: any) => {
+        const nomeUpper = String(d.name || '').toUpperCase();
+        return (
+          (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
+          nomeUpper.includes('OBD') ||
+          nomeUpper.includes('ELM') ||
+          nomeUpper.includes('V-LINK') ||
+          nomeUpper.includes('VGATE') ||
+          nomeUpper.includes('CHX')
+        );
+      });
 
       // Se não encontrou por filtro, utiliza o primeiro dispositivo emparelhado
       if (!target && bondedDevices.length > 0) {
@@ -189,19 +239,7 @@ class ObdBluetoothService {
       const targetAddress = target.address || target.id;
       console.log('[OBD Nativo SPP] Conectando a:', target.name, targetAddress);
 
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Timeout ao conectar canal serial SPP')), 12000);
-        this.serialSubscription = BluetoothSerial.connect(targetAddress).subscribe(
-          () => {
-            clearTimeout(timeout);
-            resolve();
-          },
-          (err: any) => {
-            clearTimeout(timeout);
-            reject(err);
-          }
-        );
-      });
+      await this.conectarCanalRfcomm(targetAddress, 12000);
 
       this.isConnected = true;
       this.modoConexao = 'spp';
@@ -217,12 +255,13 @@ class ObdBluetoothService {
       this.telemetria.dispositivoNome = target.name || 'OBD2 Serial SPP';
       this.notify();
 
-      console.log('[OBD Nativo SPP] Conectado com sucesso via RFCOMM!');
+      console.log('[OBD Nativo SPP] Conectado com sucesso via RFCOMM! Iniciando Handshake AT...');
 
-      // Configura leitor contínuo de dados seriais
-      BluetoothSerial.subscribe('\r').subscribe((data: string) => {
-        this.processarRespostaELM(data.trim());
-      });
+      // Garante que nenhuma subscription anterior drene o buffer do readUntil('>')
+      const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+      if (btRaw && typeof btRaw.unsubscribe === 'function') {
+        btRaw.unsubscribe(() => {}, () => {});
+      }
 
       await this.inicializarChipELM();
       return true;
@@ -274,7 +313,6 @@ class ObdBluetoothService {
         this.desconectar();
       });
 
-      // Aguarda 500ms para estabilização da conexão de rádio no Android
       await delay(500);
 
       let server: any = null;
@@ -296,7 +334,6 @@ class ObdBluetoothService {
         throw new Error('Não foi possível conectar ao servidor GATT do leitor.');
       }
 
-      // Procura o serviço e as características seriais (TX e RX)
       await this.descobrirCanaisSerial(server);
 
       this.device = device;
@@ -304,8 +341,8 @@ class ObdBluetoothService {
       this.bluetoothDevice = device;
       this.gattServer = server;
       this.isConnected = true;
+      this.modoConexao = 'ble';
 
-      // Salva identificador do leitor autorizado pelo Administrador no storage local
       try {
         if (typeof localStorage !== 'undefined') {
           if (device.id) localStorage.setItem('frotas360_obd_paired_id', device.id);
@@ -322,7 +359,6 @@ class ObdBluetoothService {
 
       console.log('[OBD Bluetooth] Conectado e canais configurados com sucesso!');
 
-      // Envia os comandos iniciais de reset do chip ELM327
       await this.inicializarChipELM();
 
       return true;
@@ -332,7 +368,7 @@ class ObdBluetoothService {
       if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
         const msg = String(err?.message || err);
         if (msg.includes('GATT') || msg.includes('Connection attempt failed') || msg.includes('Service not found')) {
-          alert('Atenção: Este scanner pode ser Bluetooth Clássico (SPP) sem suporte à Web Bluetooth API do navegador. Recomendamos o uso de scanners OBD2 BLE 4.0/5.0 (como VGate iCar Pro BLE, Viecar BLE ou similares compatíveis com Android Chrome).');
+          alert('Atenção: Este scanner pode ser Bluetooth Clássico (SPP) sem suporte à Web Bluetooth API do navegador. Recomendamos o uso do App Nativo Android (APK) para ELM327 Mini Azul.');
         } else {
           alert(`Falha ao conectar Bluetooth: ${msg}`);
         }
@@ -350,10 +386,8 @@ class ObdBluetoothService {
 
   /**
    * Reconexão autônoma transparente sem diálogo para os motoristas no cotidiano.
-   * Utiliza navigator.bluetooth.getDevices() sem acionar permissões ou prompts do navegador.
    */
   public async tentarReconexaoSilenciosa(): Promise<boolean> {
-    // Evita múltiplas tentativas se já estiver conectado ou em processo
     if (this.isConnected || this.telemetria.status === 'conectando') {
       return this.isConnected;
     }
@@ -367,10 +401,16 @@ class ObdBluetoothService {
         if (!bondedDevices || bondedDevices.length === 0) return false;
 
         const savedAddress = typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_obd_paired_id') : null;
-        const target = bondedDevices.find((d: any) => 
-          (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
-          (d.name && (d.name.includes('OBD') || d.name.includes('ELM') || d.name.includes('V-LINK')))
-        );
+        const target = bondedDevices.find((d: any) => {
+          const nomeUpper = String(d.name || '').toUpperCase();
+          return (
+            (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
+            nomeUpper.includes('OBD') ||
+            nomeUpper.includes('ELM') ||
+            nomeUpper.includes('V-LINK') ||
+            nomeUpper.includes('VGATE')
+          );
+        });
 
         if (!target) return false;
 
@@ -380,19 +420,7 @@ class ObdBluetoothService {
         this.telemetria.status = 'conectando';
         this.notify();
 
-        await new Promise<void>((resolve, reject) => {
-          const timeout = setTimeout(() => reject(new Error('Timeout SPP')), 8000);
-          this.serialSubscription = BluetoothSerial.connect(targetAddress).subscribe(
-            () => {
-              clearTimeout(timeout);
-              resolve();
-            },
-            (err: any) => {
-              clearTimeout(timeout);
-              reject(err);
-            }
-          );
-        });
+        await this.conectarCanalRfcomm(targetAddress, 8000);
 
         this.isConnected = true;
         this.modoConexao = 'spp';
@@ -402,9 +430,10 @@ class ObdBluetoothService {
         this.telemetria.dispositivoNome = target.name || 'OBD2 Serial SPP';
         this.notify();
 
-        BluetoothSerial.subscribe('\r').subscribe((data: string) => {
-          this.processarRespostaELM(data.trim());
-        });
+        const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+        if (btRaw && typeof btRaw.unsubscribe === 'function') {
+          btRaw.unsubscribe(() => {}, () => {});
+        }
 
         await this.inicializarChipELM();
         return true;
@@ -424,9 +453,8 @@ class ObdBluetoothService {
       if (!devices || devices.length === 0) return false;
 
       const savedId = typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_obd_paired_id') : null;
-      // Busca o aparelho salvo ou qualquer leitor OBD pré-autorizado
-      const targetDevice = devices.find((d: any) => 
-        (savedId && d.id === savedId) || 
+      const targetDevice = devices.find((d: any) =>
+        (savedId && d.id === savedId) ||
         (d.name && (d.name.includes('OBD') || d.name.includes('ELM') || d.name.includes('V-LINK')))
       );
 
@@ -436,7 +464,6 @@ class ObdBluetoothService {
       this.telemetria.status = 'conectando';
       this.notify();
 
-      // Listener de desconexão acidental
       targetDevice.addEventListener('gattserverdisconnected', () => {
         console.warn('[OBD Auto] Enlace perdido. Aguardando próximo ciclo de aproximação.');
         this.desconectar();
@@ -462,8 +489,7 @@ class ObdBluetoothService {
       console.log('[OBD Auto] Reconexão em background concluída com sucesso!');
       await this.inicializarChipELM();
       return true;
-    } catch (e) {
-      // Falha silenciosa: não emite alert na tela do motorista
+    } catch {
       console.debug('[OBD Auto] Dispositivo fora de alcance ou rádio ocupado.');
       this.isConnected = false;
       this.telemetria.conectado = false;
@@ -481,7 +507,7 @@ class ObdBluetoothService {
   }
 
   /**
-   * Descobre automaticamente as características de leitura e escrita
+   * Descobre automaticamente as características de leitura e escrita BLE
    */
   private async descobrirCanaisSerial(server: any): Promise<void> {
     for (const serviceUuid of OBD_SERVICES) {
@@ -518,58 +544,477 @@ class ObdBluetoothService {
     const texto = decoder.decode(dataView);
     this.bufferResposta += texto;
 
-    if (this.bufferResposta.includes('>')) {
+    if (this.bufferResposta.includes('>') || this.bufferResposta.includes('\r')) {
       const respostaCompleta = this.bufferResposta.trim();
-      this.bufferResposta = '';
-      this.processarRespostaELM(respostaCompleta);
+      if (this.bufferResposta.includes('>')) {
+        this.bufferResposta = '';
+      }
+      this.processarRespostaELM(respostaCompleta, this.telemetria.ultimoComando);
     }
   }
 
-  private processarRespostaELM(resposta: string): void {
-    console.log('[OBD RX]:', resposta);
+  /**
+   * 1. Envio de comando serial com terminador '\r' e leitura até o prompt '>' sem truncar o buffer.
+   * Acumula fragmentos parciais (como SEARCHING... ou bytes divididos do 010C) até o prompt '>' final.
+   */
+  private async enviarComandoSerial(cmd: string, timeoutMs: number = 1200): Promise<string> {
+    return new Promise((resolve) => {
+      const btSerial = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+      const cmdUpper = cmd.trim().toUpperCase();
+      const comando = cmdUpper + '\r';
+      this.telemetria.ultimoComando = cmdUpper;
+
+      if (!btSerial) {
+        resolve('');
+        return;
+      }
+
+      let resolvido = false;
+      let acumulado = '';
+
+      const finalizarComLeituraPendente = () => {
+        if (resolvido) return;
+        resolvido = true;
+        if (typeof btSerial.read === 'function') {
+          btSerial.read(
+            (pendente: string) => {
+              acumulado += pendente || '';
+              resolve(acumulado);
+            },
+            () => resolve(acumulado)
+          );
+        } else {
+          resolve(acumulado);
+        }
+      };
+
+      const timer = setTimeout(finalizarComLeituraPendente, timeoutMs);
+
+      const iniciarEscritaELeitura = () => {
+        btSerial.write(
+          comando,
+          () => {
+            // Aguarda a resposta completa até o terminador '>' do ELM327 sem truncar o buffer
+            if (typeof btSerial.readUntil === 'function') {
+              const verificarReadUntil = () => {
+                if (resolvido) return;
+                btSerial.readUntil(
+                  '>',
+                  (data: string) => {
+                    if (resolvido) return;
+                    if (data && data.length > 0) {
+                      acumulado += data;
+                      // Verifica se o fragmento recebido não é apenas um '>' residual vazio
+                      // ou se para comandos PID (como 010C) já contém dados além do eco
+                      const semPrompt = acumulado
+                        .replace(/>/g, '')
+                        .replace(new RegExp(`^${cmdUpper}`, 'i'), '')
+                        .trim();
+
+                      if (semPrompt.length > 0) {
+                        resolvido = true;
+                        clearTimeout(timer);
+                        resolve(acumulado);
+                        return;
+                      }
+                    }
+                    setTimeout(verificarReadUntil, 45);
+                  },
+                  () => {
+                    if (!resolvido) {
+                      resolvido = true;
+                      clearTimeout(timer);
+                      resolve(acumulado);
+                    }
+                  }
+                );
+              };
+
+              setTimeout(verificarReadUntil, 45);
+            } else {
+              // Fallback se readUntil não estiver disponível
+              setTimeout(() => {
+                btSerial.read(
+                  (data: string) => {
+                    if (!resolvido) {
+                      resolvido = true;
+                      clearTimeout(timer);
+                      resolve((acumulado + (data || '')).trim());
+                    }
+                  },
+                  () => {
+                    if (!resolvido) {
+                      resolvido = true;
+                      clearTimeout(timer);
+                      resolve(acumulado);
+                    }
+                  }
+                );
+              }, 300);
+            }
+          },
+          () => {
+            if (!resolvido) {
+              resolvido = true;
+              clearTimeout(timer);
+              resolve(acumulado);
+            }
+          }
+        );
+      };
+
+      // Limpa resíduos órfãos no buffer antes de enviar o novo comando para evitar truncamento
+      if (typeof btSerial.clear === 'function') {
+        btSerial.clear(iniciarEscritaELeitura, iniciarEscritaELeitura);
+      } else {
+        iniciarEscritaELeitura();
+      }
+    });
   }
 
-  private async enviarComando(comando: string): Promise<void> {
+  /**
+   * Envio genérico de comando (suporta SPP e BLE)
+   */
+  private async enviarComando(comando: string): Promise<string> {
+    const cmdLimpo = comando.trim();
+    this.telemetria.ultimoComando = cmdLimpo.toUpperCase();
+
     if (this.modoConexao === 'spp') {
       try {
-        await BluetoothSerial.write(comando + '\r');
+        const resposta = await this.enviarComandoSerial(cmdLimpo);
+        if (resposta) {
+          this.processarRespostaELM(resposta, cmdLimpo);
+        }
+        return resposta;
       } catch (errSpp) {
-        console.warn('[OBD TX SPP] Falha ao enviar comando:', errSpp);
+        console.warn(`[OBD TX SPP] Falha ao enviar comando ${cmdLimpo}:`, errSpp);
+        return '';
       }
-      return;
     }
 
-    if (!this.txCharacteristic) return;
+    if (!this.txCharacteristic) return '';
     try {
       const encoder = new TextEncoder();
-      const dados = encoder.encode(comando + '\r');
+      const dados = encoder.encode(cmdLimpo + '\r');
       if (this.txCharacteristic.properties.writeWithoutResponse) {
         await this.txCharacteristic.writeValueWithoutResponse(dados);
       } else {
         await this.txCharacteristic.writeValue(dados);
       }
+      return '';
     } catch (e) {
       console.warn('[OBD TX BLE] Erro ao enviar comando:', e);
+      return '';
     }
   }
 
+  /**
+   * 2. Handshake AT Completo + Sincronização CAN VW (ATSP6 + 0100 com fallback ATSP0)
+   */
   private async inicializarChipELM(): Promise<void> {
-    console.log('[OBD] Enviando inicialização AT...');
+    console.log('[OBD] Iniciando sequência de Handshake AT e sincronização CAN (VW Gol 2023)...');
+
+    if (this.modoConexao === 'spp') {
+      try {
+        // ATZ: Reset completo do chip ELM327
+        const rAtz = await this.enviarComandoSerial('ATZ', 1200);
+        console.log('[OBD ATZ]:', rAtz.trim());
+
+        // ATE0: Desliga Echo dos comandos
+        const rAte0 = await this.enviarComandoSerial('ATE0', 800);
+        console.log('[OBD ATE0]:', rAte0.trim());
+
+        // ATL0: Desliga Linefeeds extras
+        const rAtl0 = await this.enviarComandoSerial('ATL0', 800);
+        console.log('[OBD ATL0]:', rAtl0.trim());
+
+        // ATS0: Desliga espaços nas respostas Hex (o parser suporta com e sem espaços)
+        const rAts0 = await this.enviarComandoSerial('ATS0', 800);
+        console.log('[OBD ATS0]:', rAts0.trim());
+
+        // ATH0: Desliga cabeçalhos extras
+        const rAth0 = await this.enviarComandoSerial('ATH0', 800);
+        console.log('[OBD ATH0]:', rAth0.trim());
+
+        // 1. Força o protocolo CAN padrão da VW antes do loop de PIDs:
+        // ATSP6 = ISO 15765-4 CAN (11 bit ID, 500 kbaud) com timeout de 800ms
+        const rAtsp6 = await this.enviarComandoSerial('ATSP6', 800);
+        console.log('[OBD ATSP6 (CAN 11bit 500k)]:', rAtsp6.trim());
+
+        // Envia o comando de inicialização funcional 0100 (Supported PIDs) para abrir a comunicação com a ECU
+        const r0100 = await this.enviarComandoSerial('0100', 1800);
+        console.log('[OBD 0100 (Init CAN)]:', r0100.trim());
+
+        const r0100Upper = r0100.toUpperCase();
+        // 2. Se o retorno de 0100 contiver UNABLE TO CONNECT ou BUS INIT: ERROR, faz fallback automático para ATSP0 (Auto)
+        if (
+          r0100Upper.includes('UNABLE TO CONNECT') ||
+          r0100Upper.includes('BUS INIT: ERROR') ||
+          r0100Upper.includes('BUS INIT: ...ERROR') ||
+          r0100Upper.includes('CAN ERROR') ||
+          !r0100Upper.includes('41')
+        ) {
+          console.warn('[OBD CAN] Falha no ATSP6 ou sem resposta 41 00. Acionando fallback automático para ATSP0 (Auto)...');
+          const rAtsp0 = await this.enviarComandoSerial('ATSP0', 800);
+          console.log('[OBD Fallback ATSP0]:', rAtsp0.trim());
+
+          const r0100Auto = await this.enviarComandoSerial('0100', 2200);
+          console.log('[OBD Fallback 0100]:', r0100Auto.trim());
+        }
+
+        // Faz leitura imediata da bateria (ATRV) e do RPM (010C) logo após abrir a rede CAN
+        const rBatInit = await this.enviarComandoSerial('ATRV', 800);
+        this.processarRespostaELM(rBatInit, 'ATRV');
+
+        const rRpmInit = await this.enviarComandoSerial('010C', 1000);
+        this.processarRespostaELM(rRpmInit, '010C');
+
+        console.log('[OBD] Handshake CAN concluído! Iniciando loop contínuo de leitura de PIDs...');
+        this.iniciarLoopLeitura();
+      } catch (err) {
+        console.warn('[OBD] Aviso durante Handshake AT (iniciando loop mesmo assim):', err);
+        this.iniciarLoopLeitura();
+      }
+      return;
+    }
+
+    // Sequência para Web Bluetooth BLE
     await delay(200);
-    await this.enviarComando('ATZ');  // Reset
-    await delay(300);
-    await this.enviarComando('ATE0'); // Desliga eco
-    await delay(200);
-    await this.enviarComando('ATL0'); // Desliga quebra de linha
-    await delay(200);
-    await this.enviarComando('ATSP0'); // Seleção automática de protocolo
+    await this.enviarComando('ATZ');
+    await delay(600);
+    await this.enviarComando('ATE0');
+    await delay(250);
+    await this.enviarComando('ATL0');
+    await delay(250);
+    await this.enviarComando('ATS0');
+    await delay(250);
+    await this.enviarComando('ATH0');
+    await delay(250);
+    await this.enviarComando('ATSP6');
+    await delay(400);
+    await this.enviarComando('0100');
+    await delay(500);
+    this.iniciarLoopLeitura();
   }
 
-  public desconectar(): void {
+  /**
+   * 3. Loop Contínuo de Leitura de PIDs da ECU (RPM, Velocidade, Bateria, Temperatura, MAF)
+   */
+  public iniciarLoopLeitura(): void {
+    this.pararLoopLeitura();
+    this.cicloContador = 0;
+    this.falhasRpmConsecutivas = 0;
+
+    // Executa o primeiro ciclo imediatamente
+    this.executarCicloLeitura();
+
+    // Agenda ciclos contínuos (respeitando a trava isPolling para aguardar cada comando terminar sem truncar)
+    this.pollInterval = setInterval(() => {
+      if (!this.isConnected) {
+        this.pararLoopLeitura();
+        return;
+      }
+      this.executarCicloLeitura();
+    }, 450);
+  }
+
+  public iniciarLeituraECU(): void {
+    this.iniciarLoopLeitura();
+  }
+
+  private pararLoopLeitura(): void {
     if (this.pollInterval) {
       clearInterval(this.pollInterval);
       this.pollInterval = null;
     }
+    this.isPolling = false;
+  }
+
+  private async executarCicloLeitura(): Promise<void> {
+    if (!this.isConnected || this.isPolling) return;
+    this.isPolling = true;
+    this.cicloContador++;
+
+    try {
+      if (this.modoConexao === 'spp') {
+        // 1. RPM do Motor (PID 010C) - Aguarda resposta completa sem truncar o buffer
+        const respRpm = await this.enviarComandoSerial('010C', 1000);
+        this.processarRespostaELM(respRpm, '010C');
+
+        if (!this.isConnected) return;
+
+        // 2. Tensão da Bateria / Alternador (ATRV diretamente no ELM327 ou PID 0142 da ECU)
+        const respBat = await this.enviarComandoSerial('ATRV', 800);
+        this.processarRespostaELM(respBat, 'ATRV');
+        if (this.telemetria.tensaoBateria <= 0) {
+          const resp0142 = await this.enviarComandoSerial('0142', 900);
+          this.processarRespostaELM(resp0142, '0142');
+        }
+
+        if (!this.isConnected) return;
+
+        // 3. Velocidade Real da ECU (PID 010D)
+        const respVel = await this.enviarComandoSerial('010D', 900);
+        this.processarRespostaELM(respVel, '010D');
+
+        if (!this.isConnected) return;
+
+        // 4. Temperatura do Líquido de Arrefecimento (PID 0105) e MAF (PID 0110) alternados
+        if (this.cicloContador % 2 === 1 || this.telemetria.temperaturaMotor <= 0) {
+          const respTemp = await this.enviarComandoSerial('0105', 900);
+          this.processarRespostaELM(respTemp, '0105');
+        } else {
+          const respMaf = await this.enviarComandoSerial('0110', 900);
+          this.processarRespostaELM(respMaf, '0110');
+        }
+
+        this.notify();
+      } else if (this.modoConexao === 'ble') {
+        await this.enviarComando('010C');
+        await delay(250);
+        await this.enviarComando('ATRV');
+        await delay(250);
+        await this.enviarComando('010D');
+        await delay(250);
+        await this.enviarComando('0105');
+      }
+    } catch (err: any) {
+      console.warn('[OBD Loop] Erro na leitura serial:', err);
+      const msg = String(err?.message || err || '').toLowerCase();
+      if (msg.includes('not connected') || msg.includes('device') || msg.includes('closed') || msg.includes('broken pipe')) {
+        console.warn('[OBD Loop] Conexão Bluetooth perdida durante leitura.');
+        this.desconectar();
+      }
+    } finally {
+      this.isPolling = false;
+    }
+  }
+
+  /**
+   * 4. Decodificador Universal das Respostas Hexadecimais e ASCII do ELM327
+   * Suporta respostas CAN com ou sem espaços ("41 0C 0B B8" / "410C0BB8" / "04 41 0C 0B B8"),
+   * com eco ("010C\r41 0C 0B B8 >") e leituras diretas de tensão ("13.8V" / "12.6V").
+   */
+  private processarRespostaELM(respostaRaw: string, comandoEnviado?: string): void {
+    if (!respostaRaw) return;
+    const raw = respostaRaw.trim();
+    if (!raw) return;
+
+    console.log(`[OBD RX] (${comandoEnviado || 'AUTO'}):`, raw);
+
+    const upper = raw.toUpperCase();
+
+    // Se a ECU retornar NO DATA / UNABLE TO CONNECT no comando de RPM, contabiliza motor possivelmente desligado
+    if (comandoEnviado === '010C' && (upper.includes('NO DATA') || upper.includes('UNABLE TO CONNECT') || upper.includes('ERROR'))) {
+      this.falhasRpmConsecutivas++;
+      if (this.falhasRpmConsecutivas >= 4) {
+        this.telemetria.rpm = 0;
+        this.telemetria.velocidade = 0;
+        this.notify();
+      }
+    }
+
+    // 1. Decodificação de Tensão da Bateria via ATRV (ex: "12.6V", "14.1V", "13,8V", "12.4 V")
+    const matchVoltAt = raw.match(/(\d{1,2}[.,]\d{1,2})\s*V/i) ||
+      (comandoEnviado === 'ATRV' ? raw.match(/(\d{1,2}[.,]\d{1,2})/) : null);
+    if (matchVoltAt) {
+      const tensao = parseFloat(matchVoltAt[1].replace(',', '.'));
+      if (!isNaN(tensao) && tensao >= 5.0 && tensao <= 32.0) {
+        this.telemetria.tensaoBateria = +tensao.toFixed(1);
+        this.notify();
+      }
+    }
+
+    // Limpa caracteres de controle, prompts e espaços para extração hexadecimal exata dos PIDs Modo 01 (resposta 41 XX)
+    const hexLimpo = upper
+      .replace(/SEARCHING\.*|UNABLETOCONNECT|BUSINIT\.*ERROR|CANERROR|NODATA|STOPPED|OK|ERROR|\?|>|\r|\n|:/g, '')
+      .replace(/\s+/g, '');
+
+    // 2. PID 010C -> Resposta 410C + 2 bytes (A, B): RPM = ((A * 256) + B) / 4
+    const matchRpm = hexLimpo.match(/410C([0-9A-F]{2})([0-9A-F]{2})/);
+    if (matchRpm) {
+      const a = parseInt(matchRpm[1], 16);
+      const b = parseInt(matchRpm[2], 16);
+      const rpm = Math.round(((a * 256) + b) / 4);
+      if (!isNaN(rpm) && rpm >= 0 && rpm <= 16383) {
+        this.falhasRpmConsecutivas = 0;
+        this.telemetria.rpm = rpm;
+        this.notify();
+      }
+    }
+
+    // 3. PID 010D -> Resposta 410D + 1 byte (A): Velocidade = A (km/h)
+    const matchVel = hexLimpo.match(/410D([0-9A-F]{2})/);
+    if (matchVel) {
+      const vel = parseInt(matchVel[1], 16);
+      if (!isNaN(vel) && vel >= 0 && vel <= 255) {
+        this.telemetria.velocidade = vel;
+        this.notify();
+      }
+    }
+
+    // 4. PID 0105 -> Resposta 4105 + 1 byte (A): Temperatura = A - 40 (°C)
+    const matchTemp = hexLimpo.match(/4105([0-9A-F]{2})/);
+    if (matchTemp) {
+      const temp = parseInt(matchTemp[1], 16) - 40;
+      if (!isNaN(temp) && temp >= -40 && temp <= 215) {
+        this.telemetria.temperaturaMotor = temp;
+        this.notify();
+      }
+    }
+
+    // 5. PID 0142 -> Resposta 4142 + 2 bytes (A, B): Tensão do Módulo da ECU = ((A * 256) + B) / 1000 (V)
+    const matchTensaoPid = hexLimpo.match(/4142([0-9A-F]{2})([0-9A-F]{2})/);
+    if (matchTensaoPid) {
+      const a = parseInt(matchTensaoPid[1], 16);
+      const b = parseInt(matchTensaoPid[2], 16);
+      const v = +(((a * 256) + b) / 1000).toFixed(1);
+      if (!isNaN(v) && v >= 5.0 && v <= 32.0) {
+        this.telemetria.tensaoBateria = v;
+        this.notify();
+      }
+    }
+
+    // 6. PID 0110 -> Resposta 4110 + 2 bytes (A, B): Fluxo de Ar MAF = ((A * 256) + B) / 100 (g/s)
+    const matchMaf = hexLimpo.match(/4110([0-9A-F]{2})([0-9A-F]{2})/);
+    if (matchMaf) {
+      const a = parseInt(matchMaf[1], 16);
+      const b = parseInt(matchMaf[2], 16);
+      const maf = +(((a * 256) + b) / 100).toFixed(2);
+      if (!isNaN(maf) && maf >= 0 && maf <= 655) {
+        this.telemetria.maf = maf;
+        this.notify();
+      }
+    }
+
+    // 7. PID 012F -> Resposta 412F + 1 byte (A): Nível de Combustível = (A * 100) / 255 (%)
+    const matchFuel = hexLimpo.match(/412F([0-9A-F]{2})/);
+    if (matchFuel) {
+      const a = parseInt(matchFuel[1], 16);
+      const nivel = Math.round((a * 100) / 255);
+      if (!isNaN(nivel) && nivel >= 0 && nivel <= 100) {
+        this.telemetria.nivelCombustivel = nivel;
+        this.notify();
+      }
+    }
+  }
+
+  /**
+   * Atualiza leituras de PIDs diretamente quando injetadas externamente
+   */
+  public atualizarPidsReais(dados: Partial<ObdTelemetria>): void {
+    if (!this.isConnected) return;
+    if (typeof dados.rpm === 'number') this.telemetria.rpm = Math.max(0, dados.rpm);
+    if (typeof dados.velocidade === 'number') this.telemetria.velocidade = Math.max(0, dados.velocidade);
+    if (typeof dados.temperaturaMotor === 'number') this.telemetria.temperaturaMotor = dados.temperaturaMotor;
+    if (typeof dados.tensaoBateria === 'number') this.telemetria.tensaoBateria = dados.tensaoBateria;
+    if (typeof dados.maf === 'number') this.telemetria.maf = dados.maf;
+    if (typeof dados.nivelCombustivel === 'number') this.telemetria.nivelCombustivel = dados.nivelCombustivel;
+    this.notify();
+  }
+
+  public desconectar(): void {
+    this.pararLoopLeitura();
 
     if (this.modoConexao === 'spp') {
       try {
@@ -606,6 +1051,7 @@ class ObdBluetoothService {
       maf: 0,
       nivelCombustivel: 0,
       status: 'desconectado',
+      conectado: false,
       dispositivoNome: null,
       atualizadoEm: new Date().toISOString()
     };

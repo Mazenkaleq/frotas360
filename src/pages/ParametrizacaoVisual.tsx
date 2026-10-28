@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Palette, 
   Save, 
@@ -60,6 +60,25 @@ export const ParametrizacaoVisual: React.FC = () => {
   const [corSecundaria, setCorSecundaria] = useState(parametrizacao.cor_secundaria || '#4f46e5');
   const [corDestaque, setCorDestaque] = useState(parametrizacao.cor_destaque || '#10b981');
   const [modoPadraoTema, setModoPadraoTema] = useState<'dark' | 'light' | 'system'>(parametrizacao.modo_padrao_tema || 'dark');
+  const [formData, setFormData] = useState({
+    tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos || 10)
+  });
+
+  useEffect(() => {
+    if (parametrizacao) {
+      setNomeSistema(parametrizacao.nome_sistema || 'Frotas 360');
+      setLogoUrl(parametrizacao.logo_url || '');
+      setFaviconUrl(parametrizacao.favicon_url || '');
+      setCorPrimaria(parametrizacao.cor_primaria || '#0284c7');
+      setCorSecundaria(parametrizacao.cor_secundaria || '#4f46e5');
+      setCorDestaque(parametrizacao.cor_destaque || '#10b981');
+      setModoPadraoTema(parametrizacao.modo_padrao_tema || 'dark');
+      setFormData(prev => ({
+        ...prev,
+        tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos || 10)
+      }));
+    }
+  }, [parametrizacao]);
 
   const [salvando, setSalvando] = useState(false);
   const [mensagem, setMensagem] = useState<string | null>(null);
@@ -99,7 +118,8 @@ export const ParametrizacaoVisual: React.FC = () => {
         cor_primaria: corPrimaria,
         cor_secundaria: corSecundaria,
         cor_destaque: corDestaque,
-        modo_padrao_tema: modoPadraoTema
+        modo_padrao_tema: modoPadraoTema,
+        tempo_alerta_parada_minutos: formData.tempo_alerta_parada_minutos
       });
 
       if (ok) {
@@ -119,6 +139,7 @@ export const ParametrizacaoVisual: React.FC = () => {
       setCorSecundaria('#4f46e5');
       setCorDestaque('#10b981');
       setLogoUrl('https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?w=160&auto=format&fit=crop&q=80');
+      setFormData({ tempo_alerta_parada_minutos: 10 });
       setMensagem('Configurações padrão restauradas.');
       setTimeout(() => setMensagem(null), 4000);
     }
@@ -244,6 +265,29 @@ export const ParametrizacaoVisual: React.FC = () => {
                   placeholder="data:image/svg+xml,... ou URL .ico/.svg"
                   className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white placeholder-slate-600 focus:outline-none focus:border-brand-primary transition-colors font-mono text-xs"
                 />
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-slate-300">
+                  Tolerância de Veículo Parado (Minutos)
+                </label>
+                <select
+                  name="tempo_alerta_parada_minutos"
+                  value={formData.tempo_alerta_parada_minutos || 10}
+                  onChange={(e) => setFormData({ ...formData, tempo_alerta_parada_minutos: Number(e.target.value) })}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white"
+                >
+                  <option value={5}>5 minutos</option>
+                  <option value={10}>10 minutos (Padrão)</option>
+                  <option value={15}>15 minutos</option>
+                  <option value={20}>20 minutos</option>
+                  <option value={30}>30 minutos</option>
+                  <option value={45}>45 minutos</option>
+                  <option value={60}>60 minutos</option>
+                </select>
+                <p className="text-xs text-slate-400">
+                  Tempo contínuo sem deslocamento para o sistema classificar o veículo em parada prolongada.
+                </p>
               </div>
             </div>
           </div>

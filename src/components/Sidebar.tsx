@@ -17,6 +17,7 @@ import {
 import { useTheme } from '../context/ThemeContext';
 import { useStore, checkPermission } from '../store/useStore';
 import { ModuloChave } from '../types';
+import { getFullVersionString } from '../version';
 
 interface SidebarProps {
   paginaAtiva: string;
@@ -304,6 +305,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <p className="text-[10px] text-slate-500 truncate">
             {tipoConta === 'governo' ? 'Frota Pública Municipal' : tipoConta === 'empresa' ? 'SaaS Multi-Tenant' : 'Dispositivo Seguro 4G'}
           </p>
+          <div className="mt-1 pt-1 border-t border-slate-800 text-[10px] text-emerald-400 font-mono tracking-wider font-semibold text-center">
+            {getFullVersionString()}
+          </div>
         </div>
       </aside>
     </>

@@ -402,6 +402,7 @@ export interface ParametrizacaoSistema {
   cor_secundaria: string;
   cor_destaque: string;
   modo_padrao_tema: 'dark' | 'light' | 'system';
+  tempo_alerta_parada_minutos?: number;
   atualizado_em: string;
 }
 

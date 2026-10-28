@@ -598,6 +598,7 @@ export const SEED_PARAMETRIZACAO: ParametrizacaoSistema = {
   cor_secundaria: '#4f46e5',
   cor_destaque: '#10b981',
   modo_padrao_tema: 'dark',
+  tempo_alerta_parada_minutos: 10,
   atualizado_em: '2026-10-19 08:00:00'
 };
 

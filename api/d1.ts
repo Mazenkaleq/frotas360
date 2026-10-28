@@ -9,7 +9,7 @@ export default async function handler(req: Request) {
       headers: {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-Id, X-Device-Uuid',
       },
     });
   }
@@ -53,6 +53,9 @@ export default async function handler(req: Request) {
       const {
         veiculo_id,
         tenant_id,
+        dispositivo_id,
+        device_uuid,
+        sessao_id,
         motorista_id,
         latitude,
         longitude,
@@ -65,7 +68,9 @@ export default async function handler(req: Request) {
 
       const deveGravarHistorico = gravar_historico !== undefined
         ? Boolean(gravar_historico)
-        : (Number(velocidade) >= 2);
+        : (Number(velocidade) >= 1);
+
+      const dispositivoFinal = String(dispositivo_id || device_uuid || 'app-apk-nativo');
 
       const sqlVeiculo = `
         UPDATE veiculos SET
@@ -98,18 +103,23 @@ export default async function handler(req: Request) {
       if (deveGravarHistorico) {
         const sqlHistorico = `
           INSERT INTO historico_posicoes (
-            tenant_id, veiculo_id, dispositivo_id, motorista_id, latitude, longitude,
-            velocidade, rumo, ignicao, data_hora_gps, data_hora_servidor,
-            sincronizado_em
+            tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id,
+            latitude, longitude, velocidade, rumo, ignicao,
+            data_hora_gps, data_hora_servidor, sincronizado_em
           ) VALUES (
-            ?, ?, 'celular', ?, ?, ?,
-            ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
+            COALESCE(?, (SELECT tenant_id FROM veiculos WHERE id = ?), 'tenant-pmcv'),
+            ?, ?, ?, ?,
+            ?, ?, ?, ?, ?,
+            datetime('now'), datetime('now'), datetime('now')
           );
         `;
         const paramsHistorico = [
           tenant_id ? String(tenant_id) : null,
           String(veiculo_id),
+          String(veiculo_id),
+          dispositivoFinal,
           motorista_id ? String(motorista_id) : null,
+          sessao_id ? String(sessao_id) : null,
           Number(latitude),
           Number(longitude),
           Number(velocidade),

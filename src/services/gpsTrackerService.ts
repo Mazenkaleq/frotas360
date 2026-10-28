@@ -145,6 +145,41 @@ class GpsTrackerService {
 
   private setupObdListeners(): void {
     this.obdUnsubscribe = obdBluetoothService.subscribe((telemetria) => {
+      if (telemetria.status === 'conectado_bluetooth' || telemetria.status === 'emulado') {
+        this.bluetoothConnected = true;
+        this.bluetoothDeviceName = telemetria.dispositivoNome;
+        if (this.fonteDado === 'celular') {
+          this.fonteDado = 'obd_bluetooth';
+        }
+        if (this.pauseReason === 'bluetooth_desconectado') {
+          this.isPaused = false;
+          this.pauseReason = null;
+        }
+        if (this.lastPoint) {
+          const vel = telemetria.velocidade > 0 ? telemetria.velocidade : this.lastPoint.velocidade;
+          const metricas = telemetriaService.calcularMetricas({
+            maf_gs: telemetria.maf > 0 ? telemetria.maf : undefined,
+            velocidade_kmh: vel,
+            rpm: telemetria.rpm,
+            temperatura_motor: telemetria.temperaturaMotor > 0 ? telemetria.temperaturaMotor : (this.lastPoint.temperatura_motor ?? 85),
+            nivel_combustivel_pct: telemetria.nivelCombustivel > 0 ? telemetria.nivelCombustivel : (this.lastPoint.nivel_combustivel ?? 68),
+            tensao_bateria_v: telemetria.tensaoBateria > 0 ? telemetria.tensaoBateria : (this.lastPoint.tensao_bateria ?? 13.8),
+            ignicao: telemetria.rpm > 300 || vel >= 2
+          });
+          this.lastPoint = {
+            ...this.lastPoint,
+            rpm: telemetria.rpm,
+            velocidade: vel,
+            temperatura_motor: telemetria.temperaturaMotor > 0 ? telemetria.temperaturaMotor : this.lastPoint.temperatura_motor,
+            tensao_bateria: telemetria.tensaoBateria > 0 ? telemetria.tensaoBateria : this.lastPoint.tensao_bateria,
+            consumo_lh: metricas.consumo_lh,
+            km_l: metricas.km_l
+          };
+        }
+        this.notify();
+        return;
+      }
+
       if (this.fonteDado !== 'obd_bluetooth' || !this.isTracking) return;
 
       if (telemetria.status === 'desconectado') {
@@ -153,17 +188,6 @@ class GpsTrackerService {
           this.bluetoothConnected = false;
           this.isPaused = true;
           this.pauseReason = 'bluetooth_desconectado';
-          this.notify();
-        }
-      } else if (telemetria.status === 'conectado_bluetooth' || telemetria.status === 'emulado') {
-        if (!this.bluetoothConnected || this.isPaused) {
-          console.log('⚡ [GpsTrackerService] Sinal OBD2 reestabelecido. Retomando telemetria...');
-          this.bluetoothConnected = true;
-          this.bluetoothDeviceName = telemetria.dispositivoNome;
-          if (this.pauseReason === 'bluetooth_desconectado') {
-            this.isPaused = false;
-            this.pauseReason = null;
-          }
           this.notify();
         }
       }
@@ -456,6 +480,7 @@ class GpsTrackerService {
     if (typeof navigator !== 'undefined' && navigator.onLine) {
       d1Api.enviarPosicaoReal({
         veiculo_id: this.veiculoId,
+        device_uuid: this.deviceUuid || 'app-apk-nativo',
         latitude: pos.coords.latitude,
         longitude: pos.coords.longitude,
         velocidade: velocidadeKmH,
