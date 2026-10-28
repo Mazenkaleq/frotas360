@@ -3506,14 +3506,13 @@ export class D1ApiClient {
           data_hora_servidor,
           sincronizado_em
         ) VALUES (
-          COALESCE(?, (SELECT tenant_id FROM veiculos WHERE id = ?), 'tenant-pmcv'),
+          COALESCE(?, 'tenant-pmcv'),
           ?,
           ?,
           ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
         );`,
         params: [
-          String(tenantId),
-          String(p.veiculo_id),
+          tenantId ? String(tenantId) : 'tenant-pmcv',
           String(p.veiculo_id),
           String(dispositivoId || 'app-condutor-apk'),
           p.motorista_id ? String(p.motorista_id) : null,
@@ -3651,15 +3650,14 @@ export class D1ApiClient {
             data_hora_servidor,
             sincronizado_em
           ) VALUES (
-            COALESCE(?, (SELECT tenant_id FROM veiculos WHERE id = ?), 'tenant-pmcv'),
+            COALESCE(?, 'tenant-pmcv'),
             ?,
             ?,
             ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
           );
         `;
         const paramsHist = [
-          String(tenantId),
-          String(veiculo_id),
+          tenantId ? String(tenantId) : 'tenant-pmcv',
           String(veiculo_id),
           String(dispositivoId || 'app-condutor-apk'),
           motorista_id ? String(motorista_id) : null,
@@ -3798,69 +3796,19 @@ export class D1ApiClient {
     motoristaId?: string | number | null,
     dadosFinais?: Partial<SessaoViatura>
   ): Promise<boolean> {
-    const sqlSessao = `
-      UPDATE sessoes_viatura SET
-        status = 'finalizado',
-        finalizado_em = datetime('now'),
-        destino_nome = ?,
-        destino_lat = ?,
-        destino_lng = ?,
-        km_final = ?,
-        distancia_km = ?,
-        duracao_minutos = ?,
-        consumo_medio_kml = ?,
-        velocidade_maxima = ?,
-        tempo_parado_minutos = COALESCE(?, tempo_parado_minutos),
-        paradas_json = COALESCE(?, paradas_json),
-        temp_motor_max = COALESCE(?, temp_motor_max),
-        alerta_superaquecimento = COALESCE(?, alerta_superaquecimento),
-        rpm_maximo = COALESCE(?, rpm_maximo),
-        tensao_bateria_min = COALESCE(?, tensao_bateria_min),
-        trajeto_polilinha = COALESCE(?, trajeto_polilinha),
-        expurgo_status = COALESCE(?, expurgo_status, 'consolidado')
-      WHERE (id = ? OR (veiculo_id = ? AND status = 'ativo'));
-    `;
-
-    if (this.isConfigured) {
-      try {
-        await fetch(D1_ENDPOINT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'encerrarTurnoCondutor',
-            veiculo_id: String(veiculoId)
-          })
-        });
-      } catch (e) {
-        console.warn('[D1 API] Erro ao encerrar turno via proxy:', e);
-      }
-
-      if (dadosFinais) {
-        try {
-          await this.executeD1Http(sqlSessao, [
-            dadosFinais?.destino_nome || null,
-            dadosFinais?.destino_lat || null,
-            dadosFinais?.destino_lng || null,
-            dadosFinais?.km_final || null,
-            dadosFinais?.distancia_km || null,
-            dadosFinais?.duracao_minutos || null,
-            dadosFinais?.consumo_medio_kml || null,
-            dadosFinais?.velocidade_maxima || null,
-            dadosFinais?.tempo_parado_minutos ?? null,
-            dadosFinais?.paradas_json ?? null,
-            dadosFinais?.temp_motor_max ?? null,
-            dadosFinais?.alerta_superaquecimento ?? null,
-            dadosFinais?.rpm_maximo ?? null,
-            dadosFinais?.tensao_bateria_min ?? null,
-            dadosFinais?.trajeto_polilinha ?? null,
-            dadosFinais?.expurgo_status ?? 'consolidado',
-            dadosFinais?.id || null,
-            String(veiculoId)
-          ]);
-        } catch (err) {
-          console.warn('[D1 API] Erro ao atualizar dados finais da sessão no D1:', err);
-        }
-      }
+    try {
+      await fetch(D1_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'encerrarTurnoCondutor',
+          veiculo_id: String(veiculoId),
+          sessao_id: dadosFinais?.id,
+          ...dadosFinais
+        })
+      });
+    } catch (e) {
+      console.warn('[D1 API] Erro ao encerrar turno via proxy:', e);
     }
 
     localDb.finalizarTurno(veiculoId);

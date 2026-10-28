@@ -113,21 +113,50 @@ export default async function handler(req: Request) {
       if (deveGravarHistorico) {
         const sqlHistorico = `
           INSERT INTO historico_posicoes (
-            tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id,
-            latitude, longitude, velocidade, rumo, ignicao,
-            rpm, temperatura_motor, tensao_bateria,
-            data_hora_gps, data_hora_servidor, sincronizado_em
+            tenant_id,
+            veiculo_id,
+            dispositivo_id,
+            motorista_id,
+            sessao_id,
+            latitude,
+            longitude,
+            velocidade,
+            rumo,
+            ignicao,
+            rpm,
+            temperatura_motor,
+            tensao_bateria,
+            dados_extras_json,
+            data_hora_gps,
+            data_hora_servidor,
+            sincronizado_em
           ) VALUES (
-            COALESCE(?, (SELECT tenant_id FROM veiculos WHERE id = ?), 'tenant-pmcv'),
-            ?, ?, ?, ?,
-            ?, ?, ?, ?, ?,
-            ?, ?, ?,
-            datetime('now'), datetime('now'), datetime('now')
+            COALESCE(?, 'tenant-pmcv'),
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            ?,
+            datetime('now'),
+            datetime('now'),
+            datetime('now')
           );
         `;
+
+        const dadosExtras = (body.nivel_combustivel !== undefined && body.nivel_combustivel !== null)
+          ? JSON.stringify({ nivel_combustivel: Number(body.nivel_combustivel) })
+          : null;
+
         const paramsHistorico = [
-          tenant_id ? String(tenant_id) : null,
-          String(veiculo_id),
+          tenant_id ? String(tenant_id) : 'tenant-pmcv',
           String(veiculo_id),
           dispositivoFinal,
           motorista_id ? String(motorista_id) : null,
@@ -139,8 +168,10 @@ export default async function handler(req: Request) {
           Number(ignicao !== undefined ? ignicao : 1),
           rpm !== undefined && rpm !== null ? Number(rpm) : null,
           temperatura_motor !== undefined && temperatura_motor !== null ? Number(temperatura_motor) : null,
-          tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null
+          tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null,
+          dadosExtras
         ];
+
         queries.push(executarNoD1({ sql: sqlHistorico, params: paramsHistorico }));
       }
 
@@ -154,7 +185,22 @@ export default async function handler(req: Request) {
 
     // 2. Endpoint dedicado para encerramento de turno (UPDATE veiculos + UPDATE sessoes_viatura)
     if (body.action === 'encerrarTurnoCondutor') {
-      const { veiculo_id } = body;
+      const {
+        veiculo_id,
+        sessao_id,
+        destino_nome,
+        destino_lat,
+        destino_lng,
+        km_final,
+        distancia_km,
+        duracao_minutos,
+        consumo_medio_kml,
+        velocidade_maxima,
+        temp_motor_max,
+        rpm_maximo,
+        tensao_bateria_min,
+        trajeto_polilinha
+      } = body;
 
       const sqlVeiculo = `
         UPDATE veiculos SET
@@ -165,6 +211,7 @@ export default async function handler(req: Request) {
           turno_iniciado_em = NULL,
           ultima_ignicao = 0,
           ultima_velocidade = 0,
+          ultimo_rpm = 0,
           status_operacional = 'disponivel',
           status = 'ativo',
           ultima_atualizacao = datetime('now'),
@@ -176,10 +223,38 @@ export default async function handler(req: Request) {
       const sqlSessao = `
         UPDATE sessoes_viatura SET
           finalizado_em = datetime('now'),
-          status = 'finalizado'
-        WHERE veiculo_id = ? AND status = 'ativo';
+          status = 'finalizado',
+          destino_nome = COALESCE(?, destino_nome),
+          destino_lat = COALESCE(?, destino_lat),
+          destino_lng = COALESCE(?, destino_lng),
+          km_final = COALESCE(?, km_final),
+          distancia_km = COALESCE(?, distancia_km),
+          duracao_minutos = COALESCE(?, duracao_minutos),
+          consumo_medio_kml = COALESCE(?, consumo_medio_kml),
+          velocidade_maxima = COALESCE(?, velocidade_maxima),
+          temp_motor_max = COALESCE(?, temp_motor_max),
+          rpm_maximo = COALESCE(?, rpm_maximo),
+          tensao_bateria_min = COALESCE(?, tensao_bateria_min),
+          trajeto_polilinha = COALESCE(?, trajeto_polilinha),
+          expurgo_status = 'consolidado'
+        WHERE (id = ? OR (veiculo_id = ? AND status = 'ativo'));
       `;
-      const paramsSessao = [String(veiculo_id)];
+      const paramsSessao = [
+        destino_nome || null,
+        destino_lat ? Number(destino_lat) : null,
+        destino_lng ? Number(destino_lng) : null,
+        km_final ? Number(km_final) : null,
+        distancia_km ? Number(distancia_km) : null,
+        duracao_minutos ? Number(duracao_minutos) : null,
+        consumo_medio_kml ? Number(consumo_medio_kml) : null,
+        velocidade_maxima ? Number(velocidade_maxima) : null,
+        temp_motor_max ? Number(temp_motor_max) : null,
+        rpm_maximo ? Number(rpm_maximo) : null,
+        tensao_bateria_min ? Number(tensao_bateria_min) : null,
+        trajeto_polilinha || null,
+        sessao_id ? String(sessao_id) : '---',
+        String(veiculo_id)
+      ];
 
       const [resVeiculo, resSessao] = await Promise.all([
         executarNoD1({ sql: sqlVeiculo, params: paramsVeiculo }),
