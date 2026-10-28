@@ -252,9 +252,9 @@ export const CondutorPWA: React.FC = () => {
     const unsubGps = gpsTrackerService.subscribe((state) => {
       setTrackerState(state);
       if (state.lastPoint && typeof state.lastPoint.velocidade === 'number') {
-        const vel = state.lastPoint.velocidade;
+        const vel = state.lastPoint.velocidade >= 3.5 ? state.lastPoint.velocidade : 0;
         setVelocidade(vel);
-        if (vel > picoVelocidadeRef.current) {
+        if (vel >= 3.5 && vel <= 160 && vel > picoVelocidadeRef.current) {
           picoVelocidadeRef.current = vel;
         }
       }
@@ -498,14 +498,12 @@ export const CondutorPWA: React.FC = () => {
         const { latitude, longitude, speed, heading } = pos.coords;
         const agora = Date.now();
 
-        // 1. Cálculo de Velocidade Amortecido e Reativo (Fim do Velocímetro a Cair para Zero)
-        let velKmH = 0;
+        // 1. Leitura bruta de velocidade do GPS e do OBD2 com Deadband (3.5 km/h) e Spike Filter (160 km/h)
+        const velGpsBruta = (speed !== null && !isNaN(speed) && speed >= 0) ? +(speed * 3.6).toFixed(1) : 0;
+        const obdLive = obdBluetoothService.getTelemetria();
+        const velObd = (obdLive.status === 'conectado_bluetooth' && obdLive.velocidade > 0) ? obdLive.velocidade : 0;
 
-        if (speed !== null && !isNaN(speed) && speed >= 0) {
-          velKmH = Math.round(speed * 3.6);
-        }
-
-        // Fallback Cinemático (quando o sensor nativo oscila para null ou 0 em andamento)
+        // 2. Filtro contra Picos Absurdos de Velocidade (Spike Filter de Antena GPS)
         if (ultimoPontoCalculoVelRef.current) {
           const ultLat = ultimoPontoCalculoVelRef.current.lat;
           const ultLng = ultimoPontoCalculoVelRef.current.lng;
@@ -513,24 +511,30 @@ export const CondutorPWA: React.FC = () => {
           const distM = calcularDistanciaMetros(ultLat, ultLng, latitude, longitude);
           const dtSeg = (agora - ultTimestamp) / 1000;
 
-          if (dtSeg >= 0.8 && dtSeg < 12) {
+          if (dtSeg > 0 && dtSeg < 3) {
             const velCalculada = (distM / dtSeg) * 3.6;
-            // Se o GPS reportar 0 mas houve deslocamento real >= 2.5 metros
-            if (velKmH === 0 && distM >= 2.5 && velCalculada >= 2 && velCalculada <= 190) {
-              velKmH = Math.round(velCalculada);
+            const deltaVelPorSeg = Math.abs(velGpsBruta - ultimaVelocidadeRef.current) / Math.max(0.5, dtSeg);
+            if (velGpsBruta > 160 || velCalculada > 160 || (velObd === 0 && deltaVelPorSeg > 35)) {
+              console.warn('[CondutorPWA] Spike de GPS descartado (ruído de antena):', { velGpsBruta, velCalculada: Math.round(velCalculada), distM: Math.round(distM), dtSeg });
+              return;
             }
-            ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
-          } else if (dtSeg >= 12) {
-            ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
           }
+          ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
         } else {
           ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
         }
 
-        // Aproveita velocidade da ECU OBD2 se superior a 0
-        const obdLive = obdBluetoothService.getTelemetria();
-        if (obdLive.status === 'conectado_bluetooth' && obdLive.velocidade > 0) {
-          velKmH = obdLive.velocidade;
+        // 3. Velocidade Mínima de Corte (Deadband < 3.5 km/h):
+        // Se a velocidade do GPS for menor que 3.5 km/h E a velocidade lida pelo OBD2 for 0 km/h (ou nula), força 0 km/h
+        let velKmH = 0;
+        if (velGpsBruta < 3.5 && velObd <= 0) {
+          velKmH = 0;
+        } else {
+          velKmH = Math.round(velObd > 0 ? velObd : velGpsBruta);
+        }
+
+        if (velKmH >= 3.5 && velKmH <= 160 && velKmH > picoVelocidadeRef.current) {
+          picoVelocidadeRef.current = velKmH;
         }
 
         ultimaVelocidadeRef.current = velKmH;
@@ -538,46 +542,7 @@ export const CondutorPWA: React.FC = () => {
         // Atualização imediata do velocímetro na interface (60 FPS isolado de IO)
         setVelocidade(velKmH);
 
-        const statusOperacional = velKmH >= 2 ? 'em_transito' : 'parado_ligado';
-
-        // Atualiza a viatura ativa na memória da tela
-        setVeiculoAtivo(prev => prev ? {
-          ...prev,
-          ultima_latitude: latitude,
-          ultima_longitude: longitude,
-          ultima_velocidade: velKmH,
-          ultimo_rumo: heading || 0,
-          status_operacional: statusOperacional,
-          ultima_atualizacao: 'Agora'
-        } : null);
-
-        // 2. Acúmulo de distância percorrida na corrida atual com Trava Estrita Anti-Jitter / Odômetro Parado
-        const precisaoGps = typeof pos.coords.accuracy === 'number' ? pos.coords.accuracy : 999;
-        const velocidadeAtualKmh = velKmH;
-
-        if (ultimaPosicaoOdometroRef.current) {
-          const distMetros = calcularDistanciaMetros(
-            ultimaPosicaoOdometroRef.current.lat,
-            ultimaPosicaoOdometroRef.current.lng,
-            latitude,
-            longitude
-          );
-
-          // Só acumula quilometragem se o carro estiver efetivamente em movimento real
-          if ((velocidadeAtualKmh >= 2 || distMetros >= 8) && distMetros >= 5 && precisaoGps <= 65) {
-            setDistanciaTotal(prev => +(prev + (distMetros / 1000)).toFixed(2));
-            ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
-          }
-        } else if (precisaoGps <= 65) {
-          ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
-        }
-
-        // Atualiza array local de trajeto do mapa se estiver em movimento real
-        if (velKmH >= 2) {
-          setCoordenadasTrajeto(prev => [...prev, [latitude, longitude]]);
-        }
-
-        // 3. Filtro Inteligente de Pontos GPS e Envio D1 em Background (sem travar a UI):
+        // Calcula deslocamento em relação ao último ponto gravado no traçado
         let distanciaMetros = 0;
         if (ultimaPosicaoGravadaRef.current) {
           distanciaMetros = calcularDistanciaMetros(
@@ -587,26 +552,68 @@ export const CondutorPWA: React.FC = () => {
             longitude
           );
         } else {
-          distanciaMetros = 999; // Primeiro ponto do turno
+          distanciaMetros = 999; // Primeiro ponto do turno (origem)
         }
 
-        const variacaoRumo = Math.abs((heading || 0) - (ultimoHeadingGravadoRef.current || 0));
-        const fezCurva = (variacaoRumo >= 12 && variacaoRumo <= 348);
+        const emMovimentoReal = velKmH >= 3.5 && distanciaMetros >= 15;
+        const statusOperacional = velKmH >= 3.5 ? 'em_transito' : 'parado_ligado';
 
-        const tempoDesdeUltimaGravacao = agora - (ultimaGravacaoHistoricoTimeRef.current || 0);
-        const emDeslocamentoReal = (velKmH >= Math.min(2, velMinimaConfig)) || (distanciaMetros >= 6 && precisaoGps <= 65);
+        // Atualiza a viatura ativa na memória da tela
+        setVeiculoAtivo(prev => prev ? {
+          ...prev,
+          ultima_latitude: emMovimentoReal ? latitude : prev.ultima_latitude,
+          ultima_longitude: emMovimentoReal ? longitude : prev.ultima_longitude,
+          ultima_velocidade: velKmH,
+          ultimo_rumo: emMovimentoReal ? (heading || 0) : prev.ultimo_rumo,
+          status_operacional: statusOperacional,
+          ultima_atualizacao: 'Agora'
+        } : null);
 
-        const deveGravarHistorico = true;
+        // 4. Acúmulo de distância percorrida na corrida atual com Trava Estrita de Odômetro Parado
+        const precisaoGps = typeof pos.coords.accuracy === 'number' ? pos.coords.accuracy : 999;
 
-        // Garante envio contínuo de telemetria da viatura para o CCO sem filtros bloqueantes
+        if (velKmH >= 3.5) {
+          if (ultimaPosicaoOdometroRef.current) {
+            const distMetrosOdo = calcularDistanciaMetros(
+              ultimaPosicaoOdometroRef.current.lat,
+              ultimaPosicaoOdometroRef.current.lng,
+              latitude,
+              longitude
+            );
+
+            // Só soma ao odômetro se velocidade >= 3.5 km/h E deslocamento >= 15m sem salto absurdo
+            if (distMetrosOdo >= 15 && distMetrosOdo <= 300 && precisaoGps <= 50) {
+              setDistanciaTotal(prev => +(prev + (distMetrosOdo / 1000)).toFixed(2));
+              ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
+            }
+          } else if (precisaoGps <= 50) {
+            ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
+          }
+        }
+
+        // NÃO registra novo ponto no traçado local se estiver parado ou deslocamento < 15 metros
+        if (emMovimentoReal && precisaoGps <= 50) {
+          setCoordenadasTrajeto(prev => [...prev, [latitude, longitude]]);
+        }
+
+        // 5. Gravação de Trajeto vs Parada Real:
+        // Só insere novo ponto em historico_posicoes no ponto inicial ou se houve movimento real (vel >= 3.5 km/h e dist >= 15m)
+        const isPrimeiroPonto = !ultimaPosicaoGravadaRef.current;
+        const deveGravarHistorico = isPrimeiroPonto || (emMovimentoReal && precisaoGps <= 50);
+
         const tempoDesdeUltimoEnvio = agora - (ultimoEnvioD1TimeRef.current || 0);
-        const deveEnviarD1 = (velKmH >= 1) || (distanciaMetros >= 4) || fezCurva || (tempoDesdeUltimoEnvio >= 3000) || (tempoDesdeUltimaGravacao >= 3000);
+        const deveEnviarD1 = deveGravarHistorico || (tempoDesdeUltimoEnvio >= 4000);
 
         if (deveEnviarD1) {
           ultimoEnvioD1TimeRef.current = agora;
-          ultimaGravacaoHistoricoTimeRef.current = agora;
-          ultimaPosicaoGravadaRef.current = { lat: latitude, lng: longitude };
-          ultimoHeadingGravadoRef.current = heading || 0;
+          if (deveGravarHistorico) {
+            ultimaGravacaoHistoricoTimeRef.current = agora;
+            ultimaPosicaoGravadaRef.current = { lat: latitude, lng: longitude };
+            ultimoHeadingGravadoRef.current = heading || 0;
+          }
+
+          const latEnvio = deveGravarHistorico ? latitude : (ultimaPosicaoGravadaRef.current?.lat ?? latitude);
+          const lngEnvio = deveGravarHistorico ? longitude : (ultimaPosicaoGravadaRef.current?.lng ?? longitude);
 
           // Executa I/O com BUFFER OFFLINE OBRIGATÓRIO (IndexedDB):
           Promise.resolve().then(async () => {
@@ -625,8 +632,8 @@ export const CondutorPWA: React.FC = () => {
                 motorista_nome: motorista.nome,
                 sessao_id: sessaoAtiva.id,
                 device_uuid: dispIdFinal,
-                latitude,
-                longitude,
+                latitude: latEnvio,
+                longitude: lngEnvio,
                 velocidade: velKmH,
                 rumo: heading || 0,
                 precisao: precisaoGps,
@@ -651,8 +658,8 @@ export const CondutorPWA: React.FC = () => {
                 device_uuid: deviceIdSessao,
                 motorista_id: motorista.id,
                 sessao_id: sessaoAtiva.id,
-                latitude,
-                longitude,
+                latitude: latEnvio,
+                longitude: lngEnvio,
                 velocidade: velKmH,
                 rumo: heading || 0,
                 ignicao: 1,
@@ -1302,8 +1309,8 @@ export const CondutorPWA: React.FC = () => {
       // 4. Atualiza sessoes_viatura (finalizado_em: datetime('now'), status: 'finalizado')
       const inicioTime = new Date(sessaoAtiva.iniciado_em).getTime();
       const duracaoMinutos = Math.max(1, Math.round((Date.now() - inicioTime) / 60000));
-      const kmPercorrido = +(Math.max(1.0, (duracaoMinutos * 0.45))).toFixed(1);
-      const kmFinal = (veiculoAtivo.odometro_km || 0) + kmPercorrido;
+      const kmPercorrido = +distanciaTotal.toFixed(2);
+      const kmFinal = +((veiculoAtivo.odometro_km || 0) + kmPercorrido).toFixed(2);
 
       // Ajusta os pontos de GPS na malha viária real (Snap to Roads) para o asfalto das vias
       let trajetoParaGravar: [number, number][] = coordenadasTrajeto;
@@ -1325,11 +1332,11 @@ export const CondutorPWA: React.FC = () => {
       // Consolidação das métricas reais acumuladas durante o percurso
       const consumoMedio = amostrasConsumoRef.current.length > 0
         ? +(amostrasConsumoRef.current.reduce((a, b) => a + b, 0) / amostrasConsumoRef.current.length).toFixed(1)
-        : (trackerState.lastPoint?.km_l || 11.2);
+        : (trackerState.lastPoint?.km_l || 0);
 
-      const velMax = picoVelocidadeRef.current > 0
+      const velMax = picoVelocidadeRef.current >= 3.5
         ? Math.round(picoVelocidadeRef.current)
-        : (trackerState.lastPoint?.velocidade ? Math.round(trackerState.lastPoint.velocidade) : 60);
+        : 0;
 
       const tempMax = picoTempRef.current ?? (trackerState.lastPoint?.temperatura_motor || 88);
       const rpmMax = picoRpmRef.current ?? (trackerState.lastPoint?.rpm || 2500);

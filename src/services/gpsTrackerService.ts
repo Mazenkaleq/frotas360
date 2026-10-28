@@ -370,15 +370,27 @@ class GpsTrackerService {
     const currentLng = pos.coords.longitude;
     const now = Date.now();
     const rawSpeed = pos.coords.speed;
-    const speedKmH = (rawSpeed !== null && !isNaN(rawSpeed) && rawSpeed > 0) 
-      ? Math.round(rawSpeed * 3.6) 
+    const speedGpsBruta = (rawSpeed !== null && !isNaN(rawSpeed) && rawSpeed > 0) 
+      ? +(rawSpeed * 3.6).toFixed(1)
       : 0;
 
-    let velocidadeKmH = speedKmH;
+    // Spike Filter: descarta leituras de antena acima de 160 km/h
+    if (speedGpsBruta > 160) {
+      return;
+    }
 
+    const obdCheck = obdBluetoothService.getTelemetria();
+    const velObdCheck = (obdCheck.status === 'conectado_bluetooth' && obdCheck.velocidade > 0) ? obdCheck.velocidade : 0;
+
+    // Deadband: se velocidade GPS < 3.5 km/h e OBD2 == 0, força 0 km/h
+    let velocidadeKmH = (speedGpsBruta < 3.5 && velObdCheck <= 0)
+      ? 0
+      : Math.round(velObdCheck > 0 ? velObdCheck : speedGpsBruta);
+
+    let distFromLastMove = 0;
     if (this.lastMovementLat !== null && this.lastMovementLng !== null) {
-      const distFromLastMove = calcularDistanciaMetros(this.lastMovementLat, this.lastMovementLng, currentLat, currentLng);
-      if (distFromLastMove >= 10 || velocidadeKmH >= 3) {
+      distFromLastMove = calcularDistanciaMetros(this.lastMovementLat, this.lastMovementLng, currentLat, currentLng);
+      if (distFromLastMove >= 15 && velocidadeKmH >= 3.5) {
         this.lastMovementTime = now;
         this.lastMovementLat = currentLat;
         this.lastMovementLng = currentLng;
@@ -391,6 +403,7 @@ class GpsTrackerService {
       this.lastMovementTime = now;
       this.lastMovementLat = currentLat;
       this.lastMovementLng = currentLng;
+      distFromLastMove = 999;
     }
 
     this.gpsError = null;
@@ -460,9 +473,9 @@ class GpsTrackerService {
 
     this.lastPoint = ponto;
 
-    const isDeslocamentoReal = (velocidadeKmH >= this.velocidadeMinima) && (pos.coords.accuracy < 40);
+    const isDeslocamentoReal = (velocidadeKmH >= 3.5) && (distFromLastMove >= 15) && (pos.coords.accuracy <= 50);
 
-    // 1. Armazena na fila offline (IndexedDB e memória) apenas se houver deslocamento real
+    // 1. Armazena na fila offline (IndexedDB e memória) apenas se houver deslocamento real (>= 15m e >= 3.5 km/h)
     if (isDeslocamentoReal) {
       this.queue.push(ponto);
       this.salvarFilaLocal();
@@ -476,33 +489,8 @@ class GpsTrackerService {
 
     this.notify();
 
-    // 3. Se online, envia imediatamente para o Cloudflare D1 via enviarPosicaoReal
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
-      d1Api.enviarPosicaoReal({
-        veiculo_id: this.veiculoId,
-        device_uuid: this.deviceUuid || 'app-apk-nativo',
-        latitude: pos.coords.latitude,
-        longitude: pos.coords.longitude,
-        velocidade: velocidadeKmH,
-        rumo: pos.coords.heading || 0,
-        origem: this.fonteDado,
-        precisao: Math.round(pos.coords.accuracy),
-        ignicao: ignicaoReal,
-        rpm: rpm ?? 0,
-        status_operacional: statusOperacionalReal,
-        motorista_id: this.motoristaId,
-        motorista_nome: this.motoristaNome,
-        sessao_id: this.sessaoId,
-        velocidade_minima: this.velocidadeMinima
-      }).then(() => {
-        // Ponto salvo com sucesso no banco, retira da fila offline e deleta do IndexedDB
-        this.queue = this.queue.filter(p => p.id !== ponto.id);
-        this.salvarFilaLocal();
-        telemetriaQueue.deletarPontosSincronizados([ponto.id]).catch(() => {});
-      }).catch(err => {
-        console.warn('[GpsTrackerService] Envio em tempo real falhou, mantendo na fila offline:', err);
-      });
-
+    // 3. O envio periódico ao D1 durante a sessão do condutor já é gerenciado pelo CondutorPWA com controle anti-drift
+    if (typeof navigator !== 'undefined' && navigator.onLine && isDeslocamentoReal) {
       if (this.queue.length > 1 && !this.syncInProgress) {
         this.sincronizarFila();
       }
