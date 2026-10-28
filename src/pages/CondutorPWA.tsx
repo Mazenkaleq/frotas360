@@ -35,6 +35,7 @@ import { Motorista, Veiculo, SessaoViatura, PontoOfflineFila, STATUS_ROTULOS } f
 import { encodePolyline } from '../utils/polyline';
 import { SnapToRoadService, Coordenada } from '../services/snapToRoadService';
 import { getFullVersionString } from '../version';
+import { ClusterAnalogico } from '../components/telemetria/ClusterAnalogico';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
@@ -1911,39 +1912,15 @@ export const CondutorPWA: React.FC = () => {
                       </span>
                     </div>
 
-                    {/* Mostrador Principal: RPM com Dígito Gigante */}
-                    <div className="flex items-baseline justify-center gap-1.5 my-1">
-                      <span className="font-mono text-4xl font-black text-white tracking-tight drop-shadow-[0_0_15px_rgba(16,185,129,0.4)]">
-                        {obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0)}
-                      </span>
-                      <span className="text-xs font-bold text-emerald-400 uppercase tracking-widest">RPM</span>
-                    </div>
-
-                    {/* Barra de Rotação Progressiva (0 a 6.000 RPM) */}
-                    <div className="space-y-1 mt-2">
-                      <div className="flex justify-between items-center text-[9px] font-mono text-slate-400">
-                        <span>0</span>
-                        <span>1k</span>
-                        <span>2k</span>
-                        <span>3k</span>
-                        <span>4k</span>
-                        <span>5k</span>
-                        <span className="text-red-400 font-bold">6k+</span>
-                      </div>
-
-                      {/* Barra de LEDs / Gradiente de Rotação */}
-                      <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden p-0.5 border border-slate-800">
-                        <div 
-                          className={`h-full rounded-full transition-all duration-150 ease-out ${
-                            (obdData.rpm || trackerState.lastPoint?.rpm || 0) >= 4500 ? 'bg-gradient-to-r from-emerald-400 via-amber-400 to-red-500' :
-                            (obdData.rpm || trackerState.lastPoint?.rpm || 0) >= 2500 ? 'bg-gradient-to-r from-cyan-400 to-emerald-400' :
-                            'bg-emerald-500'
-                          }`}
-                          style={{ 
-                            width: `${Math.min(100, Math.max(3, (((obdData.rpm || trackerState.lastPoint?.rpm || 0)) / 6000) * 100))}%` 
-                          }}
-                        />
-                      </div>
+                    {/* Cluster Analógico Integrado: Temperatura (C-H), Tacômetro (RPM x100) e Combustível (E-F) */}
+                    <div className="my-1">
+                      <ClusterAnalogico
+                        rpm={obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0)}
+                        temperatura={obdData.temperaturaMotor > 0 ? obdData.temperaturaMotor : ((obdData as any).temperatura ?? trackerState.lastPoint?.temperatura_motor ?? null)}
+                        nivelCombustivel={obdData.nivelCombustivel > 0 ? obdData.nivelCombustivel : (trackerState.lastPoint?.nivel_combustivel ?? null)}
+                        ignicaoLigada={Boolean(obdData.rpm > 0 || (trackerState.lastPoint?.rpm || 0) > 0 || obdData.status === 'conectado_bluetooth' || trackerState.bluetoothConnected)}
+                        tamanho="md"
+                      />
                     </div>
 
                     {/* Rodapé Interno com Velocidade e Ignição */}

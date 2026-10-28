@@ -24,6 +24,7 @@ import { useStore } from '../store/useStore';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
 import { d1Api } from '../services/d1Api';
+import { ClusterAnalogico } from './telemetria/ClusterAnalogico';
 
 interface CardViaturaProps {
   veiculo: Veiculo;
@@ -503,43 +504,15 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
             </span>
           </div>
 
-          {/* Mostrador Principal: RPM com Dígito Gigante ou -- quando sem sinal OBD2 */}
-          <div className="flex items-baseline justify-center gap-1.5 my-1">
-            <span className="font-mono text-4xl font-black text-white tracking-tight drop-shadow-[0_0_15px_rgba(16,185,129,0.4)]">
-              {temSinalObdReal ? rpmAtual : '--'}
-            </span>
-            <span className="text-xs font-bold text-emerald-400 uppercase tracking-widest">RPM</span>
-          </div>
-
-          {/* Barra de Rotação Progressiva (0 a 6.000 RPM) */}
-          <div className="space-y-1 mt-2">
-            <div className="flex justify-between items-center text-[9px] font-mono text-slate-400">
-              <span>0</span>
-              <span>1k</span>
-              <span>2k</span>
-              <span>3k</span>
-              <span>4k</span>
-              <span>5k</span>
-              <span className="text-red-400 font-bold">6k+</span>
-            </div>
-
-            {/* Barra de LEDs / Gradiente de Rotação */}
-            <div className="w-full bg-slate-950 h-3 rounded-full overflow-hidden p-0.5 border border-slate-800">
-              <div 
-                className={`h-full rounded-full transition-all duration-150 ease-out ${
-                  !medidorOBDAtivo
-                    ? 'bg-slate-800'
-                    : (veiculo.ultimo_rpm || 0) >= 4500
-                    ? 'bg-gradient-to-r from-emerald-400 via-amber-400 to-red-500'
-                    : (veiculo.ultimo_rpm || 0) >= 2500
-                    ? 'bg-gradient-to-r from-cyan-400 to-emerald-400'
-                    : 'bg-emerald-500'
-                }`}
-                style={{ 
-                  width: `${medidorOBDAtivo && estaAtivoOuEmTransito ? Math.min(100, Math.max(3, ((veiculo.ultimo_rpm || 0) / 6000) * 100)) : 0}%` 
-                }}
-              />
-            </div>
+          {/* Cluster Analógico Integrado: Temperatura (C-H), Tacômetro (RPM x100) e Combustível (E-F) */}
+          <div className="my-1">
+            <ClusterAnalogico
+              rpm={temSinalObdReal ? (Number(veiculo.ultimo_rpm) || 0) : 0}
+              temperatura={semDadosOBD ? null : (veiculo.ultima_temperatura_motor ?? telemetria.temperatura_motor)}
+              nivelCombustivel={semDadosOBD ? null : (veiculo.ultimo_nivel_combustivel ?? telemetria.nivel_tanque_pct)}
+              ignicaoLigada={Boolean(veiculo.ultima_ignicao === 1 && estaAtivoOuEmTransito && (!isModalidadeOBD || temSinalObdReal))}
+              tamanho="sm"
+            />
           </div>
 
           {/* Rodapé Interno com Velocidade Real e Estado */}
