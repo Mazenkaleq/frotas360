@@ -1477,6 +1477,8 @@ export class D1ApiClient {
               chassi: r.chassi || r.chassi_renavam || '',
               renavam: r.renavam || r.chassi_renavam || '',
               tipo_combustivel: r.tipo_combustivel || 'Diesel S10',
+              consumo_medio_kml: r.consumo_medio_kml != null ? Number(r.consumo_medio_kml) : 12.0,
+              preco_combustivel_atual: r.preco_combustivel_atual != null ? Number(r.preco_combustivel_atual) : 5.89,
               odometro_km: Number(r.odometro_km || r.odometro_atual_km) || 0,
               horimetro_horas: Number(r.horimetro_horas) || 0,
               status_operacional: (r.status_operacional || 'desligado') as any,
@@ -1588,16 +1590,19 @@ export class D1ApiClient {
         sql: `
           INSERT INTO veiculos (
             id, tenant_id, departamento_id, motorista_id, motorista_padrao_id, placa, chassi_renavam, marca, modelo,
-            ano_fabricacao, ano, cor, chassi, renavam, tipo_combustivel, patrimonio_numero, numero_patrimonio,
+            ano_fabricacao, ano, cor, chassi, renavam, tipo_combustivel, consumo_medio_kml, preco_combustivel_atual, patrimonio_numero, numero_patrimonio,
             status_operacional, status, odometro_km, odometro_atual_km, tipo_fonte_rastreamento, fonte_dado, precisao_gps,
             capturado_em, sincronizado_em, criado_em, ultima_atualizacao,
             ultima_latitude, ultima_longitude, ultima_velocidade, ultimo_rumo, ultima_ignicao,
             ultima_temperatura_motor, ultimo_rpm, ultima_tensao_bateria, dispositivo_id, foto_url
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parado_ligado', 'ativo', ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now'), 'Agora', ?, ?, 0, 0, 1, ?, ?, ?, ?, ?);
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parado_ligado', 'ativo', ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now'), 'Agora', ?, ?, 0, 0, 1, ?, ?, ?, ?, ?);
         `,
         params: [
           veicId, tid, departamentoId, motoristaId, motoristaId, placa, chassi, marca, modelo,
-          ano, ano, cor, chassi, renavam, tipoCombustivel, numeroPatrimonio, numeroPatrimonio,
+          ano, ano, cor, chassi, renavam, tipoCombustivel,
+          veiculoData.consumo_medio_kml !== undefined ? Number(veiculoData.consumo_medio_kml) : 12.0,
+          veiculoData.preco_combustivel_atual !== undefined ? Number(veiculoData.preco_combustivel_atual) : 5.89,
+          numeroPatrimonio, numeroPatrimonio,
           Number(veiculoData.odometro_km) || 0, Number(veiculoData.odometro_km) || 0,
           tipoFonte, tipoFonte === 'celular' ? 'celular' : 'obd2', tipoFonte === 'celular' ? 5 : 2,
           veiculoData.ultima_latitude || 0, veiculoData.ultima_longitude || 0,
@@ -1706,7 +1711,8 @@ export class D1ApiClient {
       const sql = `
         UPDATE veiculos SET 
           placa = ?, marca = ?, modelo = ?, ano = ?, ano_fabricacao = ?, cor = ?,
-          tipo_combustivel = ?, numero_patrimonio = ?, patrimonio_numero = ?,
+          tipo_combustivel = ?, consumo_medio_kml = ?, preco_combustivel_atual = ?,
+          numero_patrimonio = ?, patrimonio_numero = ?,
           departamento_id = ?, motorista_id = ?, motorista_padrao_id = ?,
           tipo_fonte_rastreamento = ?, fonte_dado = ?, dispositivo_id = COALESCE(?, dispositivo_id, 'celular'),
           foto_url = CASE WHEN ? = 1 THEN ? ELSE foto_url END,
@@ -1722,6 +1728,8 @@ export class D1ApiClient {
         ano,
         cor,
         tipoCombustivel,
+        veiculoData.consumo_medio_kml !== undefined ? Number(veiculoData.consumo_medio_kml) : 12.0,
+        veiculoData.preco_combustivel_atual !== undefined ? Number(veiculoData.preco_combustivel_atual) : 5.89,
         numeroPatrimonio,
         numeroPatrimonio,
         departamentoId,

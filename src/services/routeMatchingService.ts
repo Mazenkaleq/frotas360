@@ -368,20 +368,34 @@ export class RouteMatchingService {
   }
 
   /**
-   * Calcula métricas auditadas da rota (distância, tempo em trânsito, tempo parado, tempo sem sinal)
+   * Calcula métricas auditadas da rota (distância, tempo em trânsito, tempo parado, tempo sem sinal, consumo em litros e custo estimado)
    */
-  public static calcularMetricasAuditoria(pontos: HistoricoPosicao[]): {
+  public static calcularMetricasAuditoria(
+    pontos: HistoricoPosicao[],
+    veiculo?: { consumo_medio_kml?: number | null; preco_combustivel_atual?: number | null } | null
+  ): {
     distanciaKm: number;
     tempoTransitoMin: number;
     tempoParadoMin: number;
     tempoSemSinalMin: number;
+    litrosConsumidos: number;
+    custoTotalEstimado: number;
+    consumoMedioKml: number;
+    precoCombustivelAtual: number;
   } {
+    const consumoMedio = Number(veiculo?.consumo_medio_kml) > 0 ? Number(veiculo?.consumo_medio_kml) : 12.0;
+    const precoCombustivel = Number(veiculo?.preco_combustivel_atual) > 0 ? Number(veiculo?.preco_combustivel_atual) : 5.89;
+
     if (!pontos || pontos.length < 2) {
       return {
         distanciaKm: 0,
         tempoTransitoMin: 0,
         tempoParadoMin: 0,
-        tempoSemSinalMin: 0
+        tempoSemSinalMin: 0,
+        litrosConsumidos: 0,
+        custoTotalEstimado: 0,
+        consumoMedioKml: consumoMedio,
+        precoCombustivelAtual: precoCombustivel
       };
     }
 
@@ -432,11 +446,19 @@ export class RouteMatchingService {
       }
     }
 
+    const distanciaKm = +(distMetros / 1000).toFixed(2);
+    const litrosConsumidos = distanciaKm > 0 ? Number((distanciaKm / consumoMedio).toFixed(2)) : 0;
+    const custoTotalEstimado = Number((litrosConsumidos * precoCombustivel).toFixed(2));
+
     return {
-      distanciaKm: +(distMetros / 1000).toFixed(2),
+      distanciaKm,
       tempoTransitoMin: Math.round(tempoTransitoSec / 60),
       tempoParadoMin: Math.round(tempoParadoSec / 60),
-      tempoSemSinalMin: Math.round(tempoSemSinalSec / 60)
+      tempoSemSinalMin: Math.round(tempoSemSinalSec / 60),
+      litrosConsumidos,
+      custoTotalEstimado,
+      consumoMedioKml: consumoMedio,
+      precoCombustivelAtual: precoCombustivel
     };
   }
 

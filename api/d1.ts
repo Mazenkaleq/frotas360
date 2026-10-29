@@ -50,6 +50,30 @@ export default async function handler(req: Request) {
       return await resp.json();
     };
 
+    // Endpoint para migrações seguras e aditivas
+    if (body.action === 'executarMigracoes') {
+      const migracoes = [
+        "ALTER TABLE veiculos ADD COLUMN tipo_combustivel TEXT DEFAULT 'gasolina';",
+        "ALTER TABLE veiculos ADD COLUMN consumo_medio_kml REAL DEFAULT 12.0;",
+        "ALTER TABLE veiculos ADD COLUMN preco_combustivel_atual REAL DEFAULT 5.89;"
+      ];
+
+      const resMigracoes = [];
+      for (const sql of migracoes) {
+        try {
+          const res = await executarNoD1({ sql });
+          resMigracoes.push({ sql, res });
+        } catch (e: any) {
+          resMigracoes.push({ sql, error: e?.message });
+        }
+      }
+
+      return new Response(JSON.stringify({ success: true, result: resMigracoes }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ...CORS_HEADERS },
+      });
+    }
+
     // 1. Endpoint dedicado para telemetria em tempo real (UPDATE veiculos + INSERT historico_posicoes)
     if (body.action === 'enviarTelemetriaPosicao') {
       const {

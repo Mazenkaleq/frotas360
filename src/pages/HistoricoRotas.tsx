@@ -28,7 +28,9 @@ import {
   Printer,
   Landmark,
   User,
-  AlertCircle
+  AlertCircle,
+  Fuel,
+  Coins
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { HistoricoPosicao, RelatorioSessao, MetricasConsolidadasViagem, STATUS_ROTULOS } from '../types';
@@ -308,6 +310,10 @@ interface DossieDadosDia {
   transitoMin: number;
   paradoMin: number;
   vMax: number;
+  litrosConsumidos?: number;
+  custoTotalEstimado?: number;
+  consumoMedioKml?: number;
+  precoCombustivelAtual?: number;
   metricasConsolidadas?: MetricasConsolidadasViagem;
   ecu: {
     disponivel: boolean;
@@ -490,6 +496,21 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
           <div className="grid grid-cols-2 gap-2 text-[11px] mt-2">
             <div><b>Partida:</b> {dia.origem}</div>
             <div><b>Chegada:</b> {dia.destino}</div>
+          </div>
+
+          {/* Combustível & Eficiência Operacional */}
+          <div className="mt-2 border border-sky-300 bg-sky-50/60 rounded-lg p-2 text-[11px]">
+            <div className="text-[9px] uppercase text-sky-800 font-bold mb-1">Combustível &amp; Eficiência</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                Consumo: <b>{(dia.litrosConsumidos ?? (dia.metricasConsolidadas?.litrosConsumidos ?? 0)).toFixed(2)} L</b>
+                {' '}|{' '}
+                Custo Est.: <b className="text-emerald-700">R$ {(dia.custoTotalEstimado ?? (dia.metricasConsolidadas?.custoTotalEstimado ?? 0)).toFixed(2).replace('.', ',')}</b>
+              </div>
+              <div className="text-[10px] text-slate-600">
+                (Base: {dia.consumoMedioKml ?? 12} km/L a R$ {(dia.precoCombustivelAtual ?? 5.89).toFixed(2).replace('.', ',')}/L)
+              </div>
+            </div>
           </div>
         </section>
 
@@ -1245,7 +1266,7 @@ export const HistoricoRotas: React.FC = () => {
     }
 
     // Métricas Auditadas via RouteMatchingService
-    const metricas = RouteMatchingService.calcularMetricasAuditoria(historico);
+    const metricas = RouteMatchingService.calcularMetricasAuditoria(historico, veiculoAtual);
 
     // Velocidade Máxima Auditada (km/h) filtrando saltos absurdos e ruídos de GPS
     const velocidadeMaxima = RouteMatchingService.calcularVelocidadeMaximaFiltrada(historico);
@@ -1273,11 +1294,24 @@ export const HistoricoRotas: React.FC = () => {
       duracaoTurno,
       tempoTransitoMin: metricas.tempoTransitoMin,
       tempoParadoMin: metricas.tempoParadoMin,
-      tempoSemSinalMin: metricas.tempoSemSinalMin
+      tempoSemSinalMin: metricas.tempoSemSinalMin,
+      litrosConsumidos: metricas.litrosConsumidos,
+      custoTotalEstimado: metricas.custoTotalEstimado,
+      consumoMedioKml: metricas.consumoMedioKml,
+      precoCombustivelAtual: metricas.precoCombustivelAtual
     };
   };
 
-  const { distanciaKm, velocidadeMaxima, duracaoTurno, tempoTransitoMin, tempoParadoMin, tempoSemSinalMin } = calcularResumo();
+  const {
+    distanciaKm,
+    velocidadeMaxima,
+    duracaoTurno,
+    tempoTransitoMin,
+    tempoParadoMin,
+    tempoSemSinalMin,
+    litrosConsumidos,
+    custoTotalEstimado
+  } = calcularResumo();
   const pontoAtual = historico[pontoIdx] || null;
   const veiculoAtual = veiculosDoTenant.find(v => String(v.id) === String(veiculoId));
   const sessaoSel = (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas')
@@ -1454,7 +1488,7 @@ export const HistoricoRotas: React.FC = () => {
         }
 
         // Métricas auditadas do dia
-        const metricasDia = RouteMatchingService.calcularMetricasAuditoria(ptsDia);
+        const metricasDia = RouteMatchingService.calcularMetricasAuditoria(ptsDia, veiculoAtual);
         const distKm = ptsDia.length >= 2 
           ? metricasDia.distanciaKm
           : sessDia.reduce((acc, s) => acc + (Number(s.distancia_km) || 0), 0);
@@ -1533,13 +1567,19 @@ export const HistoricoRotas: React.FC = () => {
           transitoMin,
           paradoMin,
           vMax,
+          litrosConsumidos: metricasDia.litrosConsumidos,
+          custoTotalEstimado: metricasDia.custoTotalEstimado,
+          consumoMedioKml: metricasDia.consumoMedioKml,
+          precoCombustivelAtual: metricasDia.precoCombustivelAtual,
           metricasConsolidadas: {
             distanciaKm: distKm,
             tempoTransitoMin: transitoMin,
             tempoParadoMin: paradoMin,
             velocidadeMaximaKmH: vMax,
             velocidadeMediaKmH: transitoMin > 0 ? Number(((distKm / (transitoMin / 60))).toFixed(1)) : 0,
-            consumoMedioKmL: sessDia[0]?.consumo_medio_kml != null ? Number(sessDia[0].consumo_medio_kml) : null,
+            consumoMedioKmL: metricasDia.consumoMedioKml,
+            litrosConsumidos: metricasDia.litrosConsumidos,
+            custoTotalEstimado: metricasDia.custoTotalEstimado,
             tempMotorMax: tempMax,
             rpmMaximo: rpmMax,
             tensaoBateriaMin: tensaoMin,
@@ -1881,57 +1921,83 @@ export const HistoricoRotas: React.FC = () => {
       )}
 
       {/* Resumo da Viagem (Cards de Destaque com Métricas Auditadas) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         {/* Distância Total Percorrida */}
-        <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800">
+        <div className="bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800">
           <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
             <span className="flex items-center gap-1.5 font-semibold text-slate-300">
-              <Navigation className="w-4 h-4 text-sky-400" /> Distância Percorrida
+              <Navigation className="w-4 h-4 text-sky-400" /> Distância
             </span>
           </div>
-          <div className="text-2xl font-black font-mono text-white">
+          <div className="text-xl font-black font-mono text-white">
             {distanciaKm} <span className="text-xs font-normal text-slate-400">km</span>
           </div>
-          <div className="text-[10px] text-slate-500 mt-1">Auditada via Haversine / OSRM</div>
+          <div className="text-[10px] text-slate-500 mt-1 truncate">Auditada via Haversine</div>
         </div>
 
         {/* Tempo em Trânsito */}
-        <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800">
+        <div className="bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800">
           <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
             <span className="flex items-center gap-1.5 font-semibold text-slate-300">
-              <Gauge className="w-4 h-4 text-emerald-400" /> Tempo em Trânsito
+              <Gauge className="w-4 h-4 text-emerald-400" /> Trânsito
             </span>
           </div>
-          <div className="text-2xl font-black font-mono text-emerald-400">
+          <div className="text-xl font-black font-mono text-emerald-400">
             {fmtDuracao(tempoTransitoMin)}
           </div>
-          <div className="text-[10px] text-slate-500 mt-1">Velocidade &ge; 2 km/h</div>
+          <div className="text-[10px] text-slate-500 mt-1 truncate">Velocidade &ge; 2 km/h</div>
         </div>
 
         {/* Tempo Parado */}
-        <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800">
+        <div className="bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800">
           <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
             <span className="flex items-center gap-1.5 font-semibold text-slate-300">
-              <Clock className="w-4 h-4 text-amber-400" /> Tempo Parado
+              <Clock className="w-4 h-4 text-amber-400" /> Parado
             </span>
           </div>
-          <div className="text-2xl font-black font-mono text-amber-400">
+          <div className="text-xl font-black font-mono text-amber-400">
             {fmtDuracao(tempoParadoMin)}
           </div>
-          <div className="text-[10px] text-slate-500 mt-1">Paradas e ociosidade no trajeto</div>
+          <div className="text-[10px] text-slate-500 mt-1 truncate">Ociosidade em trajeto</div>
+        </div>
+
+        {/* Litros Estimados */}
+        <div className="bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800">
+          <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
+            <span className="flex items-center gap-1.5 font-semibold text-slate-300">
+              <Fuel className="w-4 h-4 text-cyan-400" /> Litros Estimados
+            </span>
+          </div>
+          <div className="text-xl font-black font-mono text-cyan-400">
+            {(litrosConsumidos || 0).toFixed(2)} <span className="text-xs font-normal text-slate-400">L</span>
+          </div>
+          <div className="text-[10px] text-slate-500 mt-1 truncate">Média: {veiculoAtual?.consumo_medio_kml || 12} km/L</div>
+        </div>
+
+        {/* Custo Operacional */}
+        <div className="bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800">
+          <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
+            <span className="flex items-center gap-1.5 font-semibold text-slate-300">
+              <Coins className="w-4 h-4 text-yellow-400" /> Custo Operacional
+            </span>
+          </div>
+          <div className="text-xl font-black font-mono text-yellow-400">
+            R$ {(custoTotalEstimado || 0).toFixed(2).replace('.', ',')}
+          </div>
+          <div className="text-[10px] text-slate-500 mt-1 truncate">R$ {(veiculoAtual?.preco_combustivel_atual || 5.89).toFixed(2).replace('.', ',')}/L</div>
         </div>
 
         {/* Tempo sem Sinal */}
-        <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800">
+        <div className="bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800">
           <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
             <span className="flex items-center gap-1.5 font-semibold text-slate-300">
-              <Radio className="w-4 h-4 text-rose-400" /> Tempo sem Sinal
+              <Radio className="w-4 h-4 text-rose-400" /> Sem Sinal
             </span>
           </div>
-          <div className="text-2xl font-black font-mono text-rose-400">
+          <div className="text-xl font-black font-mono text-rose-400">
             {fmtDuracao(tempoSemSinalMin)}
           </div>
-          <div className="text-[10px] text-slate-500 mt-1">Lacunas de telemetria (&gt; 60s)</div>
+          <div className="text-[10px] text-slate-500 mt-1 truncate">Lacunas de telemetria</div>
         </div>
       </div>
 

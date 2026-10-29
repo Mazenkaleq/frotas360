@@ -56,6 +56,8 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
   const [ano, setAno] = useState<number>(2024);
   const [cor, setCor] = useState('Branco');
   const [tipoCombustivel, setTipoCombustivel] = useState('Diesel S10');
+  const [consumoMedioKml, setConsumoMedioKml] = useState<number>(12.0);
+  const [precoCombustivelAtual, setPrecoCombustivelAtual] = useState<number>(5.89);
   const [numeroPatrimonio, setNumeroPatrimonio] = useState('');
   const [departamentoId, setDepartamentoId] = useState('');
 
@@ -90,6 +92,8 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         setAno(Number(veiculoParaEditar.ano) || 2024);
         setCor(veiculoParaEditar.cor || 'Branco');
         setTipoCombustivel(veiculoParaEditar.tipo_combustivel || 'Diesel S10');
+        setConsumoMedioKml(Number(veiculoParaEditar.consumo_medio_kml) > 0 ? Number(veiculoParaEditar.consumo_medio_kml) : 12.0);
+        setPrecoCombustivelAtual(Number(veiculoParaEditar.preco_combustivel_atual) > 0 ? Number(veiculoParaEditar.preco_combustivel_atual) : 5.89);
         setNumeroPatrimonio(veiculoParaEditar.numero_patrimonio || '');
         setDepartamentoId(veiculoParaEditar.departamento_id ? String(veiculoParaEditar.departamento_id) : '');
         setMotoristaId(veiculoParaEditar.motorista_id ? String(veiculoParaEditar.motorista_id) : '');
@@ -110,6 +114,8 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         setAno(2024);
         setCor('Branco');
         setTipoCombustivel('Diesel S10');
+        setConsumoMedioKml(12.0);
+        setPrecoCombustivelAtual(5.89);
         setNumeroPatrimonio('');
         setDepartamentoId('');
         setMotoristaId('');
@@ -175,6 +181,8 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         ano: Number(ano) || 2024,
         cor: cor.trim() || 'Branco',
         tipo_combustivel: tipoCombustivel,
+        consumo_medio_kml: Number(consumoMedioKml) > 0 ? Number(consumoMedioKml) : 12.0,
+        preco_combustivel_atual: Number(precoCombustivelAtual) > 0 ? Number(precoCombustivelAtual) : 5.89,
         numero_patrimonio: tipoConta === 'governo' ? numeroPatrimonio.trim() || null : null,
         departamento_id: tipoConta !== 'particular' ? departamentoId || null : null,
         motorista_id: tipoConta !== 'particular' ? motoristaId || null : null,
@@ -452,8 +460,41 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
                   <option value="Diesel S10">Diesel S10</option>
                   <option value="Diesel S10 / Arla 32">Diesel S10 / Arla 32</option>
                   <option value="Gasolina / Flex">Gasolina / Flex</option>
+                  <option value="Gasolina">Gasolina</option>
+                  <option value="Etanol">Etanol</option>
+                  <option value="GNV">GNV</option>
                   <option value="Elétrico 100%">Elétrico 100%</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-cyan-400 uppercase mb-1">
+                  ⛽ Consumo Médio (km/L)
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0.1"
+                  value={consumoMedioKml}
+                  onChange={e => setConsumoMedioKml(Number(e.target.value))}
+                  placeholder="Ex: 12.0"
+                  className="w-full px-3.5 py-2 bg-slate-900 border border-cyan-500/40 rounded-xl text-xs font-mono font-bold text-cyan-200 placeholder-slate-600 focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-yellow-400 uppercase mb-1">
+                  💰 Preço Combustível (R$/L)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={precoCombustivelAtual}
+                  onChange={e => setPrecoCombustivelAtual(Number(e.target.value))}
+                  placeholder="Ex: 5.89"
+                  className="w-full px-3.5 py-2 bg-slate-900 border border-yellow-500/40 rounded-xl text-xs font-mono font-bold text-yellow-200 placeholder-slate-600 focus:outline-none focus:border-yellow-400"
+                />
               </div>
 
               {/* Se Governo: N.º Patrimônio */}

@@ -33,6 +33,8 @@ export interface MetricasConsolidadasViagem {
   velocidadeMaximaKmH: number;
   velocidadeMediaKmH: number;
   consumoMedioKmL: number | null;
+  litrosConsumidos?: number;
+  custoTotalEstimado?: number;
   tempMotorMax: number | null;
   rpmMaximo: number | null;
   tensaoBateriaMin: number | null;
@@ -184,6 +186,8 @@ export interface Veiculo {
   chassi: string;
   renavam: string;
   tipo_combustivel: string;
+  consumo_medio_kml?: number; // km/L padrão do veículo (ex: 12.0)
+  preco_combustivel_atual?: number; // R$/L padrão do veículo (ex: 5.89)
   odometro_km: number;
   horimetro_horas: number;
   status_operacional: StatusOperacionalVeiculo;
