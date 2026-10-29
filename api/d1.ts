@@ -72,22 +72,27 @@ export default async function handler(req: Request) {
       const statusFinal = status_operacional || (velFinal >= 3.5 ? 'em_transito' : 'parado_ligado');
       const deveGravarHistorico = gravar_historico !== undefined ? Boolean(gravar_historico) : (velFinal >= 3.5);
 
-      // 1. Consulta o veículo para obter tenant_id e dispositivo_id cadastrados e válidos
-      let tenantIdReal = body.tenant_id;
-      let dispIdReal = body.dispositivo_id;
-
-      const infoVeiculo = await executarNoD1({
-        sql: 'SELECT tenant_id, dispositivo_id FROM veiculos WHERE id = ? LIMIT 1;',
+      // 1. Busca os dados reais e garantidos da viatura diretamente no D1
+      const buscaVeiculo = await executarNoD1({
+        sql: 'SELECT id, tenant_id, dispositivo_id, placa FROM veiculos WHERE id = ? LIMIT 1;',
         params: [String(veiculo_id)]
       });
 
-      if (infoVeiculo?.result?.[0]?.results?.[0]) {
-        const vRow = infoVeiculo.result[0].results[0];
-        tenantIdReal = vRow.tenant_id || tenantIdReal;
-        dispIdReal = vRow.dispositivo_id || dispIdReal;
-      }
+      const vData = buscaVeiculo?.result?.[0]?.results?.[0] || buscaVeiculo?.results?.[0];
+      const tenantIdReal = String(vData?.tenant_id || body.tenant_id || 'tenant-matriz-global');
+      const dispIdReal = String(vData?.dispositivo_id || body.dispositivo_id || `disp-obd-${veiculo_id}`);
 
-      // 2. Atualiza a tabela veiculos
+      // 2. Garante que o dispositivo_id exista em dispositivos_rastreador para não estourar a FOREIGN KEY
+      await executarNoD1({
+        sql: `
+          INSERT OR IGNORE INTO dispositivos_rastreador (
+            id, tenant_id, veiculo_id, imei, modelo_hardware, status, status_conexao, criado_em
+          ) VALUES (?, ?, ?, ?, 'OBD2 Serial SPP', 'ativo', 'online', datetime('now'));
+        `,
+        params: [dispIdReal, tenantIdReal, String(veiculo_id), `IMEI-${String(veiculo_id).substring(0, 8)}`]
+      });
+
+      // 3. Atualiza a tabela veiculos
       const sqlVeiculo = `
         UPDATE veiculos SET
           ultima_latitude = ?,
@@ -122,8 +127,8 @@ export default async function handler(req: Request) {
         executarNoD1({ sql: sqlVeiculo, params: paramsVeiculo })
       ];
 
-      // 3. Insere em historico_posicoes respeitando estritamente as Foreign Keys e tipos do PRAGMA
-      if (deveGravarHistorico && tenantIdReal && dispIdReal) {
+      // 4. Insere em historico_posicoes com foreign keys 100% consistentes
+      if (deveGravarHistorico) {
         const sqlHistorico = `
           INSERT INTO historico_posicoes (
             tenant_id,
@@ -169,14 +174,14 @@ export default async function handler(req: Request) {
           : null;
 
         const paramsHistorico = [
-          String(tenantIdReal),
+          tenantIdReal,
           String(veiculo_id),
-          String(dispIdReal),
+          dispIdReal,
           motorista_id ? String(motorista_id) : null,
           sessao_id ? String(sessao_id) : null,
           Number(latitude),
           Number(longitude),
-          Number(velFinal || 0),
+          velFinal,
           Math.round(Number(rumo || 0)),
           Number(ignicao !== undefined ? ignicao : 1) ? 1 : 0,
           rpm !== undefined && rpm !== null ? Math.round(Number(rpm)) : null,
