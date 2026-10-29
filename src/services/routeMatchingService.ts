@@ -1,6 +1,16 @@
 import { HistoricoPosicao } from '../types';
 import { calcularDistanciaMetros } from './gpsTrackerService';
 
+export const formatarNumeroSeguro = (valor: any, casas: number = 2, fallback: string = '0,00'): string => {
+  if (valor === undefined || valor === null || isNaN(Number(valor))) {
+    return fallback;
+  }
+  return Number(valor).toLocaleString('pt-BR', {
+    minimumFractionDigits: casas,
+    maximumFractionDigits: casas
+  });
+};
+
 export interface RouteSegment {
   tipo: 'rua' | 'original' | 'fraco';
   coordenadas: [number, number][]; // [lat, lng] para o Leaflet
@@ -482,18 +492,20 @@ export class RouteMatchingService {
     }
 
     if (ultimoExtrasValido && ultimoExtrasValido.origem_consumo === 'obd2_ecu' && Number(ultimoExtrasValido.litros_consumidos_sessao) > 0) {
-      litrosFinais = Number(Number(ultimoExtrasValido.litros_consumidos_sessao).toFixed(2));
-      mediaKmLFinal = ultimoExtrasValido.media_real_sessao_kml
+      litrosFinais = !isNaN(Number(ultimoExtrasValido.litros_consumidos_sessao))
+        ? Number(Number(ultimoExtrasValido.litros_consumidos_sessao).toFixed(2))
+        : 0;
+      mediaKmLFinal = (ultimoExtrasValido.media_real_sessao_kml !== undefined && !isNaN(Number(ultimoExtrasValido.media_real_sessao_kml)))
         ? Number(Number(ultimoExtrasValido.media_real_sessao_kml).toFixed(1))
         : (litrosFinais > 0 ? Number((distanciaKm / litrosFinais).toFixed(1)) : mediaBase);
       tipoApuracao = 'Telemetria Real (ECU OBD2)';
     } else {
-      litrosFinais = distanciaKm > 0 ? Number((distanciaKm / mediaBase).toFixed(2)) : 0;
+      litrosFinais = distanciaKm > 0 && mediaBase > 0 ? Number((distanciaKm / mediaBase).toFixed(2)) : 0;
       mediaKmLFinal = mediaBase;
       tipoApuracao = 'Estimativa Teórica (GPS)';
     }
 
-    const custoTotalCorrida = Number((litrosFinais * precoLitro).toFixed(2));
+    const custoTotalCorrida = Number(((Number(litrosFinais) || 0) * (Number(precoLitro) || 0)).toFixed(2));
 
     return {
       distanciaKm,

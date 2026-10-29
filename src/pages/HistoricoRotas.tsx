@@ -36,7 +36,7 @@ import { useStore } from '../store/useStore';
 import { HistoricoPosicao, RelatorioSessao, MetricasConsolidadasViagem, STATUS_ROTULOS } from '../types';
 import { d1Api } from '../services/d1Api';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
-import { RouteMatchingService } from '../services/routeMatchingService';
+import { RouteMatchingService, formatarNumeroSeguro } from '../services/routeMatchingService';
 import { SnapToRoadService } from '../services/snapToRoadService';
 
 // ============================================================================
@@ -474,7 +474,7 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
           <div className="grid grid-cols-3 gap-2 text-[11px]">
             <div className="border border-slate-300 rounded-lg p-2">
               <div className="text-[9px] uppercase text-slate-500 font-bold">Distância percorrida</div>
-              <div className="text-base font-black">{dia.distanciaKm.toFixed(2)} km</div>
+              <div className="text-base font-black">{formatarNumeroSeguro(dia?.distanciaKm, 2, '0,00')} km</div>
             </div>
             <div className="border border-slate-300 rounded-lg p-2">
               <div className="text-[9px] uppercase text-slate-500 font-bold">Primeiro Ponto</div>
@@ -519,25 +519,25 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
               <div>
                 <div className="text-[9px] text-slate-500 uppercase font-semibold">Consumo Total</div>
                 <div className="text-sm font-black text-slate-800">
-                  {(dia.litrosFinais ?? dia.litrosConsumidos ?? 0).toFixed(2)} L
+                  {formatarNumeroSeguro(dia?.litrosFinais ?? dia?.litrosConsumidos, 2, '0,00')} L
                 </div>
               </div>
               <div>
                 <div className="text-[9px] text-slate-500 uppercase font-semibold">Média Efetiva</div>
                 <div className="text-sm font-black text-cyan-800">
-                  {(dia.mediaKmLFinal ?? dia.consumoMedioKml ?? 12).toFixed(1)} km/L
+                  {formatarNumeroSeguro(dia?.mediaKmLFinal ?? dia?.consumoMedioKml, 1, '12,0')} km/L
                 </div>
               </div>
               <div>
                 <div className="text-[9px] text-slate-500 uppercase font-semibold">Custo da Corrida</div>
                 <div className="text-sm font-black text-emerald-700">
-                  R$ {(dia.custoTotalCorrida ?? dia.custoTotalEstimado ?? 0).toFixed(2).replace('.', ',')}
+                  R$ {formatarNumeroSeguro(dia?.custoTotalCorrida ?? dia?.custoTotalEstimado, 2, '0,00')}
                 </div>
               </div>
               <div>
                 <div className="text-[9px] text-slate-500 uppercase font-semibold">Preço do Litro</div>
                 <div className="text-xs font-bold text-slate-600 mt-0.5">
-                  Ref.: R$ {(dia.precoLitro ?? dia.precoCombustivelAtual ?? 5.89).toFixed(2).replace('.', ',')}/L
+                  Ref.: R$ {formatarNumeroSeguro(dia?.precoLitro ?? dia?.precoCombustivelAtual, 2, '5,89')}/L
                 </div>
               </div>
             </div>
@@ -565,7 +565,7 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
                 </div>
                 <div className="border border-slate-300 rounded-lg p-2">
                   <div className="text-[9px] uppercase text-slate-500 font-bold">Tensão mínima da bateria</div>
-                  <div className="text-base font-black">{dia.ecu.tensaoMin !== null ? `${dia.ecu.tensaoMin.toFixed(1)} V` : '—'}</div>
+                  <div className="text-base font-black">{dia.ecu.tensaoMin !== null && dia.ecu.tensaoMin !== undefined ? `${Number(dia.ecu.tensaoMin).toFixed(1)} V` : '—'}</div>
                 </div>
               </div>
             </div>
@@ -2021,10 +2021,10 @@ export const HistoricoRotas: React.FC = () => {
             </span>
           </div>
           <div className="text-xl font-black font-mono text-cyan-400">
-            {(litrosFinais || litrosConsumidos || 0).toFixed(2)} <span className="text-xs font-normal text-slate-400">L</span>
+            {formatarNumeroSeguro(litrosFinais ?? litrosConsumidos, 2, '0,00')} <span className="text-xs font-normal text-slate-400">L</span>
           </div>
           <div className="text-[10px] text-slate-500 mt-1 truncate">
-            Média: {(mediaKmLFinal || veiculoAtual?.consumo_medio_kml || 12).toFixed(1)} km/L
+            Média: {formatarNumeroSeguro(mediaKmLFinal ?? veiculoAtual?.consumo_medio_kml, 1, '12,0')} km/L
           </div>
         </div>
 
@@ -2036,10 +2036,10 @@ export const HistoricoRotas: React.FC = () => {
             </span>
           </div>
           <div className="text-xl font-black font-mono text-yellow-400">
-            R$ {(custoTotalCorrida || custoTotalEstimado || 0).toFixed(2).replace('.', ',')}
+            R$ {formatarNumeroSeguro(custoTotalCorrida ?? custoTotalEstimado, 2, '0,00')}
           </div>
           <div className="text-[10px] text-slate-500 mt-1 truncate">
-            Base R$ {(precoLitro || veiculoAtual?.preco_combustivel_atual || 5.89).toFixed(2).replace('.', ',')}/L
+            Base R$ {formatarNumeroSeguro(precoLitro ?? veiculoAtual?.preco_combustivel_atual, 2, '5,89')}/L
           </div>
         </div>
 

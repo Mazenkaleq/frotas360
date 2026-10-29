@@ -41,6 +41,7 @@ import { Veiculo, EventoAlerta, STATUS_ROTULOS } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { gpsTrackerService, TrackerState } from '../services/gpsTrackerService';
 import { telemetriaService } from '../services/telemetriaService';
+import { formatarNumeroSeguro } from '../services/routeMatchingService';
 
 export const Dashboard: React.FC = () => {
   const {

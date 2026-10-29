@@ -618,7 +618,9 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
             </div>
           ) : (
             <div className="text-base font-black text-white font-mono">
-              {telemetria.tensao_v.toFixed(1)}{' '}
+              {telemetria.tensao_v !== null && telemetria.tensao_v !== undefined && !isNaN(Number(telemetria.tensao_v))
+                ? Number(telemetria.tensao_v).toFixed(1)
+                : '--'}{' '}
               <span className="text-[10px] font-normal text-slate-400">V</span>
             </div>
           )}

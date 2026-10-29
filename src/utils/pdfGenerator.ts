@@ -1,4 +1,5 @@
 import { MetricasConsolidadasViagem, STATUS_ROTULOS } from '../types';
+import { formatarNumeroSeguro } from '../services/routeMatchingService';
 
 /**
  * Utilitário de formatação e padronização para relatórios, dossiês e exportações PDF
@@ -29,16 +30,16 @@ export interface ParametrosRelatorioPdf {
 
 export function formatarMetricasPdf(m: MetricasConsolidadasViagem) {
   return {
-    distanciaFormatada: `${m.distanciaKm.toFixed(2)} km`,
-    tempoTransitoFormatado: `${Math.floor(m.tempoTransitoMin / 60)}h ${(m.tempoTransitoMin % 60).toString().padStart(2, '0')}m`,
-    tempoParadoFormatado: `${Math.floor(m.tempoParadoMin / 60)}h ${(m.tempoParadoMin % 60).toString().padStart(2, '0')}m`,
-    velocidadeMaximaFormatada: `${Math.round(m.velocidadeMaximaKmH)} km/h`,
-    velocidadeMediaFormatada: `${m.velocidadeMediaKmH.toFixed(1)} km/h`,
-    consumoMedioFormatado: m.consumoMedioKmL !== null ? `${m.consumoMedioKmL.toFixed(1)} km/L` : '—',
-    tempMotorMaxFormatada: m.tempMotorMax !== null ? `${Math.round(m.tempMotorMax)} °C` : '—',
-    rpmMaximoFormatado: m.rpmMaximo !== null ? `${Math.round(m.rpmMaximo)} RPM` : '—',
-    tensaoBateriaMinFormatada: m.tensaoBateriaMin !== null ? `${m.tensaoBateriaMin.toFixed(1)} V` : '—',
-    statusSuperaquecimento: m.alertaSuperaquecimento ? 'ALERTA: Superaquecimento Detectado' : 'Normal / Estável'
+    distanciaFormatada: `${formatarNumeroSeguro(m?.distanciaKm, 2, '0,00')} km`,
+    tempoTransitoFormatado: `${Math.floor((Number(m?.tempoTransitoMin) || 0) / 60)}h ${((Number(m?.tempoTransitoMin) || 0) % 60).toString().padStart(2, '0')}m`,
+    tempoParadoFormatado: `${Math.floor((Number(m?.tempoParadoMin) || 0) / 60)}h ${((Number(m?.tempoParadoMin) || 0) % 60).toString().padStart(2, '0')}m`,
+    velocidadeMaximaFormatada: `${Math.round(Number(m?.velocidadeMaximaKmH) || 0)} km/h`,
+    velocidadeMediaFormatada: `${formatarNumeroSeguro(m?.velocidadeMediaKmH, 1, '0,0')} km/h`,
+    consumoMedioFormatado: (m?.consumoMedioKmL !== null && m?.consumoMedioKmL !== undefined) ? `${formatarNumeroSeguro(m.consumoMedioKmL, 1, '12,0')} km/L` : '—',
+    tempMotorMaxFormatada: (m?.tempMotorMax !== null && m?.tempMotorMax !== undefined) ? `${Math.round(Number(m.tempMotorMax))} °C` : '—',
+    rpmMaximoFormatado: (m?.rpmMaximo !== null && m?.rpmMaximo !== undefined) ? `${Math.round(Number(m.rpmMaximo))} RPM` : '—',
+    tensaoBateriaMinFormatada: (m?.tensaoBateriaMin !== null && m?.tensaoBateriaMin !== undefined) ? `${formatarNumeroSeguro(m.tensaoBateriaMin, 1, '0,0')} V` : '—',
+    statusSuperaquecimento: m?.alertaSuperaquecimento ? 'ALERTA: Superaquecimento Detectado' : 'Normal / Estável'
   };
 }
 
