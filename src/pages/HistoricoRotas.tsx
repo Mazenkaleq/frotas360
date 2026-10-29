@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import L from 'leaflet';
+import * as L from 'leaflet';
 import { 
   History, 
   Play, 
@@ -258,6 +258,9 @@ function estimarOciosidadeMin(pontos: HistoricoPosicao[]): number {
 }
 
 function criarIconeStatusTrajeto(texto: string, corFundo: string, corBorda: string = '#ffffff') {
+  if (typeof window === 'undefined' || !L || !L.divIcon) {
+    return undefined as any;
+  }
   return L.divIcon({
     className: 'marker-badge-trajeto',
     html: `
@@ -288,6 +291,9 @@ function criarIconeStatusTrajeto(texto: string, corFundo: string, corBorda: stri
 }
 
 function criarIconeParadoNumerado(numero: number) {
+  if (typeof window === 'undefined' || !L || !L.divIcon) {
+    return undefined as any;
+  }
   return L.divIcon({
     className: 'marker-parado-badge',
     html: `
@@ -393,7 +399,7 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
   const mapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!mapRef.current) return;
+    if (!mapRef.current || typeof window === 'undefined' || !L || !L.map) return;
     const map = L.map(mapRef.current, { zoomControl: false, attributionControl: false, scrollWheelZoom: false });
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 19
@@ -404,14 +410,19 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
       L.polyline(coords, { color: '#0369a1', weight: 4, opacity: 0.95 }).addTo(map);
     }
     if (coords.length >= 1) {
-      L.marker(coords[0], { icon: criarIconeStatusTrajeto('INÍCIO', '#10b981') }).addTo(map);
+      const iconeInicio = criarIconeStatusTrajeto('INÍCIO', '#10b981');
+      if (iconeInicio) L.marker(coords[0], { icon: iconeInicio }).addTo(map);
       if (coords.length >= 2) {
-        L.marker(coords[coords.length - 1], { icon: criarIconeStatusTrajeto('FINALIZADO', '#ef4444') }).addTo(map);
+        const iconeFim = criarIconeStatusTrajeto('FINALIZADO', '#ef4444');
+        if (iconeFim) L.marker(coords[coords.length - 1], { icon: iconeFim }).addTo(map);
       }
     }
     dia.paradas
       .filter(p => p.numero !== null)
-      .forEach(p => L.marker([p.lat, p.lng], { icon: criarIconeParadoNumerado(p.numero as number) }).addTo(map));
+      .forEach(p => {
+        const iconeParado = criarIconeParadoNumerado(p.numero as number);
+        if (iconeParado) L.marker([p.lat, p.lng], { icon: iconeParado }).addTo(map);
+      });
 
     const enquadrar = () => {
       map.invalidateSize();
@@ -713,7 +724,7 @@ const DossieBordo: React.FC<{ dias: DossieDadosDia[]; onFechar: () => void }> = 
   );
 };
 
-export const HistoricoRotas: React.FC = () => {
+const HistoricoRotas: React.FC = () => {
   const { veiculos, motoristas, tenantAtual, tenantAtivoId, usuarioAtual } = useStore();
   const targetTid = tenantAtual?.id || tenantAtivoId;
   const isSuperAdmin = Boolean(
@@ -1111,7 +1122,7 @@ export const HistoricoRotas: React.FC = () => {
     let cancelado = false;
     const map = mapInstanceRef.current;
     const routeLayerGroup = routeLayerGroupRef.current;
-    if (!map || !routeLayerGroup) return;
+    if (!map || !routeLayerGroup || typeof window === 'undefined' || !L) return;
 
     // Limpa desenhos e marcadores anteriores
     routeLayerGroup.clearLayers();
@@ -2441,5 +2452,5 @@ export const HistoricoRotas: React.FC = () => {
 };
 
 // Exportação direta, limpa e sem TDZ / Dead Zone
-export const HistoricoTrajetosPage = HistoricoRotas;
 export default HistoricoRotas;
+export { HistoricoRotas, HistoricoRotas as HistoricoTrajetosPage };
