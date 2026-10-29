@@ -112,12 +112,13 @@ export class RouteMatchingService {
    * - Suavização por mediana móvel contra oscilação em lotes.
    */
   public static filtrarRuidoCinematico(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
-    if (!pontos || pontos.length === 0) return [];
+    if (!pontos || !Array.isArray(pontos) || pontos.length === 0) return [];
 
     const filtrados: HistoricoPosicao[] = [];
 
     for (let i = 0; i < pontos.length; i++) {
       const p = pontos[i];
+      if (!p) continue;
       const lat = Number(p.latitude);
       const lng = Number(p.longitude);
 
@@ -136,6 +137,7 @@ export class RouteMatchingService {
       }
 
       const anterior = filtrados[filtrados.length - 1];
+      if (!anterior) continue;
       const latAnt = Number(anterior.latitude);
       const lngAnt = Number(anterior.longitude);
       const distMetros = calcularDistanciaMetros(latAnt, lngAnt, lat, lng);
@@ -175,13 +177,14 @@ export class RouteMatchingService {
    * sem registros intermediários (ou se pertencer a outra sessão), quebra a rota em segmentos separados.
    */
   public static segmentarPorLacunas(pontos: HistoricoPosicao[]): HistoricoPosicao[][] {
-    if (!pontos || pontos.length === 0) return [];
+    if (!pontos || !Array.isArray(pontos) || pontos.length === 0) return [];
 
     const segmentos: HistoricoPosicao[][] = [];
     let segmentoAtual: HistoricoPosicao[] = [];
 
     for (let i = 0; i < pontos.length; i++) {
       const p = pontos[i];
+      if (!p) continue;
 
       if (segmentoAtual.length === 0) {
         segmentoAtual.push(p);
@@ -189,6 +192,10 @@ export class RouteMatchingService {
       }
 
       const anterior = segmentoAtual[segmentoAtual.length - 1];
+      if (!anterior) {
+        segmentoAtual.push(p);
+        continue;
+      }
       const latAnt = Number(anterior.latitude);
       const lngAnt = Number(anterior.longitude);
       const latAtual = Number(p.latitude);
@@ -383,18 +390,38 @@ export class RouteMatchingService {
    * 3. Aplica Map Matching (OSRM) com raio 35m e fallback ortogonal
    */
   public static async processarTrajetoCompleto(pontos: HistoricoPosicao[]): Promise<RouteSegment[]> {
-    if (!pontos || pontos.length === 0) return [];
+    if (!pontos || !Array.isArray(pontos) || pontos.length === 0) {
+      return [];
+    }
 
-    // 1. Filtragem cinemática
-    const pontosLimpos = this.filtrarRuidoCinematico(pontos);
-    if (pontosLimpos.length === 0) return [];
+    try {
+      // 1. Filtragem cinemática
+      const pontosLimpos = this.filtrarRuidoCinematico(pontos) || [];
+      if (!Array.isArray(pontosLimpos) || pontosLimpos.length === 0) {
+        const coordsFallback: [number, number][] = pontos
+          .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)))
+          .map(p => [Number(p.latitude), Number(p.longitude)]);
+        return coordsFallback.length > 0 ? [{ tipo: 'original', coordenadas: coordsFallback, sessaoId: 'padrao' }] : [];
+      }
 
-    // 2. Segmentação anti-diagonais
-    const segmentosBrutos = this.segmentarPorLacunas(pontosLimpos);
+      // 2. Segmentação anti-diagonais
+      const segmentosBrutos = this.segmentarPorLacunas(pontosLimpos) || [];
+      if (!Array.isArray(segmentosBrutos) || segmentosBrutos.length === 0) {
+        const coordsFallback: [number, number][] = pontosLimpos.map(p => [Number(p.latitude), Number(p.longitude)]);
+        return [{ tipo: 'original', coordenadas: coordsFallback, sessaoId: 'padrao' }];
+      }
 
-    // 3. Casamento de cada segmento à malha viária em paralelo
-    const promessas = segmentosBrutos.map(seg => this.casarSegmentoComMalha(seg));
-    return Promise.all(promessas);
+      // 3. Casamento de cada segmento à malha viária em paralelo
+      const promessas = segmentosBrutos.map(seg => this.casarSegmentoComMalha(seg));
+      const res = await Promise.all(promessas);
+      return Array.isArray(res) ? res : [];
+    } catch (err) {
+      console.warn('[RouteMatchingService] Erro ao processar trajeto completo:', err);
+      const coordsFallback: [number, number][] = pontos
+        .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)))
+        .map(p => [Number(p.latitude), Number(p.longitude)]);
+      return coordsFallback.length > 0 ? [{ tipo: 'original', coordenadas: coordsFallback, sessaoId: 'padrao' }] : [];
+    }
   }
 
   /**

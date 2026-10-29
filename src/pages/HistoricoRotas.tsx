@@ -1095,6 +1095,10 @@ const HistoricoRotas: React.FC = () => {
         const segmentosProcessados = await RouteMatchingService.processarTrajetoCompleto(historico);
         if (cancelado) return;
 
+        if (!Array.isArray(segmentosProcessados) || segmentosProcessados.length === 0) {
+          throw new Error('Segmentos vazios retornados pelo matching');
+        }
+
         routeLayerGroup.clearLayers();
 
         let totalPontosValidos = 0;
@@ -1117,12 +1121,13 @@ const HistoricoRotas: React.FC = () => {
         let proximoSessaoIdx = 0;
 
         segmentosProcessados.forEach((seg) => {
-          if (!seg.coordenadas || seg.coordenadas.length < 2) return;
+          const coordsSeg = (seg?.coordenadas || []).filter((c: any) => Array.isArray(c) && c.length >= 2);
+          if (coordsSeg.length < 2) return;
 
-          totalPontosValidos += seg.coordenadas.length;
-          if (!primeiroPonto) primeiroPonto = seg.coordenadas[0];
-          ultimoPonto = seg.coordenadas[seg.coordenadas.length - 1];
-          seg.coordenadas.forEach(c => todasCoordenadas.push(c));
+          totalPontosValidos += coordsSeg.length;
+          if (!primeiroPonto) primeiroPonto = coordsSeg[0];
+          ultimoPonto = coordsSeg[coordsSeg.length - 1];
+          coordsSeg.forEach(c => todasCoordenadas.push(c));
 
           const sKey = seg.sessaoId ? String(seg.sessaoId) : 'padrao';
           if (!sessaoIndexMap.has(sKey)) {
@@ -1132,7 +1137,7 @@ const HistoricoRotas: React.FC = () => {
 
           if (seg.tipo === 'rua') {
             // Trecho ajustado à rua: polilinha estilizada com brilho e cor específica da sessão
-            L.polyline(seg.coordenadas, {
+            L.polyline(coordsSeg, {
               color: corPar.glow,
               weight: 8,
               opacity: 0.35,
@@ -1140,7 +1145,7 @@ const HistoricoRotas: React.FC = () => {
               lineJoin: 'round'
             }).addTo(routeLayerGroup);
 
-            L.polyline(seg.coordenadas, {
+            L.polyline(coordsSeg, {
               color: corPar.principal,
               weight: 5,
               opacity: 0.95,
@@ -1149,7 +1154,7 @@ const HistoricoRotas: React.FC = () => {
             }).addTo(routeLayerGroup);
           } else {
             // Trecho de trilha original ou sinal fraco: linha tracejada amarela (#f59e0b, dashArray: '6, 8')
-            L.polyline(seg.coordenadas, {
+            L.polyline(coordsSeg, {
               color: '#f59e0b',
               weight: 4,
               opacity: 0.9,
@@ -1168,7 +1173,6 @@ const HistoricoRotas: React.FC = () => {
         });
 
         // 2. Agrupamento estrito por sessao_id e renderização de Marcadores de Início e Finalizado
-        // Identifica as sessões distintas presentes no histórico
         const sessoesMap = new Map<string, HistoricoPosicao[]>();
         historico.forEach(p => {
           const sId = p.sessao_id ? String(p.sessao_id).trim() : 'sem_sessao';
@@ -1271,7 +1275,32 @@ const HistoricoRotas: React.FC = () => {
           mapInstanceRef.current.invalidateSize();
         }
       } catch (err) {
-        console.warn('[HistoricoRotas] Erro ao renderizar rota com OSRM:', err);
+        console.warn('[HistoricoRotas] Fallback para polilinha simples devido a:', err);
+        if (cancelado) return;
+        routeLayerGroup.clearLayers();
+
+        // Desenha a polilinha direta das coordenadas brutas sem travar a interface
+        const coordsBrutas: [number, number][] = (historico || [])
+          .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)) && (Number(p.latitude) !== 0 || Number(p.longitude) !== 0))
+          .map(p => [Number(p.latitude), Number(p.longitude)]);
+
+        if (coordsBrutas.length > 0) {
+          L.polyline(coordsBrutas, { color: '#0284c7', weight: 5, opacity: 0.9 }).addTo(routeLayerGroup);
+
+          const getIconeStatus = (texto: string, cor: string) => L.divIcon({
+            className: 'marker-badge-trajeto',
+            html: `<div style="background:${cor};color:#fff;padding:4px 10px;border-radius:9999px;border:2px solid #fff;font-weight:800;font-size:11px;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);text-transform:uppercase;">${texto}</div>`,
+            iconSize: [80, 26],
+            iconAnchor: [40, 13]
+          });
+
+          L.marker(coordsBrutas[0], { icon: getIconeStatus('INÍCIO', '#10b981') }).addTo(routeLayerGroup);
+          if (coordsBrutas.length > 1) {
+            L.marker(coordsBrutas[coordsBrutas.length - 1], { icon: getIconeStatus('FINALIZADO', '#ef4444') }).addTo(routeLayerGroup);
+          }
+
+          map.fitBounds(L.latLngBounds(coordsBrutas), { padding: [50, 50], maxZoom: 16 });
+        }
       }
     };
 
