@@ -466,7 +466,8 @@ export const Pessoas: React.FC = () => {
                           ) : (
                             <div className="w-12 h-12 rounded-full bg-gradient-to-br from-emerald-600 to-teal-500 border-2 border-emerald-400/80 flex items-center justify-center text-white font-extrabold text-sm shadow-md flex-shrink-0 select-none">
                               {(() => {
-                                const partes = (m.nome || '').trim().split(/\s+/);
+                                const partes = (m?.nome || '').trim().split(/\s+/).filter(Boolean);
+                                if (partes.length === 0) return 'CD';
                                 if (partes.length === 1) return partes[0].substring(0, 2).toUpperCase() || 'CD';
                                 return (partes[0][0] + partes[partes.length - 1][0]).toUpperCase();
                               })()}
@@ -689,7 +690,7 @@ export const Pessoas: React.FC = () => {
                         {u.criado_em && (
                           <div className="flex items-center justify-between text-[11px] text-slate-500 pt-1">
                             <span>Cadastro:</span>
-                            <span className="font-mono">{String(u.criado_em).split('T')[0]?.split(' ')[0]}</span>
+                            <span className="font-mono">{String(u?.criado_em || '').split('T')[0]?.split(' ')[0] || ''}</span>
                           </div>
                         )}
                       </div>

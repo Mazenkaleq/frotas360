@@ -183,7 +183,7 @@ async function resolverNomeRua(lat: number, lng: number): Promise<string> {
         if (rua) return `${rua}${num}${bairro ? ` - ${bairro}` : ''}`;
       }
       if (data?.display_name) {
-        return String(data.display_name).split(',').slice(0, 3).join(',');
+        return String(data?.display_name || '').split(',').slice(0, 3).join(',');
       }
     }
   } catch (e) {
@@ -785,10 +785,21 @@ export const HistoricoRotas: React.FC = () => {
     } else if (veiculosDoTenant.length === 0) {
       setVeiculoId('');
       setHistorico([]);
+      setSessoes([]);
+      setSessaoSelecionadaId('todas');
       setPontoIdx(0);
       setReproduzindo(false);
     }
   }, [veiculosDoTenant, veiculoId]);
+
+  // Reset defensivo ao alternar de Tenant / Organização
+  useEffect(() => {
+    setHistorico([]);
+    setSessoes([]);
+    setSessaoSelecionadaId('todas');
+    setPontoIdx(0);
+    setReproduzindo(false);
+  }, [tenantAtual?.id, tenantAtivoId]);
 
   // Deriva corridas a partir de pontos de telemetria quando sessoes_viatura não tiver registros
   const derivarCorridasDePontos = (pontosValidos: HistoricoPosicao[]): RelatorioSessao[] => {
@@ -1572,7 +1583,7 @@ export const HistoricoRotas: React.FC = () => {
 
         const dadosCondutor = recuperarDadosCondutor(ptsDia, sessDia);
 
-        const partesData = dYmd.split('-');
+        const partesData = (dYmd || '').split('-');
         const dataExtenso = partesData.length === 3 
           ? `${partesData[2]}/${partesData[1]}/${partesData[0]}` 
           : dYmd;
@@ -1858,7 +1869,7 @@ export const HistoricoRotas: React.FC = () => {
                       : 'em andamento';
                     const distKm = s.distancia_km ? `${Number(s.distancia_km).toFixed(1)} km` : '';
                     const infoDist = distKm ? ` (${distKm})` : '';
-                    const condutorNome = s.motorista_nome ? ` • ${s.motorista_nome.split(' ')[0]}` : '';
+                    const condutorNome = s.motorista_nome ? ` • ${(s.motorista_nome || '').split(' ')[0]}` : '';
                     return (
                       <option key={String(s.id)} value={String(s.id)}>
                         Corrida {numCorrida} - {iniHora} até {fimHora}{infoDist}{condutorNome}

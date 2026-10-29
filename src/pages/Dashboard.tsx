@@ -81,6 +81,13 @@ export const Dashboard: React.FC = () => {
   const targetTid = tenantAtual?.id || tenantAtivoId;
   const tipoConta = tenantAtual?.tipo_conta || 'governo';
 
+  // 0. Reset de seleções ao alternar de Tenant / Organização
+  useEffect(() => {
+    selecionarVeiculo(null);
+    setPainelMobileAberto(false);
+    setVeicEditando(null);
+  }, [tenantAtual?.id, tenantAtivoId]);
+
   // Monitora estado do rastreador GPS celular e fila offline
   useEffect(() => {
     const unsub = gpsTrackerService.subscribe(state => {
@@ -309,7 +316,7 @@ export const Dashboard: React.FC = () => {
             {(departamentos || []).map(dep => {
               const ativo = String(departamentoSelecionadoId) === String(dep?.id);
               const depNome = dep?.nome || dep?.sigla || 'Departamento';
-              const nomeFormatado = (depNome || '').split('(')[0]?.trim() || dep?.sigla || 'Departamento';
+              const nomeFormatado = String(depNome || '').split('(')[0]?.trim() || dep?.sigla || 'Departamento';
               return (
                 <button
                   key={dep?.id || Math.random()}
@@ -713,7 +720,7 @@ export const Dashboard: React.FC = () => {
                           </span>
                           {v.numero_patrimonio && (
                             <span className="text-[9px] font-mono text-amber-300 bg-amber-500/10 px-1 rounded">
-                              {String(v.numero_patrimonio || '').split('-').slice(-1)[0]}
+                              {String(v.numero_patrimonio || '').split('-').slice(-1)[0] || ''}
                             </span>
                           )}
                           {temAlerta && (

@@ -97,8 +97,8 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
         dateObj = new Date(iso);
       } else if (rawTimestamp.includes(':') && !rawTimestamp.includes('-')) {
         const hoje = new Date();
-        const [h, m, s] = rawTimestamp.split(':').map(Number);
-        dateObj = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate(), h, m, s || 0);
+        const [h, m, s] = (rawTimestamp || '').split(':').map(Number);
+        dateObj = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate(), h || 0, m || 0, s || 0);
       }
     }
     if (dateObj && !isNaN(dateObj.getTime())) {

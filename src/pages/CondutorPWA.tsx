@@ -97,7 +97,7 @@ async function obterEnderecoReverso(lat: number, lng: number): Promise<string> {
         if (rua) return `${rua}${num}${bairro ? ` - ${bairro}` : ''}`;
       }
       if (data && data.display_name) {
-        return data.display_name.split(',').slice(0, 3).join(',');
+        return String(data?.display_name || '').split(',').slice(0, 3).join(',');
       }
     }
   } catch (e) {

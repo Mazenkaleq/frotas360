@@ -213,7 +213,8 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
   const obterIniciais = (nome?: string) => {
     if (!nome) return 'CD';
-    const partes = nome.trim().split(/\s+/);
+    const partes = (nome || '').trim().split(/\s+/).filter(Boolean);
+    if (partes.length === 0) return 'CD';
     if (partes.length === 1) return partes[0].substring(0, 2).toUpperCase();
     return (partes[0][0] + partes[partes.length - 1][0]).toUpperCase();
   };
