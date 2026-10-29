@@ -257,71 +257,6 @@ function estimarOciosidadeMin(pontos: HistoricoPosicao[]): number {
   return ms / 60000;
 }
 
-function criarIconeStatusTrajeto(texto: string, corFundo: string, corBorda: string = '#ffffff') {
-  if (typeof window === 'undefined' || !L || !L.divIcon) {
-    return undefined as any;
-  }
-  return L.divIcon({
-    className: 'marker-badge-trajeto',
-    html: `
-      <div style="
-        background: ${corFundo};
-        color: #ffffff;
-        padding: 4px 10px;
-        border-radius: 9999px;
-        border: 2px solid ${corBorda};
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        font-weight: 800;
-        font-size: 11px;
-        font-family: sans-serif;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-        white-space: nowrap;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.45);
-      ">
-        ${texto}
-      </div>
-    `,
-    iconSize: [80, 26],
-    iconAnchor: [40, 13],
-    popupAnchor: [0, -16]
-  });
-}
-
-function criarIconeParadoNumerado(numero: number) {
-  if (typeof window === 'undefined' || !L || !L.divIcon) {
-    return undefined as any;
-  }
-  return L.divIcon({
-    className: 'marker-parado-badge',
-    html: `
-      <div style="
-        background: #facc15;
-        color: #422006;
-        padding: 3px 8px;
-        border-radius: 9999px;
-        border: 2px solid #ffffff;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        font-weight: 900;
-        font-size: 10px;
-        font-family: sans-serif;
-        text-transform: uppercase;
-        white-space: nowrap;
-        box-shadow: 0 4px 10px rgba(0,0,0,0.4);
-      ">
-        Parado ${numero}
-      </div>
-    `,
-    iconSize: [75, 24],
-    iconAnchor: [37, 12],
-    popupAnchor: [0, -14]
-  });
-}
-
 // ============================================================================
 // DOSSIÊ DE BORDO (modelo A4 para impressão / PDF)
 // ============================================================================
@@ -405,22 +340,36 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
       maxZoom: 19
     }).addTo(map);
 
+    const getIconeStatusDossie = (texto: string, cor: string) => L.divIcon({
+      className: 'marker-badge-trajeto',
+      html: `<div style="background:${cor};color:#fff;padding:4px 10px;border-radius:9999px;border:2px solid #fff;font-weight:800;font-size:11px;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);text-transform:uppercase;">${texto}</div>`,
+      iconSize: [80, 26],
+      iconAnchor: [40, 13]
+    });
+
+    const getIconeParadoDossie = (num: number) => L.divIcon({
+      className: 'marker-parado-badge',
+      html: `<div style="background:#facc15;color:#422006;padding:3px 8px;border-radius:9999px;border:2px solid #fff;font-weight:900;font-size:10px;white-space:nowrap;box-shadow:0 4px 10px rgba(0,0,0,0.4);text-transform:uppercase;">Parado ${num}</div>`,
+      iconSize: [75, 24],
+      iconAnchor: [37, 12]
+    });
+
     const coords: [number, number][] = dia.historico.map(p => [Number(p.latitude), Number(p.longitude)]);
     if (coords.length >= 2) {
       L.polyline(coords, { color: '#0369a1', weight: 4, opacity: 0.95 }).addTo(map);
     }
     if (coords.length >= 1) {
-      const iconeInicio = criarIconeStatusTrajeto('INÍCIO', '#10b981');
+      const iconeInicio = getIconeStatusDossie('INÍCIO', '#10b981');
       if (iconeInicio) L.marker(coords[0], { icon: iconeInicio }).addTo(map);
       if (coords.length >= 2) {
-        const iconeFim = criarIconeStatusTrajeto('FINALIZADO', '#ef4444');
+        const iconeFim = getIconeStatusDossie('FINALIZADO', '#ef4444');
         if (iconeFim) L.marker(coords[coords.length - 1], { icon: iconeFim }).addTo(map);
       }
     }
     dia.paradas
       .filter(p => p.numero !== null)
       .forEach(p => {
-        const iconeParado = criarIconeParadoNumerado(p.numero as number);
+        const iconeParado = getIconeParadoDossie(p.numero as number);
         if (iconeParado) L.marker([p.lat, p.lng], { icon: iconeParado }).addTo(map);
       });
 
@@ -1211,6 +1160,13 @@ const HistoricoRotas: React.FC = () => {
           }
         });
 
+        const getIconeStatus = (texto: string, cor: string) => L.divIcon({
+          className: 'marker-badge-trajeto',
+          html: `<div style="background:${cor};color:#fff;padding:4px 10px;border-radius:9999px;border:2px solid #fff;font-weight:800;font-size:11px;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);text-transform:uppercase;">${texto}</div>`,
+          iconSize: [80, 26],
+          iconAnchor: [40, 13]
+        });
+
         // 2. Agrupamento estrito por sessao_id e renderização de Marcadores de Início e Finalizado
         // Identifica as sessões distintas presentes no histórico
         const sessoesMap = new Map<string, HistoricoPosicao[]>();
@@ -1235,7 +1191,7 @@ const HistoricoRotas: React.FC = () => {
           const rotuloFim = temMultiplasSessoes ? `FINALIZADO ${sIdx + 1}` : 'FINALIZADO';
 
           // Marcador de Início da Corrida
-          const iconInicio = criarIconeStatusTrajeto(rotuloInicio, '#10b981');
+          const iconInicio = getIconeStatus(rotuloInicio, '#10b981');
 
           const mInicio = L.marker([Number(pInicio.latitude), Number(pInicio.longitude)], {
             icon: iconInicio,
@@ -1252,7 +1208,7 @@ const HistoricoRotas: React.FC = () => {
 
           // Marcador de Finalizado da Corrida
           if (pontosSessao.length > 1) {
-            const iconFim = criarIconeStatusTrajeto(rotuloFim, '#ef4444');
+            const iconFim = getIconeStatus(rotuloFim, '#ef4444');
 
             const mFim = L.marker([Number(pFim.latitude), Number(pFim.longitude)], {
               icon: iconFim,
@@ -1443,13 +1399,21 @@ const HistoricoRotas: React.FC = () => {
   // Marcadores amarelos numerados das paradas intermediárias no mapa principal
   useEffect(() => {
     const layer = paradasLayerRef.current;
-    if (!layer) return;
+    if (!layer || typeof window === 'undefined' || !L || !L.divIcon) return;
     layer.clearLayers();
+
+    const getIconeParado = (num: number) => L.divIcon({
+      className: 'marker-parado-badge',
+      html: `<div style="background:#facc15;color:#422006;padding:3px 8px;border-radius:9999px;border:2px solid #fff;font-weight:900;font-size:10px;white-space:nowrap;box-shadow:0 4px 10px rgba(0,0,0,0.4);text-transform:uppercase;">Parado ${num}</div>`,
+      iconSize: [75, 24],
+      iconAnchor: [37, 12]
+    });
+
     paradasBase
       .filter(p => p.numero !== null)
       .forEach(p => {
         const end = enderecos[chaveCoord(p.lat, p.lng)] || 'Localizando endereço...';
-        L.marker([p.lat, p.lng], { icon: criarIconeParadoNumerado(p.numero as number), zIndexOffset: 500 })
+        L.marker([p.lat, p.lng], { icon: getIconeParado(p.numero as number), zIndexOffset: 500 })
           .bindPopup(`
             <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
               <strong style="color:#a16207;">🟡 Parado ${p.numero}</strong><br/>
