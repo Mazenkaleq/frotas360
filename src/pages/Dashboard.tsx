@@ -29,7 +29,8 @@ import {
   LogOut,
   Bluetooth,
   Fuel,
-  Droplet
+  Droplet,
+  Coins
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { MapaCCO } from '../components/MapaCCO';

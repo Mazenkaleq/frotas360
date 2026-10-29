@@ -369,6 +369,7 @@ export class RouteMatchingService {
 
   /**
    * Calcula métricas auditadas da rota (distância, tempo em trânsito, tempo parado, tempo sem sinal, consumo em litros e custo estimado)
+   * Suporta telemetria real de injeção ECU OBD2 integrada ou fallback em estimativa de GPS/cadastro.
    */
   public static calcularMetricasAuditoria(
     pontos: HistoricoPosicao[],
@@ -382,9 +383,15 @@ export class RouteMatchingService {
     custoTotalEstimado: number;
     consumoMedioKml: number;
     precoCombustivelAtual: number;
+    // Compatibilidade semântica com o resumo da corrida
+    litrosFinais: number;
+    mediaKmLFinal: number;
+    tipoApuracao: 'Telemetria Real (ECU OBD2)' | 'Estimativa Teórica (GPS)';
+    custoTotalCorrida: number;
+    precoLitro: number;
   } {
-    const consumoMedio = Number(veiculo?.consumo_medio_kml) > 0 ? Number(veiculo?.consumo_medio_kml) : 12.0;
-    const precoCombustivel = Number(veiculo?.preco_combustivel_atual) > 0 ? Number(veiculo?.preco_combustivel_atual) : 5.89;
+    const mediaBase = Number(veiculo?.consumo_medio_kml) > 0 ? Number(veiculo?.consumo_medio_kml) : 12.0;
+    const precoLitro = Number(veiculo?.preco_combustivel_atual) > 0 ? Number(veiculo?.preco_combustivel_atual) : 5.89;
 
     if (!pontos || pontos.length < 2) {
       return {
@@ -394,8 +401,13 @@ export class RouteMatchingService {
         tempoSemSinalMin: 0,
         litrosConsumidos: 0,
         custoTotalEstimado: 0,
-        consumoMedioKml: consumoMedio,
-        precoCombustivelAtual: precoCombustivel
+        consumoMedioKml: mediaBase,
+        precoCombustivelAtual: precoLitro,
+        litrosFinais: 0,
+        mediaKmLFinal: mediaBase,
+        tipoApuracao: 'Estimativa Teórica (GPS)',
+        custoTotalCorrida: 0,
+        precoLitro
       };
     }
 
@@ -447,18 +459,56 @@ export class RouteMatchingService {
     }
 
     const distanciaKm = +(distMetros / 1000).toFixed(2);
-    const litrosConsumidos = distanciaKm > 0 ? Number((distanciaKm / consumoMedio).toFixed(2)) : 0;
-    const custoTotalEstimado = Number((litrosConsumidos * precoCombustivel).toFixed(2));
+
+    // 2. Extração de telemetria real do último ponto com dados_extras_json
+    let litrosFinais = 0;
+    let mediaKmLFinal = mediaBase;
+    let tipoApuracao: 'Telemetria Real (ECU OBD2)' | 'Estimativa Teórica (GPS)' = 'Estimativa Teórica (GPS)';
+
+    let ultimoExtrasValido: any = null;
+    for (let j = pontos.length - 1; j >= 0; j--) {
+      const p = pontos[j];
+      if (p.dados_extras_json) {
+        try {
+          const parsed = typeof p.dados_extras_json === 'string'
+            ? JSON.parse(p.dados_extras_json)
+            : p.dados_extras_json;
+          if (parsed && (parsed.litros_consumidos_sessao > 0 || parsed.origem_consumo === 'obd2_ecu')) {
+            ultimoExtrasValido = parsed;
+            break;
+          }
+        } catch (e) {}
+      }
+    }
+
+    if (ultimoExtrasValido && ultimoExtrasValido.origem_consumo === 'obd2_ecu' && Number(ultimoExtrasValido.litros_consumidos_sessao) > 0) {
+      litrosFinais = Number(Number(ultimoExtrasValido.litros_consumidos_sessao).toFixed(2));
+      mediaKmLFinal = ultimoExtrasValido.media_real_sessao_kml
+        ? Number(Number(ultimoExtrasValido.media_real_sessao_kml).toFixed(1))
+        : (litrosFinais > 0 ? Number((distanciaKm / litrosFinais).toFixed(1)) : mediaBase);
+      tipoApuracao = 'Telemetria Real (ECU OBD2)';
+    } else {
+      litrosFinais = distanciaKm > 0 ? Number((distanciaKm / mediaBase).toFixed(2)) : 0;
+      mediaKmLFinal = mediaBase;
+      tipoApuracao = 'Estimativa Teórica (GPS)';
+    }
+
+    const custoTotalCorrida = Number((litrosFinais * precoLitro).toFixed(2));
 
     return {
       distanciaKm,
       tempoTransitoMin: Math.round(tempoTransitoSec / 60),
       tempoParadoMin: Math.round(tempoParadoSec / 60),
       tempoSemSinalMin: Math.round(tempoSemSinalSec / 60),
-      litrosConsumidos,
-      custoTotalEstimado,
-      consumoMedioKml: consumoMedio,
-      precoCombustivelAtual: precoCombustivel
+      litrosConsumidos: litrosFinais,
+      custoTotalEstimado: custoTotalCorrida,
+      consumoMedioKml: mediaKmLFinal,
+      precoCombustivelAtual: precoLitro,
+      litrosFinais,
+      mediaKmLFinal,
+      tipoApuracao,
+      custoTotalCorrida,
+      precoLitro
     };
   }
 

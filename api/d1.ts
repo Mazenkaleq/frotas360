@@ -171,9 +171,14 @@ export default async function handler(req: Request) {
 
       // 3. Insere o ponto no historico_posicoes herdando tenant_id e dispositivo_id oficiais da viatura
       if (deveGravarHistorico) {
-        const dadosExtras = (body.nivel_combustivel !== undefined && body.nivel_combustivel !== null)
-          ? JSON.stringify({ nivel_combustivel: Number(body.nivel_combustivel) })
-          : null;
+        let dadosExtras = null;
+        if (body.dados_extras_json) {
+          dadosExtras = typeof body.dados_extras_json === 'string'
+            ? body.dados_extras_json
+            : JSON.stringify(body.dados_extras_json);
+        } else if (body.nivel_combustivel !== undefined && body.nivel_combustivel !== null) {
+          dadosExtras = JSON.stringify({ nivel_combustivel: Number(body.nivel_combustivel) });
+        }
 
         const sqlHistorico = `
           INSERT INTO historico_posicoes (

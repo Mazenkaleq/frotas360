@@ -314,6 +314,11 @@ interface DossieDadosDia {
   custoTotalEstimado?: number;
   consumoMedioKml?: number;
   precoCombustivelAtual?: number;
+  litrosFinais?: number;
+  mediaKmLFinal?: number;
+  tipoApuracao?: string;
+  custoTotalCorrida?: number;
+  precoLitro?: number;
   metricasConsolidadas?: MetricasConsolidadasViagem;
   ecu: {
     disponivel: boolean;
@@ -499,16 +504,41 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
           </div>
 
           {/* Combustível & Eficiência Operacional */}
-          <div className="mt-2 border border-sky-300 bg-sky-50/60 rounded-lg p-2 text-[11px]">
-            <div className="text-[9px] uppercase text-sky-800 font-bold mb-1">Combustível &amp; Eficiência</div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="mt-2 border border-sky-300 bg-sky-50/60 rounded-lg p-2.5 text-[11px]">
+            <div className="flex items-center justify-between text-[9px] uppercase font-bold text-sky-800 mb-1">
+              <span>Combustível &amp; Auditoria Financeira</span>
+              <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold ${
+                dia.tipoApuracao === 'Telemetria Real (ECU OBD2)'
+                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                  : 'bg-slate-200 text-slate-700'
+              }`}>
+                {dia.tipoApuracao || 'Estimativa Teórica (GPS)'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-1">
               <div>
-                Consumo: <b>{(dia.litrosConsumidos ?? (dia.metricasConsolidadas?.litrosConsumidos ?? 0)).toFixed(2)} L</b>
-                {' '}|{' '}
-                Custo Est.: <b className="text-emerald-700">R$ {(dia.custoTotalEstimado ?? (dia.metricasConsolidadas?.custoTotalEstimado ?? 0)).toFixed(2).replace('.', ',')}</b>
+                <div className="text-[9px] text-slate-500 uppercase font-semibold">Consumo Total</div>
+                <div className="text-sm font-black text-slate-800">
+                  {(dia.litrosFinais ?? dia.litrosConsumidos ?? 0).toFixed(2)} L
+                </div>
               </div>
-              <div className="text-[10px] text-slate-600">
-                (Base: {dia.consumoMedioKml ?? 12} km/L a R$ {(dia.precoCombustivelAtual ?? 5.89).toFixed(2).replace('.', ',')}/L)
+              <div>
+                <div className="text-[9px] text-slate-500 uppercase font-semibold">Média Efetiva</div>
+                <div className="text-sm font-black text-cyan-800">
+                  {(dia.mediaKmLFinal ?? dia.consumoMedioKml ?? 12).toFixed(1)} km/L
+                </div>
+              </div>
+              <div>
+                <div className="text-[9px] text-slate-500 uppercase font-semibold">Custo da Corrida</div>
+                <div className="text-sm font-black text-emerald-700">
+                  R$ {(dia.custoTotalCorrida ?? dia.custoTotalEstimado ?? 0).toFixed(2).replace('.', ',')}
+                </div>
+              </div>
+              <div>
+                <div className="text-[9px] text-slate-500 uppercase font-semibold">Preço do Litro</div>
+                <div className="text-xs font-bold text-slate-600 mt-0.5">
+                  Ref.: R$ {(dia.precoLitro ?? dia.precoCombustivelAtual ?? 5.89).toFixed(2).replace('.', ',')}/L
+                </div>
               </div>
             </div>
           </div>
@@ -1298,7 +1328,12 @@ export const HistoricoRotas: React.FC = () => {
       litrosConsumidos: metricas.litrosConsumidos,
       custoTotalEstimado: metricas.custoTotalEstimado,
       consumoMedioKml: metricas.consumoMedioKml,
-      precoCombustivelAtual: metricas.precoCombustivelAtual
+      precoCombustivelAtual: metricas.precoCombustivelAtual,
+      litrosFinais: metricas.litrosFinais,
+      mediaKmLFinal: metricas.mediaKmLFinal,
+      tipoApuracao: metricas.tipoApuracao,
+      custoTotalCorrida: metricas.custoTotalCorrida,
+      precoLitro: metricas.precoLitro
     };
   };
 
@@ -1310,7 +1345,12 @@ export const HistoricoRotas: React.FC = () => {
     tempoParadoMin,
     tempoSemSinalMin,
     litrosConsumidos,
-    custoTotalEstimado
+    custoTotalEstimado,
+    litrosFinais,
+    mediaKmLFinal,
+    tipoApuracao,
+    custoTotalCorrida,
+    precoLitro
   } = calcularResumo();
   const pontoAtual = historico[pontoIdx] || null;
   const veiculoAtual = veiculosDoTenant.find(v => String(v.id) === String(veiculoId));
@@ -1571,6 +1611,11 @@ export const HistoricoRotas: React.FC = () => {
           custoTotalEstimado: metricasDia.custoTotalEstimado,
           consumoMedioKml: metricasDia.consumoMedioKml,
           precoCombustivelAtual: metricasDia.precoCombustivelAtual,
+          litrosFinais: metricasDia.litrosFinais,
+          mediaKmLFinal: metricasDia.mediaKmLFinal,
+          tipoApuracao: metricasDia.tipoApuracao,
+          custoTotalCorrida: metricasDia.custoTotalCorrida,
+          precoLitro: metricasDia.precoLitro,
           metricasConsolidadas: {
             distanciaKm: distKm,
             tempoTransitoMin: transitoMin,
@@ -1961,17 +2006,26 @@ export const HistoricoRotas: React.FC = () => {
           <div className="text-[10px] text-slate-500 mt-1 truncate">Ociosidade em trajeto</div>
         </div>
 
-        {/* Litros Estimados */}
+        {/* Combustível Gasto */}
         <div className="bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800">
           <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
             <span className="flex items-center gap-1.5 font-semibold text-slate-300">
-              <Fuel className="w-4 h-4 text-cyan-400" /> Litros Estimados
+              <Fuel className="w-4 h-4 text-cyan-400" /> Combustível
+            </span>
+            <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
+              tipoApuracao === 'Telemetria Real (ECU OBD2)'
+                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                : 'bg-slate-800 text-slate-400 border border-slate-700'
+            }`}>
+              {tipoApuracao === 'Telemetria Real (ECU OBD2)' ? 'ECU' : 'Est.'}
             </span>
           </div>
           <div className="text-xl font-black font-mono text-cyan-400">
-            {(litrosConsumidos || 0).toFixed(2)} <span className="text-xs font-normal text-slate-400">L</span>
+            {(litrosFinais || litrosConsumidos || 0).toFixed(2)} <span className="text-xs font-normal text-slate-400">L</span>
           </div>
-          <div className="text-[10px] text-slate-500 mt-1 truncate">Média: {veiculoAtual?.consumo_medio_kml || 12} km/L</div>
+          <div className="text-[10px] text-slate-500 mt-1 truncate">
+            Média: {(mediaKmLFinal || veiculoAtual?.consumo_medio_kml || 12).toFixed(1)} km/L
+          </div>
         </div>
 
         {/* Custo Operacional */}
@@ -1982,9 +2036,11 @@ export const HistoricoRotas: React.FC = () => {
             </span>
           </div>
           <div className="text-xl font-black font-mono text-yellow-400">
-            R$ {(custoTotalEstimado || 0).toFixed(2).replace('.', ',')}
+            R$ {(custoTotalCorrida || custoTotalEstimado || 0).toFixed(2).replace('.', ',')}
           </div>
-          <div className="text-[10px] text-slate-500 mt-1 truncate">R$ {(veiculoAtual?.preco_combustivel_atual || 5.89).toFixed(2).replace('.', ',')}/L</div>
+          <div className="text-[10px] text-slate-500 mt-1 truncate">
+            Base R$ {(precoLitro || veiculoAtual?.preco_combustivel_atual || 5.89).toFixed(2).replace('.', ',')}/L
+          </div>
         </div>
 
         {/* Tempo sem Sinal */}

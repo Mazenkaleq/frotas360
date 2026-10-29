@@ -28,6 +28,7 @@ import {
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
+import { telemetriaService } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
@@ -182,6 +183,8 @@ export const CondutorPWA: React.FC = () => {
   const minTensaoRef = useRef<number | null>(null);
   const amostrasConsumoRef = useRef<number[]>([]);
   const picoVelocidadeRef = useRef<number>(0);
+  const litrosConsumidosSessaoRef = useRef<number>(0);
+  const ultimoConsumoTimestampRef = useRef<number>(Date.now());
 
   // Monitoramento autônomo de repouso prolongado (> 7 minutos parado e desligado)
   const inicioRepousoRef = useRef<number | null>(null);
@@ -662,6 +665,48 @@ export const CondutorPWA: React.FC = () => {
               const odoBase = Number(veiculoAtivo.odometro_km) || 0;
               const odoAtual = +(odoBase + distanciaTotalRef.current).toFixed(2);
 
+              // 1. Acúmulo de consumo real de combustível em litros segundo a segundo
+              const conexaoObdAtiva = obdLive.status === 'conectado_bluetooth' && obdLive.rpm > 0;
+              const intervaloSegundos = Math.max(0.5, Math.min(10, (agora - (ultimoConsumoTimestampRef.current || agora)) / 1000));
+              ultimoConsumoTimestampRef.current = agora;
+
+              if (conexaoObdAtiva) {
+                // Cálculo de consumo com base no MAF/L_h ou km/L instantâneo
+                const metricasEcu = telemetriaService.calcularMetricas({
+                  velocidade_kmh: velKmH,
+                  rpm: obdLive.rpm,
+                  temperatura_motor: obdLive.temperaturaMotor,
+                  tensao_bateria_v: obdLive.tensaoBateria,
+                  nivel_combustivel_pct: obdLive.nivelCombustivel,
+                  ignicao: 1,
+                  tipo_combustivel: veiculoAtivo.tipo_combustivel
+                });
+
+                if (metricasEcu.consumo_lh > 0) {
+                  const deltaLitros = (metricasEcu.consumo_lh / 3600) * intervaloSegundos;
+                  litrosConsumidosSessaoRef.current += deltaLitros;
+                } else if (metricasEcu.km_l > 0 && velKmH > 0) {
+                  const deltaLitros = (velKmH / metricasEcu.km_l) * (intervaloSegundos / 3600);
+                  litrosConsumidosSessaoRef.current += deltaLitros;
+                }
+              }
+
+              const consumoInstantaneo = (obdLive.maf && obdLive.maf > 0 && velKmH > 0)
+                ? Number((velKmH / ((obdLive.maf * 3600) / 10512)).toFixed(1))
+                : (velKmH >= 3.5 ? 12.0 : 0);
+              const litrosConsumidosSessao = litrosConsumidosSessaoRef.current;
+              const mediaRealSessaoKml = (distanciaTotalRef.current > 0 && litrosConsumidosSessao > 0)
+                ? Number((distanciaTotalRef.current / litrosConsumidosSessao).toFixed(1))
+                : null;
+
+              const dadosExtrasPayload = {
+                nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
+                consumo_instantaneo_kml: Number(consumoInstantaneo.toFixed(1)),
+                litros_consumidos_sessao: Number(litrosConsumidosSessao.toFixed(3)),
+                media_real_sessao_kml: mediaRealSessaoKml,
+                origem_consumo: conexaoObdAtiva ? 'obd2_ecu' : 'estimativa_gps'
+              };
+
               const resEnvio = await d1Api.enviarTelemetriaPosicao({
                 veiculo_id: veiculoAtivo.id,
                 tenant_id: tenantIdFinal,
@@ -679,6 +724,7 @@ export const CondutorPWA: React.FC = () => {
                 tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
                 nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
                 odometro_km: odoAtual,
+                dados_extras_json: dadosExtrasPayload,
                 status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
                 gravar_historico: deveGravarHistorico || isPrimeiroPonto
               });
@@ -734,6 +780,15 @@ export const CondutorPWA: React.FC = () => {
       const odoBaseHb = Number(veiculoAtivo.odometro_km) || 0;
       const odoAtualHb = +(odoBaseHb + distanciaTotalRef.current).toFixed(2);
 
+      const conexaoObdAtivaHb = obdLive.status === 'conectado_bluetooth' && obdLive.rpm > 0;
+      const consumoInstantaneoHb = (obdLive.maf && obdLive.maf > 0 && velKmH > 0)
+        ? Number((velKmH / ((obdLive.maf * 3600) / 10512)).toFixed(1))
+        : (velKmH >= 3.5 ? 12.0 : 0);
+      const litrosConsumidosHb = litrosConsumidosSessaoRef.current;
+      const mediaRealHb = (distanciaTotalRef.current > 0 && litrosConsumidosHb > 0)
+        ? Number((distanciaTotalRef.current / litrosConsumidosHb).toFixed(1))
+        : null;
+
       d1Api.enviarTelemetriaPosicao({
         veiculo_id: veiculoAtivo.id,
         tenant_id: tenantIdFinal,
@@ -751,6 +806,13 @@ export const CondutorPWA: React.FC = () => {
         tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
         nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
         odometro_km: odoAtualHb,
+        dados_extras_json: {
+          nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
+          consumo_instantaneo_kml: Number(consumoInstantaneoHb.toFixed(1)),
+          litros_consumidos_sessao: Number(litrosConsumidosHb.toFixed(3)),
+          media_real_sessao_kml: mediaRealHb,
+          origem_consumo: conexaoObdAtivaHb ? 'obd2_ecu' : 'estimativa_gps'
+        },
         status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
         gravar_historico: isPrimeiroPonto
       }).then((ok) => {
@@ -1234,7 +1296,8 @@ export const CondutorPWA: React.FC = () => {
       // Reset atômico de variáveis locais de corrida para iniciar limpa do zero
       setDistanciaTotal(0);
       distanciaTotalRef.current = 0;
-      distanciaTotalRef.current = 0;
+      litrosConsumidosSessaoRef.current = 0;
+      ultimoConsumoTimestampRef.current = Date.now();
       setTempoParado(0);
       setDuracaoTurno('00:00:00');
       setCoordenadasTrajeto([[lat, lng]]);
