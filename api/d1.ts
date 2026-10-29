@@ -54,9 +54,6 @@ export default async function handler(req: Request) {
     if (body.action === 'enviarTelemetriaPosicao') {
       const {
         veiculo_id,
-        tenant_id,
-        dispositivo_id,
-        device_uuid,
         sessao_id,
         motorista_id,
         latitude,
@@ -74,8 +71,23 @@ export default async function handler(req: Request) {
       const velFinal = Number(velocidade) < 3.5 ? 0 : Number(velocidade);
       const statusFinal = status_operacional || (velFinal >= 3.5 ? 'em_transito' : 'parado_ligado');
       const deveGravarHistorico = gravar_historico !== undefined ? Boolean(gravar_historico) : (velFinal >= 3.5);
-      const dispositivoFinal = String(dispositivo_id || device_uuid || 'app-condutor-apk');
 
+      // 1. Consulta o veículo para obter tenant_id e dispositivo_id cadastrados e válidos
+      let tenantIdReal = body.tenant_id;
+      let dispIdReal = body.dispositivo_id;
+
+      const infoVeiculo = await executarNoD1({
+        sql: 'SELECT tenant_id, dispositivo_id FROM veiculos WHERE id = ? LIMIT 1;',
+        params: [String(veiculo_id)]
+      });
+
+      if (infoVeiculo?.result?.[0]?.results?.[0]) {
+        const vRow = infoVeiculo.result[0].results[0];
+        tenantIdReal = vRow.tenant_id || tenantIdReal;
+        dispIdReal = vRow.dispositivo_id || dispIdReal;
+      }
+
+      // 2. Atualiza a tabela veiculos
       const sqlVeiculo = `
         UPDATE veiculos SET
           ultima_latitude = ?,
@@ -96,11 +108,11 @@ export default async function handler(req: Request) {
         Number(latitude),
         Number(longitude),
         velFinal,
-        Number(rpm || 0),
-        tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null,
-        temperatura_motor !== undefined && temperatura_motor !== null ? Number(temperatura_motor) : null,
-        Number(ignicao !== undefined ? ignicao : 1),
-        Number(rumo || 0),
+        Math.round(Number(rpm || 0)),
+        tensao_bateria !== undefined && tensao_bateria !== null ? Number(Number(tensao_bateria).toFixed(1)) : null,
+        temperatura_motor !== undefined && temperatura_motor !== null ? Math.round(Number(temperatura_motor)) : null,
+        Number(ignicao !== undefined ? ignicao : 1) ? 1 : 0,
+        Math.round(Number(rumo || 0)),
         statusFinal,
         motorista_id ? String(motorista_id) : null,
         String(veiculo_id)
@@ -110,7 +122,8 @@ export default async function handler(req: Request) {
         executarNoD1({ sql: sqlVeiculo, params: paramsVeiculo })
       ];
 
-      if (deveGravarHistorico) {
+      // 3. Insere em historico_posicoes respeitando estritamente as Foreign Keys e tipos do PRAGMA
+      if (deveGravarHistorico && tenantIdReal && dispIdReal) {
         const sqlHistorico = `
           INSERT INTO historico_posicoes (
             tenant_id,
@@ -131,7 +144,7 @@ export default async function handler(req: Request) {
             data_hora_servidor,
             sincronizado_em
           ) VALUES (
-            COALESCE(?, 'tenant-pmcv'),
+            ?,
             ?,
             ?,
             ?,
@@ -156,18 +169,18 @@ export default async function handler(req: Request) {
           : null;
 
         const paramsHistorico = [
-          tenant_id ? String(tenant_id) : 'tenant-pmcv',
+          String(tenantIdReal),
           String(veiculo_id),
-          dispositivoFinal,
+          String(dispIdReal),
           motorista_id ? String(motorista_id) : null,
           sessao_id ? String(sessao_id) : null,
           Number(latitude),
           Number(longitude),
           Number(velFinal || 0),
-          Number(rumo || 0),
-          Number(ignicao !== undefined ? ignicao : 1),
+          Math.round(Number(rumo || 0)),
+          Number(ignicao !== undefined ? ignicao : 1) ? 1 : 0,
           rpm !== undefined && rpm !== null ? Math.round(Number(rpm)) : null,
-          temperatura_motor !== undefined && temperatura_motor !== null ? Number(Number(temperatura_motor).toFixed(1)) : null,
+          temperatura_motor !== undefined && temperatura_motor !== null ? Math.round(Number(temperatura_motor)) : null,
           tensao_bateria !== undefined && tensao_bateria !== null ? Number(Number(tensao_bateria).toFixed(1)) : null,
           dadosExtras
         ];
