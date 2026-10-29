@@ -63,12 +63,41 @@ interface ParadaDetectada {
 
 /** Interpreta datas do D1 (SQLite 'YYYY-MM-DD HH:MM:SS' em UTC) e ISO 8601. */
 function parseTs(raw?: string | null): number {
-  if (!raw) return NaN;
+  if (!raw || typeof raw !== 'string') return NaN;
   let s = String(raw).trim();
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) s = s.replace(' ', 'T') + 'Z';
-  else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) s += 'Z';
-  return new Date(s).getTime();
+  else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s) && !s.endsWith('Z')) s += 'Z';
+  const val = new Date(s).getTime();
+  return isNaN(val) ? NaN : val;
 }
+
+// Extrai hora e minuto com segurança máxima de qualquer string ISO ou SQLite
+const extrairHoraMinutoSeguro = (dataStr: any, fallback: string = '00:00'): string => {
+  if (!dataStr || typeof dataStr !== 'string') return fallback;
+  try {
+    // Formato SQLite '2026-10-29 12:25:16'
+    if (dataStr.includes(' ')) {
+      const horaParte = dataStr.split(' ')[1];
+      if (horaParte && horaParte.length >= 5) {
+        return horaParte.substring(0, 5);
+      }
+    }
+    // Formato ISO '2026-10-29T12:25:16.000Z'
+    if (dataStr.includes('T')) {
+      const horaParte = dataStr.split('T')[1];
+      if (horaParte && horaParte.length >= 5) {
+        return horaParte.substring(0, 5);
+      }
+    }
+    const d = new Date(dataStr);
+    if (!isNaN(d.getTime())) {
+      return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    }
+  } catch (e) {
+    // Silencia qualquer exceção de parsing
+  }
+  return fallback;
+};
 
 const chaveCoord = (lat: number, lng: number) => `${lat.toFixed(4)},${lng.toFixed(4)}`;
 
@@ -1874,18 +1903,21 @@ export const HistoricoRotas: React.FC = () => {
                   <option value="todas">Todas as Corridas do Dia ({sessoes.length})</option>
                   {sessoes.map((s, idx) => {
                     const numCorrida = String(sessoes.length - idx).padStart(2, '0');
-                    const dataHoraIni = String(s?.iniciado_em || '');
-                    const iniHora = dataHoraIni ? new Date(dataHoraIni).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '00:00';
-                    const dataHoraFim = String(s?.finalizado_em || '');
-                    const fimHora = dataHoraFim
-                      ? new Date(dataHoraFim).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+                    const iniHora = extrairHoraMinutoSeguro(s?.iniciado_em, '00:00');
+                    const fimHora = s?.finalizado_em 
+                      ? extrairHoraMinutoSeguro(s?.finalizado_em, 'em andamento')
                       : 'em andamento';
                     const distKm = s?.distancia_km ? `${Number(s.distancia_km).toFixed(1)} km` : '';
                     const infoDist = distKm ? ` (${distKm})` : '';
-                    const condutorNome = s?.motorista_nome ? ` • ${safeSplit(s.motorista_nome, ' ')[0] || ''}` : '';
+                    
+                    let primeiroNomeMotorista = '';
+                    if (s?.motorista_nome && typeof s.motorista_nome === 'string') {
+                      primeiroNomeMotorista = ` • ${s.motorista_nome.trim().split(' ')[0] || ''}`;
+                    }
+
                     return (
-                      <option key={String(s?.id || idx)} value={String(s?.id || '')}>
-                        Corrida {numCorrida} - {iniHora} até {fimHora}{infoDist}{condutorNome}
+                      <option key={String(s?.id || `corrida-${idx}`)} value={String(s?.id || '')}>
+                        Corrida {numCorrida} - {iniHora} até {fimHora}{infoDist}{primeiroNomeMotorista}
                       </option>
                     );
                   })}
