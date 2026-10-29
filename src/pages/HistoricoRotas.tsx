@@ -425,14 +425,19 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
       });
 
     const enquadrar = () => {
+      if (!map) return;
       map.invalidateSize();
       if (coords.length > 0) map.fitBounds(L.latLngBounds(coords), { padding: [25, 25], maxZoom: 16 });
       else map.setView([-14.235, -51.925], 4);
     };
     enquadrar();
-    const t = setTimeout(enquadrar, 300);
+    let montado = true;
+    const t = setTimeout(() => {
+      if (montado) enquadrar();
+    }, 300);
     window.addEventListener('beforeprint', enquadrar);
     return () => {
+      montado = false;
       clearTimeout(t);
       window.removeEventListener('beforeprint', enquadrar);
       map.remove();
@@ -1107,11 +1112,16 @@ const HistoricoRotas: React.FC = () => {
     routeLayerGroupRef.current = L.layerGroup().addTo(map);
     paradasLayerRef.current = L.layerGroup().addTo(map);
 
-    setTimeout(() => {
-      map.invalidateSize();
+    let montado = true;
+    const t = setTimeout(() => {
+      if (montado && mapInstanceRef.current) {
+        mapInstanceRef.current.invalidateSize();
+      }
     }, 250);
 
     return () => {
+      montado = false;
+      clearTimeout(t);
       map.remove();
       mapInstanceRef.current = null;
     };
@@ -1301,9 +1311,9 @@ const HistoricoRotas: React.FC = () => {
           map.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
         }
 
-        setTimeout(() => {
-          map.invalidateSize();
-        }, 200);
+        if (!cancelado && mapInstanceRef.current) {
+          mapInstanceRef.current.invalidateSize();
+        }
       } catch (err) {
         console.warn('[HistoricoRotas] Erro ao renderizar rota com OSRM:', err);
       }
@@ -1564,9 +1574,9 @@ const HistoricoRotas: React.FC = () => {
         // Paradas do dia
         const paradasDia = detectarParadas(ptsDia);
 
-        // Geocodificação reversa de origem e destino
-        let origemStr = 'Localização de saída';
-        let destinoStr = 'Localização de chegada';
+        // Geocodificação reversa de origem e destino (executada estritamente sob demanda no Dossiê)
+        let origemStr = sessDia[0]?.origem_nome || 'Localização de saída';
+        let destinoStr = sessDia[0]?.destino_nome || 'Localização de chegada';
 
         if (ptsDia.length > 0) {
           const la = Number(ptsDia[0].latitude);
@@ -1575,11 +1585,13 @@ const HistoricoRotas: React.FC = () => {
           if (c) {
             origemStr = c;
           } else {
-            origemStr = await resolverNomeRua(la, lo);
-            setEnderecos(prev => ({ ...prev, [chaveCoord(la, lo)]: origemStr }));
+            try {
+              origemStr = await resolverNomeRua(la, lo);
+              setEnderecos(prev => ({ ...prev, [chaveCoord(la, lo)]: origemStr }));
+            } catch (e) {
+              origemStr = `${la.toFixed(4)}, ${lo.toFixed(4)}`;
+            }
           }
-        } else if (sessDia[0]?.origem_nome) {
-          origemStr = sessDia[0].origem_nome;
         }
 
         if (ptsDia.length > 1) {
@@ -1589,12 +1601,13 @@ const HistoricoRotas: React.FC = () => {
           if (c) {
             destinoStr = c;
           } else {
-            await new Promise(r => setTimeout(r, 600));
-            destinoStr = await resolverNomeRua(la, lo);
-            setEnderecos(prev => ({ ...prev, [chaveCoord(la, lo)]: destinoStr }));
+            try {
+              destinoStr = await resolverNomeRua(la, lo);
+              setEnderecos(prev => ({ ...prev, [chaveCoord(la, lo)]: destinoStr }));
+            } catch (e) {
+              destinoStr = `${la.toFixed(4)}, ${lo.toFixed(4)}`;
+            }
           }
-        } else if (sessDia[0]?.destino_nome) {
-          destinoStr = sessDia[0].destino_nome;
         }
 
         // Métricas auditadas do dia
