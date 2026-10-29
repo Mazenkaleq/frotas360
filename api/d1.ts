@@ -72,22 +72,37 @@ export default async function handler(req: Request) {
       const statusFinal = status_operacional || (velFinal >= 3.5 ? 'em_transito' : 'parado_ligado');
       const deveGravarHistorico = gravar_historico !== undefined ? Boolean(gravar_historico) : (velFinal >= 3.5);
 
-      // 1. Assegura que o dispositivo do veículo existe em dispositivos_rastreador para satisfazer a FK
+      // 1. Assegura que o dispositivo do veículo existe em dispositivos_rastreador para satisfazer a FK (com modelo_aparelho NOT NULL)
       await executarNoD1({
         sql: `
-          INSERT INTO dispositivos_rastreador (id, tenant_id, veiculo_id, imei, modelo_hardware, status, status_conexao, criado_em)
+          INSERT INTO dispositivos_rastreador (
+            id,
+            tenant_id,
+            veiculo_id,
+            imei,
+            modelo_aparelho,
+            modelo_hardware,
+            tipo_fonte,
+            status,
+            status_conexao,
+            criado_em
+          )
           SELECT 
             v.dispositivo_id,
             v.tenant_id,
             v.id,
             COALESCE('IMEI-' || substr(v.id, 1, 8), 'IMEI-OBD-01'),
-            'OBD2 Bluetooth',
+            'OBD2 Bluetooth SPP',
+            'ELM327 Dual Board',
+            'obd2',
             'ativo',
             'online',
             datetime('now')
           FROM veiculos v
           WHERE v.id = ? AND v.dispositivo_id IS NOT NULL
-          ON CONFLICT(id) DO NOTHING;
+          ON CONFLICT(id) DO UPDATE SET
+            status_conexao = 'online',
+            ultima_comunicacao = datetime('now');
         `,
         params: [String(veiculo_id)]
       });
