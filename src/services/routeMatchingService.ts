@@ -11,6 +11,20 @@ export const formatarNumeroSeguro = (valor: any, casas: number = 2, fallback: st
   });
 };
 
+export const extrairDataSegura = (dataStr: any): string => {
+  if (!dataStr || typeof dataStr !== 'string') {
+    return new Date().toISOString().split('T')[0];
+  }
+  // Suporta formatos ISO '2026-10-29T12:00:00' e SQLite '2026-10-29 12:00:00'
+  if (dataStr.includes('T')) {
+    return dataStr.split('T')[0];
+  }
+  if (dataStr.includes(' ')) {
+    return dataStr.split(' ')[0];
+  }
+  return dataStr.substring(0, 10);
+};
+
 export interface RouteSegment {
   tipo: 'rua' | 'original' | 'fraco';
   coordenadas: [number, number][]; // [lat, lng] para o Leaflet

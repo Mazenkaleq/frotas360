@@ -36,7 +36,7 @@ import { useStore } from '../store/useStore';
 import { HistoricoPosicao, RelatorioSessao, MetricasConsolidadasViagem, STATUS_ROTULOS } from '../types';
 import { d1Api } from '../services/d1Api';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
-import { RouteMatchingService, formatarNumeroSeguro } from '../services/routeMatchingService';
+import { RouteMatchingService, formatarNumeroSeguro, extrairDataSegura } from '../services/routeMatchingService';
 import { SnapToRoadService } from '../services/snapToRoadService';
 
 // ============================================================================
@@ -746,10 +746,14 @@ export const HistoricoRotas: React.FC = () => {
 
   // Utilitários de manipulação de data local YYYY-MM-DD
   const formatYmd = (d: Date) => {
-    const ano = d.getFullYear();
-    const mes = String(d.getMonth() + 1).padStart(2, '0');
-    const dia = String(d.getDate()).padStart(2, '0');
-    return `${ano}-${mes}-${dia}`;
+    try {
+      const ano = d.getFullYear();
+      const mes = String(d.getMonth() + 1).padStart(2, '0');
+      const dia = String(d.getDate()).padStart(2, '0');
+      return `${ano}-${mes}-${dia}`;
+    } catch (e) {
+      return extrairDataSegura(new Date().toISOString());
+    }
   };
 
   const aplicarFiltroRapido = (tipo: 'hoje' | 'ontem' | '7dias' | 'mes') => {
@@ -840,14 +844,17 @@ export const HistoricoRotas: React.FC = () => {
         const motoristaNome = (pts.find(p => (p as any).motorista_nome) as any)?.motorista_nome || veiculoAtual?.motorista?.nome || 'Condutor Operacional';
         const motoristaId = pts.find(p => p.motorista_id)?.motorista_id || veiculoAtual?.motorista_id || '';
 
+        const dataIniStr = String(pIni?.data_hora_gps || pIni?.data_hora || (pIni as any)?.data_hora_servidor || '');
+        const dataFimStr = String(pFim?.data_hora_gps || pFim?.data_hora || (pFim as any)?.data_hora_servidor || '');
+
         corridasDerivadas.push({
           id: sid,
           tenant_id: veiculoAtual?.tenant_id || '',
           veiculo_id: veiculoId,
           motorista_id: motoristaId as any,
           motorista_nome: motoristaNome,
-          iniciado_em: pIni.data_hora_gps || pIni.data_hora || '',
-          finalizado_em: pts.length > 1 ? (pFim.data_hora_gps || pFim.data_hora || '') : null,
+          iniciado_em: dataIniStr,
+          finalizado_em: pts.length > 1 ? dataFimStr : null,
           status: 'finalizado',
           distancia_km: Number(distKm.toFixed(2)),
           origem_nome: `Ponto Inicial (${Number(pIni.latitude).toFixed(4)}, ${Number(pIni.longitude).toFixed(4)})`,
@@ -895,6 +902,8 @@ export const HistoricoRotas: React.FC = () => {
         const pseudoId = `trecho_${gIdx + 1}_${pIni.id || iDateHash(pIni.data_hora_gps || pIni.data_hora)}`;
         const motoristaNome = (pts.find(p => (p as any).motorista_nome) as any)?.motorista_nome || veiculoAtual?.motorista?.nome || 'Condutor Operacional';
         const motoristaId = pts.find(p => p.motorista_id)?.motorista_id || veiculoAtual?.motorista_id || '';
+        const dataIniStr = String(pIni?.data_hora_gps || pIni?.data_hora || (pIni as any)?.data_hora_servidor || '');
+        const dataFimStr = String(pFim?.data_hora_gps || pFim?.data_hora || (pFim as any)?.data_hora_servidor || '');
 
         corridasDerivadas.push({
           id: pseudoId,
@@ -902,8 +911,8 @@ export const HistoricoRotas: React.FC = () => {
           veiculo_id: veiculoId,
           motorista_id: motoristaId as any,
           motorista_nome: motoristaNome,
-          iniciado_em: pIni.data_hora_gps || pIni.data_hora || '',
-          finalizado_em: pFim.data_hora_gps || pFim.data_hora || '',
+          iniciado_em: dataIniStr,
+          finalizado_em: dataFimStr,
           status: 'finalizado',
           distancia_km: Number(distKm.toFixed(2)),
           origem_nome: `Partida (${Number(pIni.latitude).toFixed(4)}, ${Number(pIni.longitude).toFixed(4)})`,
@@ -1309,6 +1318,10 @@ export const HistoricoRotas: React.FC = () => {
     // Métricas Auditadas via RouteMatchingService
     const metricas = RouteMatchingService.calcularMetricasAuditoria(historico, veiculoAtual);
 
+    const distanciaTotal = Number(metricas?.distanciaKm || 0);
+    const litrosGastos = Number(metricas?.litrosFinais ?? metricas?.litrosConsumidos ?? 0);
+    const custoGasto = Number(metricas?.custoTotalCorrida ?? metricas?.custoTotalEstimado ?? 0);
+
     // Velocidade Máxima Auditada (km/h) filtrando saltos absurdos e ruídos de GPS
     const velocidadeMaxima = RouteMatchingService.calcularVelocidadeMaximaFiltrada(historico);
 
@@ -1317,8 +1330,8 @@ export const HistoricoRotas: React.FC = () => {
     if (historico.length > 1) {
       const primeiro = historico[0];
       const ultimo = historico[historico.length - 1];
-      const t1 = parseTs(primeiro.data_hora_gps || primeiro.data_hora);
-      const t2 = parseTs(ultimo.data_hora_gps || ultimo.data_hora);
+      const t1 = parseTs(primeiro?.data_hora_gps || primeiro?.data_hora || (primeiro as any)?.data_hora_servidor);
+      const t2 = parseTs(ultimo?.data_hora_gps || ultimo?.data_hora || (ultimo as any)?.data_hora_servidor);
 
       if (!isNaN(t1) && !isNaN(t2) && t2 >= t1) {
         const diffMs = t2 - t1;
@@ -1330,21 +1343,21 @@ export const HistoricoRotas: React.FC = () => {
     }
 
     return {
-      distanciaKm: metricas.distanciaKm,
+      distanciaKm: distanciaTotal,
       velocidadeMaxima,
       duracaoTurno,
-      tempoTransitoMin: metricas.tempoTransitoMin,
-      tempoParadoMin: metricas.tempoParadoMin,
-      tempoSemSinalMin: metricas.tempoSemSinalMin,
-      litrosConsumidos: metricas.litrosConsumidos,
-      custoTotalEstimado: metricas.custoTotalEstimado,
-      consumoMedioKml: metricas.consumoMedioKml,
-      precoCombustivelAtual: metricas.precoCombustivelAtual,
-      litrosFinais: metricas.litrosFinais,
-      mediaKmLFinal: metricas.mediaKmLFinal,
-      tipoApuracao: metricas.tipoApuracao,
-      custoTotalCorrida: metricas.custoTotalCorrida,
-      precoLitro: metricas.precoLitro
+      tempoTransitoMin: metricas?.tempoTransitoMin || 0,
+      tempoParadoMin: metricas?.tempoParadoMin || 0,
+      tempoSemSinalMin: metricas?.tempoSemSinalMin || 0,
+      litrosConsumidos: litrosGastos,
+      custoTotalEstimado: custoGasto,
+      consumoMedioKml: metricas?.consumoMedioKml || 12,
+      precoCombustivelAtual: metricas?.precoCombustivelAtual || 5.89,
+      litrosFinais: litrosGastos,
+      mediaKmLFinal: metricas?.mediaKmLFinal || 12,
+      tipoApuracao: metricas?.tipoApuracao || 'Estimativa Teórica (GPS)',
+      custoTotalCorrida: custoGasto,
+      precoLitro: metricas?.precoLitro || 5.89
     };
   };
 
@@ -1470,16 +1483,16 @@ export const HistoricoRotas: React.FC = () => {
         : sessoes;
 
       pontosParaDossie.forEach(p => {
-        const raw = p.data_hora_gps || p.data_hora;
+        const raw = p?.data_hora_gps || p?.data_hora || (p as any)?.data_hora_servidor || (p as any)?.criado_em;
         if (!raw) return;
-        const dStr = String(raw).substring(0, 10);
+        const dStr = extrairDataSegura(String(raw));
         if (!mapaDias[dStr]) mapaDias[dStr] = { pontos: [], sessoes: [] };
         mapaDias[dStr].pontos.push(p);
       });
 
       sessoesParaDossie.forEach(s => {
         if (!s.iniciado_em) return;
-        const dStr = String(s.iniciado_em).substring(0, 10);
+        const dStr = extrairDataSegura(String(s.iniciado_em));
         if (!mapaDias[dStr]) mapaDias[dStr] = { pontos: [], sessoes: [] };
         mapaDias[dStr].sessoes.push(s);
       });
@@ -1583,7 +1596,7 @@ export const HistoricoRotas: React.FC = () => {
 
         const dadosCondutor = recuperarDadosCondutor(ptsDia, sessDia);
 
-        const partesData = (dYmd || '').split('-');
+        const partesData = (extrairDataSegura(dYmd) || '').split('-');
         const dataExtenso = partesData.length === 3 
           ? `${partesData[2]}/${partesData[1]}/${partesData[0]}` 
           : dYmd;
@@ -1863,15 +1876,17 @@ export const HistoricoRotas: React.FC = () => {
                   <option value="todas">Todas as Corridas do Dia ({sessoes.length})</option>
                   {sessoes.map((s, idx) => {
                     const numCorrida = String(sessoes.length - idx).padStart(2, '0');
-                    const iniHora = new Date(s.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-                    const fimHora = s.finalizado_em 
-                      ? new Date(s.finalizado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+                    const dataHoraIni = String(s?.iniciado_em || '');
+                    const iniHora = dataHoraIni ? new Date(dataHoraIni).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '00:00';
+                    const dataHoraFim = String(s?.finalizado_em || '');
+                    const fimHora = dataHoraFim
+                      ? new Date(dataHoraFim).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
                       : 'em andamento';
-                    const distKm = s.distancia_km ? `${Number(s.distancia_km).toFixed(1)} km` : '';
+                    const distKm = s?.distancia_km ? `${Number(s.distancia_km).toFixed(1)} km` : '';
                     const infoDist = distKm ? ` (${distKm})` : '';
-                    const condutorNome = s.motorista_nome ? ` • ${(s.motorista_nome || '').split(' ')[0]}` : '';
+                    const condutorNome = s?.motorista_nome ? ` • ${(String(s.motorista_nome) || '').split(' ')[0] || ''}` : '';
                     return (
-                      <option key={String(s.id)} value={String(s.id)}>
+                      <option key={String(s?.id || idx)} value={String(s?.id || '')}>
                         Corrida {numCorrida} - {iniHora} até {fimHora}{infoDist}{condutorNome}
                       </option>
                     );
@@ -2203,9 +2218,9 @@ export const HistoricoRotas: React.FC = () => {
               className="w-full accent-sky-500 cursor-pointer h-2 bg-slate-800 rounded-lg"
             />
             <div className="flex justify-between text-[11px] font-mono text-slate-400">
-              <span>Início: {historico[0]?.data_hora_gps || historico[0]?.data_hora}</span>
-              <span>Momento Atual: <strong className="text-sky-400">{pontoAtual?.data_hora_gps || pontoAtual?.data_hora}</strong></span>
-              <span>Término: {historico[historico.length - 1]?.data_hora_gps || historico[historico.length - 1]?.data_hora}</span>
+              <span>Início: {historico[0]?.data_hora_gps || historico[0]?.data_hora || (historico[0] as any)?.data_hora_servidor || '—'}</span>
+              <span>Momento Atual: <strong className="text-sky-400">{pontoAtual?.data_hora_gps || pontoAtual?.data_hora || (pontoAtual as any)?.data_hora_servidor || '—'}</strong></span>
+              <span>Término: {historico[historico.length - 1]?.data_hora_gps || historico[historico.length - 1]?.data_hora || (historico[historico.length - 1] as any)?.data_hora_servidor || '—'}</span>
             </div>
           </div>
         </div>
@@ -2254,7 +2269,7 @@ export const HistoricoRotas: React.FC = () => {
               </span>
             </div>
             <div className="text-sm font-bold font-mono text-white pt-1">
-              {(pontoAtual.data_hora_gps || pontoAtual.data_hora || '').substring(11, 19) || 'N/D'}
+              {(pontoAtual.data_hora_gps || pontoAtual.data_hora || (pontoAtual as any)?.data_hora_servidor || '').substring(11, 19) || 'N/D'}
             </div>
           </div>
         </div>
