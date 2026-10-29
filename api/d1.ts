@@ -111,11 +111,8 @@ export default async function handler(req: Request) {
       ];
 
       if (deveGravarHistorico) {
-        const pontoId = body.ponto_id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`);
-
         const sqlHistorico = `
           INSERT INTO historico_posicoes (
-            id,
             tenant_id,
             veiculo_id,
             dispositivo_id,
@@ -134,7 +131,6 @@ export default async function handler(req: Request) {
             data_hora_servidor,
             sincronizado_em
           ) VALUES (
-            ?,
             COALESCE(?, 'tenant-pmcv'),
             ?,
             ?,
@@ -160,7 +156,6 @@ export default async function handler(req: Request) {
           : null;
 
         const paramsHistorico = [
-          String(pontoId),
           tenant_id ? String(tenant_id) : 'tenant-pmcv',
           String(veiculo_id),
           dispositivoFinal,
@@ -168,12 +163,12 @@ export default async function handler(req: Request) {
           sessao_id ? String(sessao_id) : null,
           Number(latitude),
           Number(longitude),
-          velFinal,
+          Number(velFinal || 0),
           Number(rumo || 0),
           Number(ignicao !== undefined ? ignicao : 1),
-          rpm !== undefined && rpm !== null ? Number(rpm) : null,
-          temperatura_motor !== undefined && temperatura_motor !== null ? Number(temperatura_motor) : null,
-          tensao_bateria !== undefined && tensao_bateria !== null ? Number(tensao_bateria) : null,
+          rpm !== undefined && rpm !== null ? Math.round(Number(rpm)) : null,
+          temperatura_motor !== undefined && temperatura_motor !== null ? Number(Number(temperatura_motor).toFixed(1)) : null,
+          tensao_bateria !== undefined && tensao_bateria !== null ? Number(Number(tensao_bateria).toFixed(1)) : null,
           dadosExtras
         ];
 
