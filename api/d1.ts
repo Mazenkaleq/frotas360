@@ -55,7 +55,10 @@ export default async function handler(req: Request) {
       const migracoes = [
         "ALTER TABLE veiculos ADD COLUMN tipo_combustivel TEXT DEFAULT 'gasolina';",
         "ALTER TABLE veiculos ADD COLUMN consumo_medio_kml REAL DEFAULT 12.0;",
-        "ALTER TABLE veiculos ADD COLUMN preco_combustivel_atual REAL DEFAULT 5.89;"
+        "ALTER TABLE veiculos ADD COLUMN preco_combustivel_atual REAL DEFAULT 5.89;",
+        "ALTER TABLE tenants ADD COLUMN tempo_min_parada_min INTEGER DEFAULT 3;",
+        "ALTER TABLE tenants ADD COLUMN raio_parada_metros INTEGER DEFAULT 25;",
+        "ALTER TABLE tenants ADD COLUMN velocidade_parado_kmh REAL DEFAULT 2.0;"
       ];
 
       const resMigracoes = [];

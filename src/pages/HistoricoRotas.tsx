@@ -115,11 +115,16 @@ function fmtHora(ms: number): string {
 }
 
 /**
- * Identifica paradas: sequência de pontos com velocidade < 2 km/h dentro de 25 m do ponto âncora
- * por pelo menos 3 minutos. Também considera lacunas ≥ 3 min entre pontos consecutivos no mesmo raio
+ * Identifica paradas: sequência de pontos com velocidade abaixo da velocidade de corte dentro do raio da parada
+ * por pelo menos o tempo mínimo parametrizado. Também considera lacunas entre pontos consecutivos no mesmo raio
  * (o PWA não grava histórico com o carro parado, então a parada aparece como um intervalo sem pontos).
  */
-function detectarParadas(pontos: HistoricoPosicao[]): ParadaDetectada[] {
+function detectarParadas(
+  pontos: HistoricoPosicao[],
+  raioMetros: number = 25,
+  tempoMinMs: number = 180000,
+  velCorteKmh: number = 2.0
+): ParadaDetectada[] {
   if (!Array.isArray(pontos) || pontos.length < 2) return [];
   const n = pontos.length;
   const t = pontos.map(p => {
@@ -135,13 +140,13 @@ function detectarParadas(pontos: HistoricoPosicao[]): ParadaDetectada[] {
 
   let i = 0;
   while (i < n) {
-    if (!isNaN(t[i]) && (Number(pontos[i].velocidade) || 0) < VEL_PARADO_KMH) {
+    if (!isNaN(t[i]) && (Number(pontos[i].velocidade) || 0) < velCorteKmh) {
       let j = i;
       while (
         j + 1 < n &&
         !isNaN(t[j + 1]) &&
-        (Number(pontos[j + 1].velocidade) || 0) < VEL_PARADO_KMH &&
-        dist(i, j + 1) <= RAIO_PARADA_METROS
+        (Number(pontos[j + 1].velocidade) || 0) < velCorteKmh &&
+        dist(i, j + 1) <= raioMetros
       ) j++;
       cands.push({ ini: t[i], fim: t[j], lat: lat[i], lng: lng[i], i0: i, i1: j });
       i = j + 1;
@@ -152,7 +157,7 @@ function detectarParadas(pontos: HistoricoPosicao[]): ParadaDetectada[] {
 
   for (let k = 0; k < n - 1; k++) {
     const dt = t[k + 1] - t[k];
-    if (!isNaN(dt) && dt >= PARADA_MIN_MS && dist(k, k + 1) <= RAIO_PARADA_METROS) {
+    if (!isNaN(dt) && dt >= tempoMinMs && dist(k, k + 1) <= raioMetros) {
       cands.push({ ini: t[k], fim: t[k + 1], lat: lat[k], lng: lng[k], i0: k, i1: k + 1 });
     }
   }
@@ -164,7 +169,7 @@ function detectarParadas(pontos: HistoricoPosicao[]): ParadaDetectada[] {
     if (
       ult &&
       c.ini <= ult.fim + 1000 &&
-      calcularDistanciaMetros(ult.lat, ult.lng, c.lat, c.lng) <= RAIO_PARADA_METROS
+      calcularDistanciaMetros(ult.lat, ult.lng, c.lat, c.lng) <= raioMetros
     ) {
       ult.fim = Math.max(ult.fim, c.fim);
       ult.i1 = Math.max(ult.i1, c.i1);
@@ -175,7 +180,7 @@ function detectarParadas(pontos: HistoricoPosicao[]): ParadaDetectada[] {
 
   let numero = 0;
   return merged
-    .filter(c => c.fim - c.ini >= PARADA_MIN_MS)
+    .filter(c => c.fim - c.ini >= tempoMinMs)
     .map(c => {
       const tipo: ParadaDetectada['tipo'] =
         c.i0 === 0 ? 'partida' : c.i1 === n - 1 ? 'destino' : 'intermediaria';
@@ -300,6 +305,9 @@ interface DossieDadosDia {
   };
   historico: HistoricoPosicao[];
   paradas: (ParadaDetectada & { endereco: string })[];
+  tempoMinParadaMin?: number;
+  raioParadaMetros?: number;
+  velocidadeParadoKmh?: number;
 }
 
 const CSS_IMPRESSAO = `
@@ -585,9 +593,13 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
 
         {/* 6. Relatório cronológico das paradas */}
         <section className="dossie-bloco">
-          <h2 className={tituloSecao}>Relatório Cronológico das Paradas (≥ 3 min em até {RAIO_PARADA_METROS} m)</h2>
+          <h2 className={tituloSecao}>
+            Relatório Cronológico das Paradas (≥ {dia.tempoMinParadaMin || 3} min em até {dia.raioParadaMetros || 25} m)
+          </h2>
           {dia.paradas.length === 0 ? (
-            <div className="text-[11px] text-slate-600 italic">Nenhuma parada igual ou superior a 3 minutos identificada neste dia.</div>
+            <div className="text-[11px] text-slate-600 italic">
+              Nenhuma parada igual ou superior a {dia.tempoMinParadaMin || 3} minutos identificada neste dia.
+            </div>
           ) : (
             <table className="w-full text-[11px] border-collapse">
               <thead>
@@ -1340,6 +1352,21 @@ const HistoricoRotas: React.FC = () => {
     ? sessoes.find(s => String(s.id) === String(sessaoSelecionadaId)) || null
     : null;
 
+  // Parâmetros de Parada e Ociosidade customizados por Tenant
+  const tempoMinParadaMs = Math.max(1, Number(tenantAtual?.tempo_min_parada_min || 3)) * 60000;
+  const raioParadaMetros = Math.max(5, Number(tenantAtual?.raio_parada_metros || 25));
+  const velParadoCorte = Math.max(0.5, Number(tenantAtual?.velocidade_parado_kmh || 2.0));
+
+  const paradasBase = useMemo(() => {
+    if (!Array.isArray(historico) || historico.length === 0) return [];
+    try {
+      return detectarParadas(historico, raioParadaMetros, tempoMinParadaMs, velParadoCorte);
+    } catch (e) {
+      console.warn('[HistoricoRotas] Erro ao detectar paradas:', e);
+      return [];
+    }
+  }, [historico, raioParadaMetros, tempoMinParadaMs, velParadoCorte]);
+
   // Cálculo síncrono e direto de métricas e combustível protegido contra TDZ
   const resumoCorrida = useMemo(() => {
     if (!Array.isArray(historico) || historico.length === 0) {
@@ -1418,12 +1445,15 @@ const HistoricoRotas: React.FC = () => {
 
     const custoTotal = Number((litrosTotal * precoLitro).toFixed(2));
 
+    // Soma precisa do tempo total parado de acordo com as paradas detectadas
+    const tempoParadoTotalMin = paradasBase.reduce((acc, p) => acc + (p.duracaoMin || 0), 0);
+
     return {
       distanciaKm: distKm,
       velocidadeMaxima: Math.round(vMax),
       duracaoTurno,
       tempoTransitoMin: Math.max(1, Math.round(historico.length * 0.2)),
-      tempoParadoMin: 0,
+      tempoParadoMin: Math.round(tempoParadoTotalMin),
       tempoSemSinalMin: 0,
       litrosGastos: litrosTotal,
       custoGasto: custoTotal,
@@ -1431,7 +1461,7 @@ const HistoricoRotas: React.FC = () => {
       precoLitro: precoLitro,
       tipoApuracao: tipoApuracao
     };
-  }, [historico, veiculoAtual]);
+  }, [historico, veiculoAtual, paradasBase]);
 
   const {
     distanciaKm,
@@ -1445,16 +1475,6 @@ const HistoricoRotas: React.FC = () => {
     tipoApuracao
   } = resumoCorrida;
   const pontoAtual = historico[pontoIdx] || null;
-
-  const paradasBase = useMemo(() => {
-    if (!Array.isArray(historico) || historico.length === 0) return [];
-    try {
-      return detectarParadas(historico);
-    } catch (e) {
-      console.warn('[HistoricoRotas] Erro ao detectar paradas:', e);
-      return [];
-    }
-  }, [historico]);
 
   // Marcadores amarelos numerados das paradas intermediárias no mapa principal
   useEffect(() => {
@@ -1595,8 +1615,8 @@ const HistoricoRotas: React.FC = () => {
         // Ordena pontos do dia cronologicamente
         ptsDia.sort((a, b) => parseTs(a.data_hora_gps || a.data_hora) - parseTs(b.data_hora_gps || b.data_hora));
 
-        // Paradas do dia
-        const paradasDia = detectarParadas(ptsDia);
+        // Paradas do dia utilizando parametrização do tenant
+        const paradasDia = detectarParadas(ptsDia, raioParadaMetros, tempoMinParadaMs, velParadoCorte);
 
         // Geocodificação reversa de origem e destino (executada estritamente sob demanda no Dossiê)
         let origemStr = sessDia[0]?.origem_nome || 'Localização de saída';
@@ -1746,6 +1766,9 @@ const HistoricoRotas: React.FC = () => {
             superaquecimento
           },
           historico: ptsDia,
+          tempoMinParadaMin: Math.round(tempoMinParadaMs / 60000),
+          raioParadaMetros: raioParadaMetros,
+          velocidadeParadoKmh: velParadoCorte,
           paradas: paradasDia.map(p => ({
             ...p,
             endereco: enderecos[chaveCoord(p.lat, p.lng)] || `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`

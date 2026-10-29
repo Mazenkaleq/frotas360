@@ -37,6 +37,9 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
   const [tipoConta, setTipoConta] = useState<TipoContaTenant>('governo');
   const [plano, setPlano] = useState('enterprise');
   const [limiteVeiculos, setLimiteVeiculos] = useState<number>(30);
+  const [tempoMinParadaMin, setTempoMinParadaMin] = useState<number>(3);
+  const [raioParadaMetros, setRaioParadaMetros] = useState<number>(25);
+  const [velocidadeParadoKmh, setVelocidadeParadoKmh] = useState<number>(2.0);
   const [status, setStatus] = useState<StatusEntidade>('ativo');
 
   const [salvando, setSalvando] = useState(false);
@@ -53,6 +56,9 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
       setTipoConta(tenant.tipo_conta || 'governo');
       setPlano(tenant.plano || 'enterprise');
       setLimiteVeiculos(tenant.limite_veiculos || 20);
+      setTempoMinParadaMin(Number(tenant.tempo_min_parada_min) || 3);
+      setRaioParadaMetros(Number(tenant.raio_parada_metros) || 25);
+      setVelocidadeParadoKmh(Number(tenant.velocidade_parado_kmh) || 2.0);
       setStatus(tenant.status || 'ativo');
       setErro(null);
       setSucesso(null);
@@ -85,6 +91,9 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
         tipo_conta: tipoConta,
         plano: plano.trim(),
         limite_veiculos: Number(limiteVeiculos) || 20,
+        tempo_min_parada_min: Number(tempoMinParadaMin) || 3,
+        raio_parada_metros: Number(raioParadaMetros) || 25,
+        velocidade_parado_kmh: Number(velocidadeParadoKmh) || 2.0,
         status: status
       });
 
@@ -326,6 +335,63 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
                 placeholder="(66) 3498-0000"
                 className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white focus:outline-none focus:border-brand-primary"
               />
+            </div>
+          </div>
+
+          {/* Critérios de Auditoria de Paradas & Ociosidade */}
+          <div className="pt-3 border-t border-slate-800 space-y-3">
+            <span className="text-xs font-bold text-amber-400 uppercase tracking-wider block">
+              Critérios de Auditoria de Paradas &amp; Ociosidade
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
+                  Tempo Mín. Parada (min)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={120}
+                  value={tempoMinParadaMin}
+                  onChange={e => setTempoMinParadaMin(Number(e.target.value))}
+                  placeholder="3"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-brand-primary"
+                />
+                <span className="text-[10px] text-slate-500 mt-0.5 block">Padrão: 3 min</span>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
+                  Raio da Parada (metros)
+                </label>
+                <input
+                  type="number"
+                  min={5}
+                  max={500}
+                  value={raioParadaMetros}
+                  onChange={e => setRaioParadaMetros(Number(e.target.value))}
+                  placeholder="25"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-brand-primary"
+                />
+                <span className="text-[10px] text-slate-500 mt-0.5 block">Padrão: 25 m</span>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
+                  Vel. de Corte (km/h)
+                </label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min={0.5}
+                  max={15}
+                  value={velocidadeParadoKmh}
+                  onChange={e => setVelocidadeParadoKmh(Number(e.target.value))}
+                  placeholder="2.0"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-white focus:outline-none focus:border-brand-primary"
+                />
+                <span className="text-[10px] text-slate-500 mt-0.5 block">Padrão: 2.0 km/h</span>
+              </div>
             </div>
           </div>
 

@@ -105,6 +105,9 @@ export interface Tenant {
   slug: string;
   tipo_conta: TipoContaTenant; // 'particular' | 'empresa' | 'governo'
   limite_veiculos?: number;
+  tempo_min_parada_min?: number;
+  raio_parada_metros?: number;
+  velocidade_parado_kmh?: number;
   status: StatusEntidade;
   logo_url?: string;
   criado_em: string;

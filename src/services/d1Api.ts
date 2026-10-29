@@ -688,7 +688,16 @@ class LocalD1Database {
     return null;
   }
 
-  criarTenant(dados: { nome: string; cnpj: string; tipo_conta: TipoContaTenant; limite_veiculos: number; usuario_gestor?: { nome: string; email: string; cargo?: string } }): Tenant {
+  criarTenant(dados: { 
+    nome: string; 
+    cnpj: string; 
+    tipo_conta: TipoContaTenant; 
+    limite_veiculos: number; 
+    tempo_min_parada_min?: number;
+    raio_parada_metros?: number;
+    velocidade_parado_kmh?: number;
+    usuario_gestor?: { nome: string; email: string; cargo?: string } 
+  }): Tenant {
     const novo: Tenant = {
       id: `tenant-${Date.now()}`,
       nome: dados.nome,
@@ -696,6 +705,9 @@ class LocalD1Database {
       slug: ((dados.nome || 'tenant') + '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
       tipo_conta: dados.tipo_conta,
       limite_veiculos: dados.limite_veiculos || 20,
+      tempo_min_parada_min: dados.tempo_min_parada_min || 3,
+      raio_parada_metros: dados.raio_parada_metros || 25,
+      velocidade_parado_kmh: dados.velocidade_parado_kmh || 2.0,
       status: 'ativo',
       criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
     };
@@ -1168,6 +1180,9 @@ export class D1ApiClient {
             slug: (row.nome_fantasia || row.nome || '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
             tipo_conta: (row.tipo_conta as TipoContaTenant) || 'empresa',
             limite_veiculos: Number(row.limite_veiculos) || 20,
+            tempo_min_parada_min: Number(row.tempo_min_parada_min) || 3,
+            raio_parada_metros: Number(row.raio_parada_metros) || 25,
+            velocidade_parado_kmh: Number(row.velocidade_parado_kmh) || 2.0,
             status: (row.status as any) || 'ativo',
             criado_em: row.criado_em || new Date().toISOString()
           };
@@ -1294,6 +1309,9 @@ export class D1ApiClient {
       slug: (row.nome_fantasia || row.nome || '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
       tipo_conta: (row.tipo_conta as TipoContaTenant) || 'empresa',
       limite_veiculos: Number(row.limite_veiculos) || 20,
+      tempo_min_parada_min: Number(row.tempo_min_parada_min) || 3,
+      raio_parada_metros: Number(row.raio_parada_metros) || 25,
+      velocidade_parado_kmh: Number(row.velocidade_parado_kmh) || 2.0,
       status: (row.status as any) || 'ativo',
       criado_em: row.criado_em || new Date().toISOString()
     }));
@@ -2967,6 +2985,9 @@ export class D1ApiClient {
     plano?: string;
     tipo_conta: TipoContaTenant; 
     limite_veiculos: number; 
+    tempo_min_parada_min?: number;
+    raio_parada_metros?: number;
+    velocidade_parado_kmh?: number;
     usuario_gestor?: { nome: string; email: string; cargo?: string } 
   }): Promise<Tenant> {
     console.log('[D1 API] Criando tenant:', dados);
@@ -2980,11 +3001,14 @@ export class D1ApiClient {
     const plano = dados.plano || (dados.tipo_conta === 'governo' ? 'Governo CCO' : dados.tipo_conta === 'empresa' ? 'Corporativo' : 'Individual');
     const limiteVeiculos = Number(dados.limite_veiculos) || 20;
     const tipoConta = dados.tipo_conta;
+    const tempoMinParadaMin = Math.max(1, Number(dados.tempo_min_parada_min || 3));
+    const raioParadaMetros = Math.max(5, Number(dados.raio_parada_metros || 25));
+    const velocidadeParadoKmh = Math.max(0.5, Number(dados.velocidade_parado_kmh || 2.0));
 
     const sql = `
       INSERT INTO tenants (
-        id, razao_social, nome_fantasia, cnpj_cpf, email_contato, telefone, plano, limite_veiculos, status, criado_em, atualizado_em, tipo_conta
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ativo', datetime('now'), datetime('now'), ?);
+        id, razao_social, nome_fantasia, cnpj_cpf, email_contato, telefone, plano, limite_veiculos, status, criado_em, atualizado_em, tipo_conta, tempo_min_parada_min, raio_parada_metros, velocidade_parado_kmh
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ativo', datetime('now'), datetime('now'), ?, ?, ?, ?);
     `;
 
     const params = [
@@ -2996,7 +3020,10 @@ export class D1ApiClient {
       telefone,
       plano,
       limiteVeiculos,
-      tipoConta
+      tipoConta,
+      tempoMinParadaMin,
+      raioParadaMetros,
+      velocidadeParadoKmh
     ];
 
     const res = await this.executeD1Http(sql, params);
@@ -3015,6 +3042,9 @@ export class D1ApiClient {
       slug: ((nomeFantasia || 'tenant') + '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
       tipo_conta: tipoConta,
       limite_veiculos: limiteVeiculos,
+      tempo_min_parada_min: tempoMinParadaMin,
+      raio_parada_metros: raioParadaMetros,
+      velocidade_parado_kmh: velocidadeParadoKmh,
       status: 'ativo',
       criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
     };
@@ -3032,9 +3062,16 @@ export class D1ApiClient {
     tipo_conta: TipoContaTenant;
     plano: string;
     limite_veiculos: number;
+    tempo_min_parada_min?: number;
+    raio_parada_metros?: number;
+    velocidade_parado_kmh?: number;
     status: StatusEntidade;
   }): Promise<Tenant> {
     console.log('[D1 API] Atualizando tenant:', id, dados);
+
+    const tempoMinParadaMin = Math.max(1, Number(dados.tempo_min_parada_min || 3));
+    const raioParadaMetros = Math.max(5, Number(dados.raio_parada_metros || 25));
+    const velocidadeParadoKmh = Math.max(0.5, Number(dados.velocidade_parado_kmh || 2.0));
 
     if (this.isConfigured) {
       const sql = `
@@ -3047,6 +3084,9 @@ export class D1ApiClient {
           tipo_conta = ?,
           plano = ?,
           limite_veiculos = ?,
+          tempo_min_parada_min = ?,
+          raio_parada_metros = ?,
+          velocidade_parado_kmh = ?,
           status = ?,
           atualizado_em = datetime('now')
         WHERE id = ?;
@@ -3060,6 +3100,9 @@ export class D1ApiClient {
         dados.tipo_conta,
         dados.plano,
         Number(dados.limite_veiculos) || 20,
+        tempoMinParadaMin,
+        raioParadaMetros,
+        velocidadeParadoKmh,
         dados.status,
         id
       ];
@@ -3082,6 +3125,9 @@ export class D1ApiClient {
       tipo_conta: dados.tipo_conta,
       plano: dados.plano,
       limite_veiculos: Number(dados.limite_veiculos) || 20,
+      tempo_min_parada_min: tempoMinParadaMin,
+      raio_parada_metros: raioParadaMetros,
+      velocidade_parado_kmh: velocidadeParadoKmh,
       status: dados.status
     });
 
@@ -3097,6 +3143,9 @@ export class D1ApiClient {
       tipo_conta: dados.tipo_conta,
       plano: dados.plano,
       limite_veiculos: Number(dados.limite_veiculos) || 20,
+      tempo_min_parada_min: tempoMinParadaMin,
+      raio_parada_metros: raioParadaMetros,
+      velocidade_parado_kmh: velocidadeParadoKmh,
       status: dados.status,
       slug: (dados.nome_fantasia || dados.razao_social).toLowerCase().replace(/[^a-z0-9]/g, '-'),
       criado_em: new Date().toISOString()
