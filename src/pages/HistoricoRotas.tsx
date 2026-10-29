@@ -36,7 +36,7 @@ import { useStore } from '../store/useStore';
 import { HistoricoPosicao, RelatorioSessao, MetricasConsolidadasViagem, STATUS_ROTULOS } from '../types';
 import { d1Api } from '../services/d1Api';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
-import { RouteMatchingService, formatarNumeroSeguro, extrairDataSegura, safeSplit } from '../services/routeMatchingService';
+import { RouteMatchingService, formatarNumeroSeguro, extrairDataSegura } from '../services/routeMatchingService';
 import { SnapToRoadService } from '../services/snapToRoadService';
 
 // ============================================================================
@@ -47,6 +47,26 @@ const PARADA_MIN_MS = 3 * 60000;
 const VEL_PARADO_KMH = 2;
 const LIMITE_VELOCIDADE_KMH = 60;
 const TEMP_CRITICA_C = 105;
+
+const safeSplitLocal = (val: any, delimiter: string = ' '): string[] => {
+  if (val === null || val === undefined) return [];
+  const str = typeof val === 'string' ? val : String(val);
+  return str.split(delimiter);
+};
+
+const extrairHoraSegura = (val: any): string => {
+  if (!val) return '00:00';
+  const str = String(val).trim();
+  if (str.includes(' ')) {
+    const p = str.split(' ')[1];
+    return p ? p.substring(0, 5) : '00:00';
+  }
+  if (str.includes('T')) {
+    const p = str.split('T')[1];
+    return p ? p.substring(0, 5) : '00:00';
+  }
+  return str.length >= 5 ? str.substring(0, 5) : '00:00';
+};
 
 interface ParadaDetectada {
   id: string;
@@ -62,42 +82,19 @@ interface ParadaDetectada {
 }
 
 /** Interpreta datas do D1 (SQLite 'YYYY-MM-DD HH:MM:SS' em UTC) e ISO 8601. */
-function parseTs(raw?: string | null): number {
-  if (!raw || typeof raw !== 'string') return NaN;
-  let s = String(raw).trim();
-  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) s = s.replace(' ', 'T') + 'Z';
-  else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s) && !s.endsWith('Z')) s += 'Z';
-  const val = new Date(s).getTime();
-  return isNaN(val) ? NaN : val;
-}
-
-// Extrai hora e minuto com segurança máxima de qualquer string ISO ou SQLite
-const extrairHoraMinutoSeguro = (dataStr: any, fallback: string = '00:00'): string => {
-  if (!dataStr || typeof dataStr !== 'string') return fallback;
+function parseTs(raw?: any): number {
+  if (!raw) return NaN;
+  const s = String(raw).trim();
   try {
-    // Formato SQLite '2026-10-29 12:25:16'
-    if (dataStr.includes(' ')) {
-      const horaParte = dataStr.split(' ')[1];
-      if (horaParte && horaParte.length >= 5) {
-        return horaParte.substring(0, 5);
-      }
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) {
+      return new Date(s.replace(' ', 'T') + 'Z').getTime();
     }
-    // Formato ISO '2026-10-29T12:25:16.000Z'
-    if (dataStr.includes('T')) {
-      const horaParte = dataStr.split('T')[1];
-      if (horaParte && horaParte.length >= 5) {
-        return horaParte.substring(0, 5);
-      }
-    }
-    const d = new Date(dataStr);
-    if (!isNaN(d.getTime())) {
-      return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    }
-  } catch (e) {
-    // Silencia qualquer exceção de parsing
+    const val = new Date(s).getTime();
+    return isNaN(val) ? NaN : val;
+  } catch {
+    return NaN;
   }
-  return fallback;
-};
+}
 
 const chaveCoord = (lat: number, lng: number) => `${lat.toFixed(4)},${lng.toFixed(4)}`;
 
@@ -123,11 +120,14 @@ function fmtHora(ms: number): string {
  * (o PWA não grava histórico com o carro parado, então a parada aparece como um intervalo sem pontos).
  */
 function detectarParadas(pontos: HistoricoPosicao[]): ParadaDetectada[] {
+  if (!Array.isArray(pontos) || pontos.length < 2) return [];
   const n = pontos.length;
-  if (n < 2) return [];
-  const t = pontos.map(p => parseTs(p.data_hora_gps || p.data_hora));
-  const lat = pontos.map(p => Number(p.latitude));
-  const lng = pontos.map(p => Number(p.longitude));
+  const t = pontos.map(p => {
+    const raw = p?.data_hora_gps || p?.data_hora || (p as any)?.data_hora_servidor;
+    return parseTs(raw);
+  });
+  const lat = pontos.map(p => Number(p?.latitude) || 0);
+  const lng = pontos.map(p => Number(p?.longitude) || 0);
   const dist = (a: number, b: number) => calcularDistanciaMetros(lat[a], lng[a], lat[b], lng[b]);
 
   interface Cand { ini: number; fim: number; lat: number; lng: number; i0: number; i1: number }
@@ -212,7 +212,7 @@ async function resolverNomeRua(lat: number, lng: number): Promise<string> {
         if (rua) return `${rua}${num}${bairro ? ` - ${bairro}` : ''}`;
       }
       if (data?.display_name) {
-        return safeSplit(data.display_name, ',').slice(0, 3).join(',');
+        return safeSplitLocal(data.display_name, ',').slice(0, 3).join(',');
       }
     }
   } catch (e) {
@@ -1623,7 +1623,7 @@ export const HistoricoRotas: React.FC = () => {
 
         const dadosCondutor = recuperarDadosCondutor(ptsDia, sessDia);
 
-        const partesData = safeSplit(extrairDataSegura(dYmd), '-');
+        const partesData = safeSplitLocal(extrairDataSegura(dYmd), '-');
         const dataExtenso = partesData.length === 3 
           ? `${partesData[2]}/${partesData[1]}/${partesData[0]}` 
           : dYmd;
@@ -1898,26 +1898,25 @@ export const HistoricoRotas: React.FC = () => {
               }}
               className="w-full bg-slate-950 text-white text-xs font-bold px-3 py-2.5 rounded-xl border border-slate-800 focus:border-sky-500 focus:outline-none cursor-pointer transition-all"
             >
-              {sessoes.length > 0 ? (
+              {sessoes && sessoes.length > 0 ? (
                 <>
                   <option value="todas">Todas as Corridas do Dia ({sessoes.length})</option>
                   {sessoes.map((s, idx) => {
                     const numCorrida = String(sessoes.length - idx).padStart(2, '0');
-                    const iniHora = extrairHoraMinutoSeguro(s?.iniciado_em, '00:00');
-                    const fimHora = s?.finalizado_em 
-                      ? extrairHoraMinutoSeguro(s?.finalizado_em, 'em andamento')
-                      : 'em andamento';
+                    const iniHora = extrairHoraSegura(s?.iniciado_em);
+                    const fimHora = s?.finalizado_em ? extrairHoraSegura(s.finalizado_em) : 'em andamento';
                     const distKm = s?.distancia_km ? `${Number(s.distancia_km).toFixed(1)} km` : '';
                     const infoDist = distKm ? ` (${distKm})` : '';
                     
-                    let primeiroNomeMotorista = '';
+                    let condutorNome = '';
                     if (s?.motorista_nome && typeof s.motorista_nome === 'string') {
-                      primeiroNomeMotorista = ` • ${s.motorista_nome.trim().split(' ')[0] || ''}`;
+                      const partesNome = safeSplitLocal(s.motorista_nome.trim(), ' ');
+                      condutorNome = partesNome[0] ? ` • ${partesNome[0]}` : '';
                     }
 
                     return (
                       <option key={String(s?.id || `corrida-${idx}`)} value={String(s?.id || '')}>
-                        Corrida {numCorrida} - {iniHora} até {fimHora}{infoDist}{primeiroNomeMotorista}
+                        Corrida {numCorrida} - {iniHora} até {fimHora}{infoDist}{condutorNome}
                       </option>
                     );
                   })}
@@ -2433,6 +2432,51 @@ export const HistoricoRotas: React.FC = () => {
   );
 };
 
+// ErrorBoundary defensivo para capturar qualquer exceção e impedir tela preta
+class HistoricoErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean; error: any }> {
+  constructor(props: any) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error: any) {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error: any, errorInfo: any) {
+    console.error('[Historico ErrorBoundary Capturado]:', error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="p-8 bg-slate-900 border border-red-500/30 rounded-2xl text-center space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-red-500/10 text-red-400 flex items-center justify-center mx-auto">
+            <AlertTriangle className="w-6 h-6"/>
+          </div>
+          <h3 className="text-base font-bold text-white">Falha ao processar dados de telemetria desta entidade</h3>
+          <p className="text-xs text-slate-400 max-w-md mx-auto">
+            Ocorreu uma inconsistência temporária na formatação de pontos do histórico: {String(this.state.error?.message || this.state.error)}
+          </p>
+          <button
+            onClick={() => { this.setState({ hasError: false, error: null }); window.location.reload(); }}
+            className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
+          >
+            Recarregar Página
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export const HistoricoRotasComBoundary: React.FC = () => (
+  <HistoricoErrorBoundary>
+    <HistoricoRotas/>
+  </HistoricoErrorBoundary>
+);
+
 // Aliases para compatibilidade total de importação
-export const HistoricoTrajetosPage = HistoricoRotas;
-export default HistoricoRotas;
+export const HistoricoTrajetosPage = HistoricoRotasComBoundary;
+export default HistoricoRotasComBoundary;
