@@ -160,6 +160,7 @@ export const CondutorPWA: React.FC = () => {
   const [obdData, setObdData] = useState<ObdTelemetria>(obdBluetoothService.getTelemetria());
   const [velocidade, setVelocidade] = useState<number>(0);
   const [distanciaTotal, setDistanciaTotal] = useState<number>(0);
+  const distanciaTotalRef = useRef<number>(0);
   const [tempoParado, setTempoParado] = useState<number>(0);
   const tempoParadoSegundos = tempoParado;
   const [coordenadasTrajeto, setCoordenadasTrajeto] = useState<[number, number][]>([]);
@@ -585,7 +586,11 @@ export const CondutorPWA: React.FC = () => {
 
             // Só soma ao odômetro se velocidade >= 3.5 km/h E deslocamento >= 15m sem salto absurdo
             if (distMetrosOdo >= 15 && distMetrosOdo <= 300 && precisaoGps <= 50) {
-              setDistanciaTotal(prev => +(prev + (distMetrosOdo / 1000)).toFixed(2));
+              setDistanciaTotal(prev => {
+                const novaDist = +(prev + (distMetrosOdo / 1000)).toFixed(2);
+                distanciaTotalRef.current = novaDist;
+                return novaDist;
+              });
               ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
             }
           } else if (precisaoGps <= 50) {
@@ -654,6 +659,9 @@ export const CondutorPWA: React.FC = () => {
 
             try {
               // Durante corrida ativa, sempre envia a telemetria viva para atualizar a tabela veiculos e CCO
+              const odoBase = Number(veiculoAtivo.odometro_km) || 0;
+              const odoAtual = +(odoBase + distanciaTotalRef.current).toFixed(2);
+
               const resEnvio = await d1Api.enviarTelemetriaPosicao({
                 veiculo_id: veiculoAtivo.id,
                 tenant_id: tenantIdFinal,
@@ -670,6 +678,7 @@ export const CondutorPWA: React.FC = () => {
                 temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
                 tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
                 nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
+                odometro_km: odoAtual,
                 status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
                 gravar_historico: deveGravarHistorico || isPrimeiroPonto
               });
@@ -722,6 +731,9 @@ export const CondutorPWA: React.FC = () => {
       const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
       const tenantIdFinal = veiculoAtivo.tenant_id || sessaoAtiva.tenant_id || motorista.tenant_id;
 
+      const odoBaseHb = Number(veiculoAtivo.odometro_km) || 0;
+      const odoAtualHb = +(odoBaseHb + distanciaTotalRef.current).toFixed(2);
+
       d1Api.enviarTelemetriaPosicao({
         veiculo_id: veiculoAtivo.id,
         tenant_id: tenantIdFinal,
@@ -738,6 +750,7 @@ export const CondutorPWA: React.FC = () => {
         temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
         tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
         nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
+        odometro_km: odoAtualHb,
         status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
         gravar_historico: isPrimeiroPonto
       }).then((ok) => {
@@ -1220,6 +1233,8 @@ export const CondutorPWA: React.FC = () => {
 
       // Reset atômico de variáveis locais de corrida para iniciar limpa do zero
       setDistanciaTotal(0);
+      distanciaTotalRef.current = 0;
+      distanciaTotalRef.current = 0;
       setTempoParado(0);
       setDuracaoTurno('00:00:00');
       setCoordenadasTrajeto([[lat, lng]]);
@@ -1240,6 +1255,7 @@ export const CondutorPWA: React.FC = () => {
       ultimaVelocidadeRef.current = velKmH;
 
       // Atualiza telemetria inicial e grava o ponto de partida da sessão no historico_posicoes
+      const odoInicial = Number(veiculo.odometro_km) || 0;
       await d1Api.enviarTelemetriaPosicao({
         veiculo_id: veiculo.id,
         dispositivo_id: String(veiculo.dispositivo_id || novaSessao.device_uuid || 'app-apk-nativo'),
@@ -1252,6 +1268,7 @@ export const CondutorPWA: React.FC = () => {
         velocidade: velKmH,
         rumo: heading || 0,
         ignicao: 1,
+        odometro_km: odoInicial,
         status_operacional: 'parado_ligado',
         gravar_historico: true
       });
@@ -1343,6 +1360,7 @@ export const CondutorPWA: React.FC = () => {
 
       // 2. Gravar Obrigatoriamente a Coordenada Final ao Encerrar Turno / Liberar Carro
       // Envie imediatamente o pacote de liberação com sessao_id vinculado:
+      const odoFinalLiberacao = +((Number(veiculoAtivo.odometro_km) || 0) + (distanciaTotalRef.current || distanciaTotal)).toFixed(2);
       try {
         await d1Api.enviarTelemetriaPosicao({
           veiculo_id: veiculoAtivo.id,
@@ -1354,6 +1372,7 @@ export const CondutorPWA: React.FC = () => {
           velocidade: 0,
           rumo: 0,
           ignicao: 0,
+          odometro_km: odoFinalLiberacao,
           status_operacional: 'disponivel',
           gravar_historico: true
         });
@@ -1459,6 +1478,7 @@ export const CondutorPWA: React.FC = () => {
       // Reset atômico e limpeza total do PWA para repouso (zerando KM, velocidade e temporizador)
       setVelocidade(0);
       setDistanciaTotal(0);
+      distanciaTotalRef.current = 0;
       setTempoParado(0);
       setDuracaoTurno('00:00:00');
       setCoordenadasTrajeto([]);

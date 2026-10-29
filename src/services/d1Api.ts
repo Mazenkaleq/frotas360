@@ -3752,6 +3752,7 @@ export class D1ApiClient {
     temperatura_motor?: number;
     tensao_bateria?: number;
     nivel_combustivel?: number;
+    odometro_km?: number | null;
   }): Promise<boolean> {
     const pontoId = `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
     const payload = {
@@ -3773,7 +3774,8 @@ export class D1ApiClient {
       rpm: Number(dados.rpm || 0),
       temperatura_motor: dados.temperatura_motor ? Number(dados.temperatura_motor) : null,
       tensao_bateria: dados.tensao_bateria ? Number(dados.tensao_bateria) : null,
-      nivel_combustivel: dados.nivel_combustivel ? Number(dados.nivel_combustivel) : null
+      nivel_combustivel: dados.nivel_combustivel ? Number(dados.nivel_combustivel) : null,
+      odometro_km: dados.odometro_km !== undefined && dados.odometro_km !== null ? Number(Number(dados.odometro_km).toFixed(2)) : null
     };
 
     try {

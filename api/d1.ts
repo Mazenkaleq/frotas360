@@ -65,6 +65,7 @@ export default async function handler(req: Request) {
         tensao_bateria = null,
         temperatura_motor = null,
         status_operacional,
+        odometro_km = null,
         gravar_historico
       } = body;
 
@@ -120,6 +121,7 @@ export default async function handler(req: Request) {
           ultimo_rumo = ?,
           status_operacional = ?,
           motorista_id = COALESCE(?, motorista_id),
+          ultimo_odometro = COALESCE(?, ultimo_odometro),
           ultima_atualizacao = datetime('now'),
           sincronizado_em = datetime('now')
         WHERE id = ?;
@@ -135,6 +137,7 @@ export default async function handler(req: Request) {
         Math.round(Number(rumo || 0)),
         statusFinal,
         motorista_id ? String(motorista_id) : null,
+        odometro_km !== undefined && odometro_km !== null ? Number(Number(odometro_km).toFixed(2)) : null,
         String(veiculo_id)
       ];
 
@@ -163,6 +166,7 @@ export default async function handler(req: Request) {
             rpm,
             temperatura_motor,
             tensao_bateria,
+            odometro_km,
             dados_extras_json,
             data_hora_gps,
             data_hora_servidor,
@@ -172,6 +176,7 @@ export default async function handler(req: Request) {
             v.tenant_id,
             v.id,
             v.dispositivo_id,
+            ?,
             ?,
             ?,
             ?,
@@ -201,6 +206,7 @@ export default async function handler(req: Request) {
           rpm !== undefined && rpm !== null ? Math.round(Number(rpm)) : null,
           temperatura_motor !== undefined && temperatura_motor !== null ? Math.round(Number(temperatura_motor)) : null,
           tensao_bateria !== undefined && tensao_bateria !== null ? Number(Number(tensao_bateria).toFixed(1)) : null,
+          odometro_km !== undefined && odometro_km !== null ? Number(Number(odometro_km).toFixed(2)) : null,
           dadosExtras,
           String(veiculo_id)
         ];

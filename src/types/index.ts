@@ -302,6 +302,7 @@ export interface PontoOfflineFila {
   rpm?: number;
   tensao_bateria?: number;
   nivel_combustivel?: number;
+  odometro_km?: number;
   maf_gs?: number;
   consumo_lh?: number;
   km_l?: number;
