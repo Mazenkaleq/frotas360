@@ -72,27 +72,27 @@ export default async function handler(req: Request) {
       const statusFinal = status_operacional || (velFinal >= 3.5 ? 'em_transito' : 'parado_ligado');
       const deveGravarHistorico = gravar_historico !== undefined ? Boolean(gravar_historico) : (velFinal >= 3.5);
 
-      // 1. Busca os dados reais e garantidos da viatura diretamente no D1
-      const buscaVeiculo = await executarNoD1({
-        sql: 'SELECT id, tenant_id, dispositivo_id, placa FROM veiculos WHERE id = ? LIMIT 1;',
+      // 1. Assegura que o dispositivo do veículo existe em dispositivos_rastreador para satisfazer a FK
+      await executarNoD1({
+        sql: `
+          INSERT INTO dispositivos_rastreador (id, tenant_id, veiculo_id, imei, modelo_hardware, status, status_conexao, criado_em)
+          SELECT 
+            v.dispositivo_id,
+            v.tenant_id,
+            v.id,
+            COALESCE('IMEI-' || substr(v.id, 1, 8), 'IMEI-OBD-01'),
+            'OBD2 Bluetooth',
+            'ativo',
+            'online',
+            datetime('now')
+          FROM veiculos v
+          WHERE v.id = ? AND v.dispositivo_id IS NOT NULL
+          ON CONFLICT(id) DO NOTHING;
+        `,
         params: [String(veiculo_id)]
       });
 
-      const vData = buscaVeiculo?.result?.[0]?.results?.[0] || buscaVeiculo?.results?.[0];
-      const tenantIdReal = String(vData?.tenant_id || body.tenant_id || 'tenant-matriz-global');
-      const dispIdReal = String(vData?.dispositivo_id || body.dispositivo_id || `disp-obd-${veiculo_id}`);
-
-      // 2. Garante que o dispositivo_id exista em dispositivos_rastreador para não estourar a FOREIGN KEY
-      await executarNoD1({
-        sql: `
-          INSERT OR IGNORE INTO dispositivos_rastreador (
-            id, tenant_id, veiculo_id, imei, modelo_hardware, status, status_conexao, criado_em
-          ) VALUES (?, ?, ?, ?, 'OBD2 Serial SPP', 'ativo', 'online', datetime('now'));
-        `,
-        params: [dispIdReal, tenantIdReal, String(veiculo_id), `IMEI-${String(veiculo_id).substring(0, 8)}`]
-      });
-
-      // 3. Atualiza a tabela veiculos
+      // 2. Atualiza os dados em tempo real da viatura na tabela veiculos
       const sqlVeiculo = `
         UPDATE veiculos SET
           ultima_latitude = ?,
@@ -127,8 +127,12 @@ export default async function handler(req: Request) {
         executarNoD1({ sql: sqlVeiculo, params: paramsVeiculo })
       ];
 
-      // 4. Insere em historico_posicoes com foreign keys 100% consistentes
+      // 3. Insere o ponto no historico_posicoes herdando tenant_id e dispositivo_id oficiais da viatura
       if (deveGravarHistorico) {
+        const dadosExtras = (body.nivel_combustivel !== undefined && body.nivel_combustivel !== null)
+          ? JSON.stringify({ nivel_combustivel: Number(body.nivel_combustivel) })
+          : null;
+
         const sqlHistorico = `
           INSERT INTO historico_posicoes (
             tenant_id,
@@ -148,10 +152,11 @@ export default async function handler(req: Request) {
             data_hora_gps,
             data_hora_servidor,
             sincronizado_em
-          ) VALUES (
-            ?,
-            ?,
-            ?,
+          )
+          SELECT
+            v.tenant_id,
+            v.id,
+            v.dispositivo_id,
             ?,
             ?,
             ?,
@@ -166,17 +171,11 @@ export default async function handler(req: Request) {
             datetime('now'),
             datetime('now'),
             datetime('now')
-          );
+          FROM veiculos v
+          WHERE v.id = ?;
         `;
 
-        const dadosExtras = (body.nivel_combustivel !== undefined && body.nivel_combustivel !== null)
-          ? JSON.stringify({ nivel_combustivel: Number(body.nivel_combustivel) })
-          : null;
-
         const paramsHistorico = [
-          tenantIdReal,
-          String(veiculo_id),
-          dispIdReal,
           motorista_id ? String(motorista_id) : null,
           sessao_id ? String(sessao_id) : null,
           Number(latitude),
@@ -187,7 +186,8 @@ export default async function handler(req: Request) {
           rpm !== undefined && rpm !== null ? Math.round(Number(rpm)) : null,
           temperatura_motor !== undefined && temperatura_motor !== null ? Math.round(Number(temperatura_motor)) : null,
           tensao_bateria !== undefined && tensao_bateria !== null ? Number(Number(tensao_bateria).toFixed(1)) : null,
-          dadosExtras
+          dadosExtras,
+          String(veiculo_id)
         ];
 
         queries.push(executarNoD1({ sql: sqlHistorico, params: paramsHistorico }));
