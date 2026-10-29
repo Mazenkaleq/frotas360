@@ -111,8 +111,11 @@ export default async function handler(req: Request) {
       ];
 
       if (deveGravarHistorico) {
+        const pontoId = body.ponto_id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`);
+
         const sqlHistorico = `
           INSERT INTO historico_posicoes (
+            id,
             tenant_id,
             veiculo_id,
             dispositivo_id,
@@ -131,6 +134,7 @@ export default async function handler(req: Request) {
             data_hora_servidor,
             sincronizado_em
           ) VALUES (
+            ?,
             COALESCE(?, 'tenant-pmcv'),
             ?,
             ?,
@@ -156,6 +160,7 @@ export default async function handler(req: Request) {
           : null;
 
         const paramsHistorico = [
+          String(pontoId),
           tenant_id ? String(tenant_id) : 'tenant-pmcv',
           String(veiculo_id),
           dispositivoFinal,

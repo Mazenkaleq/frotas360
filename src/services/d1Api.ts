@@ -3486,8 +3486,10 @@ export class D1ApiClient {
       const odometroKm = Number(v?.odometro_km || 0);
 
       // 1. Inserir em historico_posicoes sem filtros restritivos
+      const pontoId = p.id || `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
       statements.push({
         sql: `INSERT INTO historico_posicoes (
+          id,
           tenant_id,
           veiculo_id,
           dispositivo_id,
@@ -3506,12 +3508,14 @@ export class D1ApiClient {
           data_hora_servidor,
           sincronizado_em
         ) VALUES (
+          ?,
           COALESCE(?, 'tenant-pmcv'),
           ?,
           ?,
           ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
         );`,
         params: [
+          String(pontoId),
           tenantId ? String(tenantId) : 'tenant-pmcv',
           String(p.veiculo_id),
           String(dispositivoId || 'app-condutor-apk'),
@@ -3632,8 +3636,10 @@ export class D1ApiClient {
     // 1. Grava no D1 diretamente via batch atômico sem filtros bloqueantes
     if (this.isConfigured) {
       try {
+        const pontoId = dados.forcar_historico || `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
         const sqlHist = `
           INSERT INTO historico_posicoes (
+            id,
             tenant_id,
             veiculo_id,
             dispositivo_id,
@@ -3650,6 +3656,7 @@ export class D1ApiClient {
             data_hora_servidor,
             sincronizado_em
           ) VALUES (
+            ?,
             COALESCE(?, 'tenant-pmcv'),
             ?,
             ?,
@@ -3657,6 +3664,7 @@ export class D1ApiClient {
           );
         `;
         const paramsHist = [
+          String(pontoId),
           tenantId ? String(tenantId) : 'tenant-pmcv',
           String(veiculo_id),
           String(dispositivoId || 'app-condutor-apk'),
@@ -3745,10 +3753,12 @@ export class D1ApiClient {
     tensao_bateria?: number;
     nivel_combustivel?: number;
   }): Promise<boolean> {
+    const pontoId = `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
     const payload = {
       action: 'enviarTelemetriaPosicao',
+      ponto_id: pontoId,
       veiculo_id: String(dados.veiculo_id),
-      tenant_id: dados.tenant_id ? String(dados.tenant_id) : undefined,
+      tenant_id: dados.tenant_id ? String(dados.tenant_id) : 'tenant-pmcv',
       dispositivo_id: dados.dispositivo_id || dados.device_uuid || 'app-condutor-apk',
       device_uuid: dados.device_uuid || 'app-condutor-apk',
       motorista_id: dados.motorista_id ? String(dados.motorista_id) : null,
@@ -3758,8 +3768,8 @@ export class D1ApiClient {
       velocidade: Number(dados.velocidade || 0),
       rumo: Number(dados.rumo || 0),
       ignicao: Number(dados.ignicao !== undefined ? dados.ignicao : 1),
-      status_operacional: dados.status_operacional,
-      gravar_historico: dados.gravar_historico,
+      status_operacional: dados.status_operacional || (Number(dados.velocidade || 0) >= 3.5 ? 'em_transito' : 'parado_ligado'),
+      gravar_historico: dados.gravar_historico !== undefined ? dados.gravar_historico : true,
       rpm: Number(dados.rpm || 0),
       temperatura_motor: dados.temperatura_motor ? Number(dados.temperatura_motor) : null,
       tensao_bateria: dados.tensao_bateria ? Number(dados.tensao_bateria) : null,
@@ -3775,15 +3785,13 @@ export class D1ApiClient {
 
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
-        // Atualiza o estado em memória local também
         localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
         return true;
       }
     } catch (err) {
-      console.warn('[D1 API] Falha ao enviar telemetria via proxy Vercel:', err);
+      console.warn('[D1 API] Erro ao enviar telemetria:', err);
     }
 
-    // Fallback para cache local se estiver offline
     localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
     return false;
   }
