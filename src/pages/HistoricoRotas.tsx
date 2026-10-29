@@ -1409,7 +1409,15 @@ export const HistoricoRotas: React.FC = () => {
     ? sessoes.find(s => String(s.id) === String(sessaoSelecionadaId)) || null
     : null;
 
-  const paradasBase = useMemo(() => detectarParadas(historico), [historico]);
+  const paradasBase = useMemo(() => {
+    if (!Array.isArray(historico) || historico.length === 0) return [];
+    try {
+      return detectarParadas(historico);
+    } catch (e) {
+      console.warn('[HistoricoRotas] Erro ao detectar paradas:', e);
+      return [];
+    }
+  }, [historico]);
 
   // Marcadores amarelos numerados das paradas intermediárias no mapa principal
   useEffect(() => {
@@ -2432,51 +2440,6 @@ export const HistoricoRotas: React.FC = () => {
   );
 };
 
-// ErrorBoundary defensivo para capturar qualquer exceção e impedir tela preta
-class HistoricoErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean; error: any }> {
-  constructor(props: any) {
-    super(props);
-    this.state = { hasError: false, error: null };
-  }
-
-  static getDerivedStateFromError(error: any) {
-    return { hasError: true, error };
-  }
-
-  componentDidCatch(error: any, errorInfo: any) {
-    console.error('[Historico ErrorBoundary Capturado]:', error, errorInfo);
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="p-8 bg-slate-900 border border-red-500/30 rounded-2xl text-center space-y-4">
-          <div className="w-12 h-12 rounded-xl bg-red-500/10 text-red-400 flex items-center justify-center mx-auto">
-            <AlertTriangle className="w-6 h-6"/>
-          </div>
-          <h3 className="text-base font-bold text-white">Falha ao processar dados de telemetria desta entidade</h3>
-          <p className="text-xs text-slate-400 max-w-md mx-auto">
-            Ocorreu uma inconsistência temporária na formatação de pontos do histórico: {String(this.state.error?.message || this.state.error)}
-          </p>
-          <button
-            onClick={() => { this.setState({ hasError: false, error: null }); window.location.reload(); }}
-            className="px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
-          >
-            Recarregar Página
-          </button>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
-
-export const HistoricoRotasComBoundary: React.FC = () => (
-  <HistoricoErrorBoundary>
-    <HistoricoRotas/>
-  </HistoricoErrorBoundary>
-);
-
-// Aliases para compatibilidade total de importação
-export const HistoricoTrajetosPage = HistoricoRotasComBoundary;
-export default HistoricoRotasComBoundary;
+// Exportação direta, limpa e sem TDZ / Dead Zone
+export const HistoricoTrajetosPage = HistoricoRotas;
+export default HistoricoRotas;
