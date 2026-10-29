@@ -41,7 +41,7 @@ import { Veiculo, EventoAlerta, STATUS_ROTULOS } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { gpsTrackerService, TrackerState } from '../services/gpsTrackerService';
 import { telemetriaService } from '../services/telemetriaService';
-import { formatarNumeroSeguro } from '../services/routeMatchingService';
+import { formatarNumeroSeguro, safeSplit } from '../services/routeMatchingService';
 
 export const Dashboard: React.FC = () => {
   const {
@@ -316,7 +316,7 @@ export const Dashboard: React.FC = () => {
             {(departamentos || []).map(dep => {
               const ativo = String(departamentoSelecionadoId) === String(dep?.id);
               const depNome = dep?.nome || dep?.sigla || 'Departamento';
-              const nomeFormatado = String(depNome || '').split('(')[0]?.trim() || dep?.sigla || 'Departamento';
+              const nomeFormatado = safeSplit(depNome, '(')[0]?.trim() || dep?.sigla || 'Departamento';
               return (
                 <button
                   key={dep?.id || Math.random()}
@@ -720,7 +720,7 @@ export const Dashboard: React.FC = () => {
                           </span>
                           {v.numero_patrimonio && (
                             <span className="text-[9px] font-mono text-amber-300 bg-amber-500/10 px-1 rounded">
-                              {String(v.numero_patrimonio || '').split('-').slice(-1)[0] || ''}
+                              {safeSplit(v.numero_patrimonio, '-').slice(-1)[0] || ''}
                             </span>
                           )}
                           {temAlerta && (

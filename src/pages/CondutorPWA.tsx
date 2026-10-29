@@ -35,6 +35,7 @@ import { useTheme } from '../context/ThemeContext';
 import { Motorista, Veiculo, SessaoViatura, PontoOfflineFila, STATUS_ROTULOS } from '../types';
 import { encodePolyline } from '../utils/polyline';
 import { SnapToRoadService, Coordenada } from '../services/snapToRoadService';
+import { safeSplit } from '../services/routeMatchingService';
 import { getFullVersionString } from '../version';
 import { ClusterAnalogico } from '../components/telemetria/ClusterAnalogico';
 
@@ -97,7 +98,7 @@ async function obterEnderecoReverso(lat: number, lng: number): Promise<string> {
         if (rua) return `${rua}${num}${bairro ? ` - ${bairro}` : ''}`;
       }
       if (data && data.display_name) {
-        return String(data?.display_name || '').split(',').slice(0, 3).join(',');
+        return safeSplit(data.display_name, ',').slice(0, 3).join(',');
       }
     }
   } catch (e) {

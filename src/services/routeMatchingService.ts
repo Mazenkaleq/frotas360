@@ -11,16 +11,22 @@ export const formatarNumeroSeguro = (valor: any, casas: number = 2, fallback: st
   });
 };
 
+export const safeSplit = (val: any, delimiter: string = ' '): string[] => {
+  if (val === null || val === undefined) return [];
+  const str = String(val);
+  return str.split(delimiter);
+};
+
 export const extrairDataSegura = (dataStr: any): string => {
   if (!dataStr || typeof dataStr !== 'string') {
-    return new Date().toISOString().split('T')[0];
+    return safeSplit(new Date().toISOString(), 'T')[0] || '';
   }
   // Suporta formatos ISO '2026-10-29T12:00:00' e SQLite '2026-10-29 12:00:00'
   if (dataStr.includes('T')) {
-    return dataStr.split('T')[0];
+    return safeSplit(dataStr, 'T')[0] || '';
   }
   if (dataStr.includes(' ')) {
-    return dataStr.split(' ')[0];
+    return safeSplit(dataStr, ' ')[0] || '';
   }
   return dataStr.substring(0, 10);
 };

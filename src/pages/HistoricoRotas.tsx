@@ -36,7 +36,7 @@ import { useStore } from '../store/useStore';
 import { HistoricoPosicao, RelatorioSessao, MetricasConsolidadasViagem, STATUS_ROTULOS } from '../types';
 import { d1Api } from '../services/d1Api';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
-import { RouteMatchingService, formatarNumeroSeguro, extrairDataSegura } from '../services/routeMatchingService';
+import { RouteMatchingService, formatarNumeroSeguro, extrairDataSegura, safeSplit } from '../services/routeMatchingService';
 import { SnapToRoadService } from '../services/snapToRoadService';
 
 // ============================================================================
@@ -183,7 +183,7 @@ async function resolverNomeRua(lat: number, lng: number): Promise<string> {
         if (rua) return `${rua}${num}${bairro ? ` - ${bairro}` : ''}`;
       }
       if (data?.display_name) {
-        return String(data?.display_name || '').split(',').slice(0, 3).join(',');
+        return safeSplit(data.display_name, ',').slice(0, 3).join(',');
       }
     }
   } catch (e) {
@@ -706,12 +706,10 @@ export const HistoricoRotas: React.FC = () => {
   const [veiculoId, setVeiculoId] = useState<string>('');
   const [motoristaFiltroId, setMotoristaFiltroId] = useState<string>('todos');
   const [dataInicio, setDataInicio] = useState<string>(() => {
-    const d = new Date();
-    return d.toISOString().split('T')[0];
+    return extrairDataSegura(new Date().toISOString());
   });
   const [dataFim, setDataFim] = useState<string>(() => {
-    const d = new Date();
-    return d.toISOString().split('T')[0];
+    return extrairDataSegura(new Date().toISOString());
   });
   const [filtroRapido, setFiltroRapido] = useState<'hoje' | 'ontem' | '7dias' | 'mes' | 'custom'>('hoje');
 
@@ -1596,7 +1594,7 @@ export const HistoricoRotas: React.FC = () => {
 
         const dadosCondutor = recuperarDadosCondutor(ptsDia, sessDia);
 
-        const partesData = (extrairDataSegura(dYmd) || '').split('-');
+        const partesData = safeSplit(extrairDataSegura(dYmd), '-');
         const dataExtenso = partesData.length === 3 
           ? `${partesData[2]}/${partesData[1]}/${partesData[0]}` 
           : dYmd;
@@ -1884,7 +1882,7 @@ export const HistoricoRotas: React.FC = () => {
                       : 'em andamento';
                     const distKm = s?.distancia_km ? `${Number(s.distancia_km).toFixed(1)} km` : '';
                     const infoDist = distKm ? ` (${distKm})` : '';
-                    const condutorNome = s?.motorista_nome ? ` • ${(String(s.motorista_nome) || '').split(' ')[0] || ''}` : '';
+                    const condutorNome = s?.motorista_nome ? ` • ${safeSplit(s.motorista_nome, ' ')[0] || ''}` : '';
                     return (
                       <option key={String(s?.id || idx)} value={String(s?.id || '')}>
                         Corrida {numCorrida} - {iniHora} até {fimHora}{infoDist}{condutorNome}
@@ -2128,15 +2126,15 @@ export const HistoricoRotas: React.FC = () => {
         )}
 
         {/* Aviso se nenhum ponto estiver gravado */}
-        {!carregando && historico.length === 0 && (
+        {!carregando && (!historico || historico.length === 0) && (
           <div className="absolute inset-0 bg-slate-950/85 backdrop-blur-sm z-[1001] flex flex-col items-center justify-center p-6 text-center space-y-3">
             <div className="w-14 h-14 rounded-2xl bg-slate-800/80 border border-slate-700 text-slate-400 flex items-center justify-center">
               <MapPin className="w-7 h-7 text-sky-400" />
             </div>
             <div className="space-y-1 max-w-md">
-              <h3 className="text-base font-bold text-white">Nenhum ponto de telemetria registrado</h3>
+              <h3 className="text-base font-bold text-white">Nenhum ponto de telemetria encontrado</h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                A viatura selecionada ainda não transmitiu coordenadas para este período. Ao iniciar o turno no PWA do condutor ou conectar o rastreador OBD2, os pontos serão persistidos no Cloudflare D1 e traçados automaticamente aqui.
+                Nenhum ponto de telemetria encontrado para os filtros selecionados. Ao iniciar o turno no PWA do condutor ou conectar o rastreador OBD2, os pontos serão persistidos no Cloudflare D1 e traçados automaticamente aqui.
               </p>
             </div>
             <div className="flex items-center gap-3 pt-2">

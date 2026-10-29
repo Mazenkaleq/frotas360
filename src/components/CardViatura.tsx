@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Veiculo, STATUS_ROTULOS } from '../types';
 import { useStore } from '../store/useStore';
+import { safeSplit } from '../services/routeMatchingService';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
 import { d1Api } from '../services/d1Api';
@@ -213,7 +214,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
   const obterIniciais = (nome?: string) => {
     if (!nome) return 'CD';
-    const partes = (nome || '').trim().split(/\s+/).filter(Boolean);
+    const partes = safeSplit(nome.trim(), ' ').filter(Boolean);
     if (partes.length === 0) return 'CD';
     if (partes.length === 1) return partes[0].substring(0, 2).toUpperCase();
     return (partes[0][0] + partes[partes.length - 1][0]).toUpperCase();
