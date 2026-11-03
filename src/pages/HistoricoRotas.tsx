@@ -126,13 +126,24 @@ function detectarParadas(
   velCorteKmh: number = 2.0
 ): ParadaDetectada[] {
   if (!Array.isArray(pontos) || pontos.length < 2) return [];
-  const n = pontos.length;
-  const t = pontos.map(p => {
+
+  // Ordenação cronológica estrita por data_hora_gps ASC e id ASC (BUILD-145)
+  const pontosOrdenados = [...pontos].sort((a, b) => {
+    const tA = parseTs(a?.data_hora_gps || a?.data_hora || (a as any)?.data_hora_servidor);
+    const tB = parseTs(b?.data_hora_gps || b?.data_hora || (b as any)?.data_hora_servidor);
+    if (!isNaN(tA) && !isNaN(tB) && tA !== tB) {
+      return tA - tB;
+    }
+    return String(a?.id || '').localeCompare(String(b?.id || ''));
+  });
+
+  const n = pontosOrdenados.length;
+  const t = pontosOrdenados.map(p => {
     const raw = p?.data_hora_gps || p?.data_hora || (p as any)?.data_hora_servidor;
     return parseTs(raw);
   });
-  const lat = pontos.map(p => Number(p?.latitude) || 0);
-  const lng = pontos.map(p => Number(p?.longitude) || 0);
+  const lat = pontosOrdenados.map(p => Number(p?.latitude) || 0);
+  const lng = pontosOrdenados.map(p => Number(p?.longitude) || 0);
   const dist = (a: number, b: number) => calcularDistanciaMetros(lat[a], lng[a], lat[b], lng[b]);
 
   interface Cand { ini: number; fim: number; lat: number; lng: number; i0: number; i1: number }
@@ -140,12 +151,12 @@ function detectarParadas(
 
   let i = 0;
   while (i < n) {
-    if (!isNaN(t[i]) && (Number(pontos[i].velocidade) || 0) < velCorteKmh) {
+    if (!isNaN(t[i]) && (Number(pontosOrdenados[i].velocidade) || 0) < velCorteKmh) {
       let j = i;
       while (
         j + 1 < n &&
         !isNaN(t[j + 1]) &&
-        (Number(pontos[j + 1].velocidade) || 0) < velCorteKmh &&
+        (Number(pontosOrdenados[j + 1].velocidade) || 0) < velCorteKmh &&
         dist(i, j + 1) <= raioMetros
       ) j++;
       cands.push({ ini: t[i], fim: t[j], lat: lat[i], lng: lng[i], i0: i, i1: j });

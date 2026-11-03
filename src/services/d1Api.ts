@@ -3544,6 +3544,8 @@ export class D1ApiClient {
 
       // 1. Inserir em historico_posicoes sem filtros restritivos
       const pontoId = p.id || `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
+      const pAny = p as any;
+      const dataHoraReal = pAny.data_hora_gps || pAny.data_hora || (pAny.timestamp ? new Date(pAny.timestamp).toISOString().replace('T', ' ').substring(0, 19) : new Date().toISOString().replace('T', ' ').substring(0, 19));
       statements.push({
         sql: `INSERT INTO historico_posicoes (
           id,
@@ -3569,7 +3571,7 @@ export class D1ApiClient {
           COALESCE(?, 'tenant-pmcv'),
           ?,
           ?,
-          ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
+          ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, datetime('now'), datetime('now')
         );`,
         params: [
           String(pontoId),
@@ -3585,7 +3587,8 @@ export class D1ApiClient {
           p.rpm !== undefined ? Number(p.rpm) : null,
           p.temperatura_motor !== undefined ? Number(p.temperatura_motor) : null,
           p.tensao_bateria !== undefined ? Number(p.tensao_bateria) : null,
-          odometroKm
+          odometroKm,
+          String(dataHoraReal)
         ]
       });
 
@@ -3694,6 +3697,8 @@ export class D1ApiClient {
     if (this.isConfigured) {
       try {
         const pontoId = dados.forcar_historico || `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
+        const dadosAny = dados as any;
+        const dataHoraReal = dadosAny.data_hora_gps || dadosAny.data_hora || (dadosAny.timestamp ? new Date(dadosAny.timestamp).toISOString().replace('T', ' ').substring(0, 19) : new Date().toISOString().replace('T', ' ').substring(0, 19));
         const sqlHist = `
           INSERT INTO historico_posicoes (
             id,
@@ -3717,7 +3722,7 @@ export class D1ApiClient {
             COALESCE(?, 'tenant-pmcv'),
             ?,
             ?,
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), datetime('now')
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now')
           );
         `;
         const paramsHist = [
@@ -3733,7 +3738,8 @@ export class D1ApiClient {
           Number(rumo),
           ignicaoNum,
           Number(rpm || 0),
-          odometroKm
+          odometroKm,
+          String(dataHoraReal)
         ];
 
         const sqlVeic = `

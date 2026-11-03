@@ -104,6 +104,18 @@ function suavizarMediana(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
  * Alinha as coordenadas gravadas à malha viária real, eliminando cortes de quarteirões e ruídos.
  */
 export class RouteMatchingService {
+  public static ordenarPontosCronologicamente(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
+    if (!pontos || !Array.isArray(pontos) || pontos.length === 0) return [];
+    return [...pontos].sort((a, b) => {
+      const tA = parseTimestampMs(a.data_hora_gps || a.data_hora || (a as any).data_hora_servidor);
+      const tB = parseTimestampMs(b.data_hora_gps || b.data_hora || (b as any).data_hora_servidor);
+      if (!isNaN(tA) && !isNaN(tB) && tA !== tB) {
+        return tA - tB;
+      }
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    });
+  }
+
   /**
    * 1. Filtro Cinemático Pré-Renderização:
    * - Descarte coordenadas com precisao/accuracy > 35 metros.
@@ -395,10 +407,13 @@ export class RouteMatchingService {
     }
 
     try {
+      // 0. Ordenação cronológica estrita por data_hora_gps ASC e id ASC (BUILD-145)
+      const pontosOrdenados = this.ordenarPontosCronologicamente(pontos);
+
       // 1. Filtragem cinemática
-      const pontosLimpos = this.filtrarRuidoCinematico(pontos) || [];
+      const pontosLimpos = this.filtrarRuidoCinematico(pontosOrdenados) || [];
       if (!Array.isArray(pontosLimpos) || pontosLimpos.length === 0) {
-        const coordsFallback: [number, number][] = pontos
+        const coordsFallback: [number, number][] = pontosOrdenados
           .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)))
           .map(p => [Number(p.latitude), Number(p.longitude)]);
         return coordsFallback.length > 0 ? [{ tipo: 'original', coordenadas: coordsFallback, sessaoId: 'padrao' }] : [];
