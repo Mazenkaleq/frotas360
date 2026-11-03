@@ -133,16 +133,20 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
                              (veiculo.ultima_temperatura_motor != null && !isNaN(Number(veiculo.ultima_temperatura_motor))) ||
                              (veiculo.ultima_tensao_bateria != null && !isNaN(Number(veiculo.ultima_tensao_bateria)));
 
-  const semDadosOBD = !temDadosEcuValidos && (isExclusivoCelular || !temTelemetriaViva);
-
   // Velocímetro OBD2 / Cluster: ativo se modalidade OBD ou se houver dados ECU reais
   const tipoRastreio = veiculo.tipo_fonte_rastreamento as string | undefined;
   const estaEmTransito = estaAtivoOuEmTransito;
   const isModalidadeOBD = tipoRastreio === 'obd_bluetooth' || tipoRastreio === 'obd2' || tipoRastreio === 'obd_4g' || Boolean((veiculo as any).leitor_obd_id || (veiculo as any).id_obd);
-  const temSinalObdReal = (isModalidadeOBD || temDadosEcuValidos) && Number(veiculo.ultimo_rpm || 0) > 0;
+  
+  // Sinal OBD2 Real ativo: requer comunicação viva, veículo em trânsito/parado ligado, ignição != 0 e RPM > 0 (BUILD-150)
+  const ignicaoAtiva = veiculo.ultima_ignicao === 1 || (veiculo.ultima_ignicao == null && estaAtivoOuEmTransito);
+  const temSinalObdReal = temTelemetriaViva && ignicaoAtiva && Number(veiculo.ultimo_rpm || 0) > 0;
+  
+  const semDadosOBD = !temSinalObdReal || !estaAtivoOuEmTransito || veiculo.ultima_ignicao === 0;
+
   const medidorOBDAtivo = isModalidadeOBD || temDadosEcuValidos;
-  const velocidadeKmh = sinalGpsValido ? (Number(veiculo.ultima_velocidade) || 0) : (Number(veiculo.ultima_velocidade) || 0);
-  const rpmAtual = temSinalObdReal ? (Number(veiculo.ultimo_rpm) || 0) : (Number(veiculo.ultimo_rpm) || 0);
+  const velocidadeKmh = sinalGpsValido ? (Number(veiculo.ultima_velocidade) || 0) : 0;
+  const rpmAtual = temSinalObdReal ? (Number(veiculo.ultimo_rpm) || 0) : 0;
   const intensidadeAceleracao = Math.min(100, Math.max(0, Math.round((velocidadeKmh / 140) * 60 + (rpmAtual / 6000) * 40)));
 
   // Aceleração instantânea (km/h por segundo) entre amostras consecutivas
@@ -515,10 +519,10 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
           {/* Cluster Analógico Integrado: Temperatura (C-H), Tacômetro (RPM x100) e Combustível (E-F) */}
           <div className="my-1">
             <ClusterAnalogico
-              rpm={Number(veiculo.ultimo_rpm) || 0}
-              temperatura={veiculo.ultima_temperatura_motor ?? telemetria.temperatura_motor}
+              rpm={temSinalObdReal && estaAtivoOuEmTransito ? Number(veiculo.ultimo_rpm || 0) : 0}
+              temperatura={temSinalObdReal && estaAtivoOuEmTransito ? Number(veiculo.ultima_temperatura_motor || 0) : 0}
               nivelCombustivel={veiculo.ultimo_nivel_combustivel ?? telemetria.nivel_tanque_pct}
-              ignicaoLigada={Boolean(veiculo.ultima_ignicao === 1 || estaAtivoOuEmTransito || (Number(veiculo.ultimo_rpm) > 400))}
+              ignicaoLigada={Boolean(veiculo.ultima_ignicao === 1 && estaAtivoOuEmTransito && temSinalObdReal)}
               tamanho="sm"
             />
           </div>
@@ -529,7 +533,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
               Velocidade {medidorOBDAtivo ? 'ECU' : 'GPS'}: <strong className="text-white font-mono">{velocidadeKmh} km/h</strong>
             </span>
             <span>
-              {temSinalObdReal || (Number(veiculo.ultimo_rpm) > 0) ? (
+              {temSinalObdReal && estaAtivoOuEmTransito ? (
                 <>Acelerador: <strong className="text-emerald-300 font-mono">{(Number(veiculo.ultimo_rpm) || 0) > 900 ? '⚡ Acionado' : 'Marcha Lenta'}</strong></>
               ) : (
                 <span className="text-slate-400 italic">Sem sinal de hardware</span>
@@ -567,8 +571,8 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
               Temp. Motor
             </span>
             {semDadosOBD ? (
-              <span className="text-[8px] font-bold px-1 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700" title={tooltipOBD}>
-                OBD2
+              <span className="text-[8px] font-bold px-1.5 py-0.2 rounded bg-slate-800 text-slate-500 border border-slate-700 uppercase" title={tooltipOBD}>
+                OFFLINE
               </span>
             ) : telemetria.temperatura_status === 'critico' ? (
               <span className="text-[8px] font-black uppercase text-red-400 bg-red-900/60 px-1 rounded animate-pulse">
@@ -586,8 +590,8 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
           </div>
           {semDadosOBD ? (
             <div className="flex items-center gap-1 mt-0.5" title={tooltipOBD}>
-              <span className="font-mono text-xs font-bold text-slate-500">--</span>
-              <span className="text-[9px] text-slate-400 italic">{isExclusivoCelular ? 'Requer OBD2' : 'Sem corrida ativa'}</span>
+              <span className="font-mono text-base font-bold text-slate-500">--</span>
+              <span className="text-[10px] text-slate-500">°C</span>
             </div>
           ) : (
             <div
@@ -599,7 +603,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
                   : 'text-emerald-400'
               }`}
             >
-              {telemetria.temperatura_motor}{' '}
+              {veiculo.ultima_temperatura_motor ?? telemetria.temperatura_motor}{' '}
               <span className="text-[10px] font-normal">°C</span>
             </div>
           )}
@@ -612,23 +616,26 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
               <BatteryCharging className="w-3 h-3 text-amber-400" /> Tensão
             </span>
             {semDadosOBD ? (
-              <span className="text-[8px] font-bold px-1 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700" title={tooltipOBD}>
-                OBD2
+              <span className="text-[8px] font-bold px-1.5 py-0.2 rounded bg-slate-800 text-slate-500 border border-slate-700 uppercase" title={tooltipOBD}>
+                OFFLINE
               </span>
             ) : (
               <span className="font-mono text-[9px] text-slate-500">Volts</span>
             )}
           </div>
           {semDadosOBD ? (
-            <div className="flex items-center gap-1 mt-0.5" title={tooltipOBD}>
-              <span className="font-mono text-xs font-bold text-slate-500">--</span>
-              <span className="text-[9px] text-slate-400 italic">{isExclusivoCelular ? 'Requer OBD2' : 'Sem corrida ativa'}</span>
+            <div className="flex items-baseline gap-1 mt-0.5" title={tooltipOBD}>
+              <span className="font-mono text-base font-bold text-slate-500">--</span>
+              <span className="text-[10px] text-slate-500 font-normal">V</span>
+              <span className="text-[9px] text-slate-500 italic ml-1">Sem sinal OBD2</span>
             </div>
           ) : (
             <div className="text-base font-black text-white font-mono">
-              {telemetria.tensao_v !== null && telemetria.tensao_v !== undefined && !isNaN(Number(telemetria.tensao_v))
-                ? Number(telemetria.tensao_v).toFixed(1)
-                : '--'}{' '}
+              {veiculo.ultima_tensao_bateria != null && !isNaN(Number(veiculo.ultima_tensao_bateria))
+                ? Number(veiculo.ultima_tensao_bateria).toFixed(1)
+                : (telemetria.tensao_v !== null && telemetria.tensao_v !== undefined && !isNaN(Number(telemetria.tensao_v))
+                  ? Number(telemetria.tensao_v).toFixed(1)
+                  : '--')}{' '}
               <span className="text-[10px] font-normal text-slate-400">V</span>
             </div>
           )}
