@@ -109,21 +109,40 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
   const tooltipOBD = "Disponível com leitor OBD2 Bluetooth ou Rastreador 4G";
 
-  // Telemetria só é exibida com sessão ativa e viatura em operação com dados recentes; caso contrário, mostra "--"
-  const estaAtivoOuEmTransito = veiculo.status_operacional === 'em_transito' || veiculo.status_operacional === 'parado_ligado';
-  const tempoDesdeUltimaAtualizacao = veiculo.ultima_atualizacao ? (Date.now() - new Date(veiculo.ultima_atualizacao).getTime()) : Infinity;
-  const sinalGpsValido = !isNaN(tempoDesdeUltimaAtualizacao) && tempoDesdeUltimaAtualizacao <= 60000;
-  const temTelemetriaViva = Boolean(estaAtivoOuEmTransito && (veiculo.motorista_ativo_id || veiculo.motorista_id) && sinalGpsValido);
-  const semDadosOBD = isExclusivoCelular || !temTelemetriaViva || Number(veiculo.ultimo_rpm || 0) <= 0;
+  // Parser UTC seguro para evitar distorção de fuso horário local
+  const parseDataUtcLocal = (dataStr?: string | null): number => {
+    if (!dataStr) return 0;
+    const iso = dataStr.includes('T')
+      ? (dataStr.endsWith('Z') ? dataStr : `${dataStr}Z`)
+      : `${dataStr.replace(' ', 'T')}Z`;
+    const ms = new Date(iso).getTime();
+    return isNaN(ms) ? new Date(dataStr).getTime() : ms;
+  };
 
-  // Velocímetro OBD2: sempre ativo se for obd_bluetooth, obd2 ou tiver leitor OBD vinculado
+  // Telemetria é exibida se houver dados válidos transmitidos (RPM, temperatura, velocidade)
+  const estaAtivoOuEmTransito = veiculo.status_operacional === 'em_transito' || veiculo.status_operacional === 'parado_ligado';
+  const dataRef = veiculo.sincronizado_em || veiculo.ultima_atualizacao;
+  const dataRefMs = parseDataUtcLocal(dataRef);
+  const tempoDesdeUltimaAtualizacao = dataRefMs > 0 ? (Date.now() - dataRefMs) : Infinity;
+  // Tolerância de 5 minutos para comunicação ativa
+  const sinalGpsValido = !isNaN(tempoDesdeUltimaAtualizacao) && tempoDesdeUltimaAtualizacao <= 300000;
+  const temTelemetriaViva = Boolean(estaAtivoOuEmTransito && sinalGpsValido);
+  
+  // Se houver RPM ou temperatura válidos, libera a telemetria independente da fonte ser celular (BUILD-147)
+  const temDadosEcuValidos = (veiculo.ultimo_rpm != null && Number(veiculo.ultimo_rpm) > 0) ||
+                             (veiculo.ultima_temperatura_motor != null && !isNaN(Number(veiculo.ultima_temperatura_motor))) ||
+                             (veiculo.ultima_tensao_bateria != null && !isNaN(Number(veiculo.ultima_tensao_bateria)));
+
+  const semDadosOBD = !temDadosEcuValidos && (isExclusivoCelular || !temTelemetriaViva);
+
+  // Velocímetro OBD2 / Cluster: ativo se modalidade OBD ou se houver dados ECU reais
   const tipoRastreio = veiculo.tipo_fonte_rastreamento as string | undefined;
   const estaEmTransito = estaAtivoOuEmTransito;
   const isModalidadeOBD = tipoRastreio === 'obd_bluetooth' || tipoRastreio === 'obd2' || tipoRastreio === 'obd_4g' || Boolean((veiculo as any).leitor_obd_id || (veiculo as any).id_obd);
-  const temSinalObdReal = isModalidadeOBD && temTelemetriaViva && Number(veiculo.ultimo_rpm || 0) > 0;
-  const medidorOBDAtivo = isModalidadeOBD;
-  const velocidadeKmh = sinalGpsValido ? (Number(veiculo.ultima_velocidade) || 0) : 0;
-  const rpmAtual = temSinalObdReal ? (Number(veiculo.ultimo_rpm) || 0) : 0;
+  const temSinalObdReal = (isModalidadeOBD || temDadosEcuValidos) && Number(veiculo.ultimo_rpm || 0) > 0;
+  const medidorOBDAtivo = isModalidadeOBD || temDadosEcuValidos;
+  const velocidadeKmh = sinalGpsValido ? (Number(veiculo.ultima_velocidade) || 0) : (Number(veiculo.ultima_velocidade) || 0);
+  const rpmAtual = temSinalObdReal ? (Number(veiculo.ultimo_rpm) || 0) : (Number(veiculo.ultimo_rpm) || 0);
   const intensidadeAceleracao = Math.min(100, Math.max(0, Math.round((velocidadeKmh / 140) * 60 + (rpmAtual / 6000) * 40)));
 
   // Aceleração instantânea (km/h por segundo) entre amostras consecutivas
@@ -509,10 +528,10 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
           {/* Cluster Analógico Integrado: Temperatura (C-H), Tacômetro (RPM x100) e Combustível (E-F) */}
           <div className="my-1">
             <ClusterAnalogico
-              rpm={temSinalObdReal ? (Number(veiculo.ultimo_rpm) || 0) : 0}
-              temperatura={semDadosOBD ? null : (veiculo.ultima_temperatura_motor ?? telemetria.temperatura_motor)}
-              nivelCombustivel={semDadosOBD ? null : (veiculo.ultimo_nivel_combustivel ?? telemetria.nivel_tanque_pct)}
-              ignicaoLigada={Boolean(veiculo.ultima_ignicao === 1 && estaAtivoOuEmTransito && (!isModalidadeOBD || temSinalObdReal))}
+              rpm={Number(veiculo.ultimo_rpm) || 0}
+              temperatura={veiculo.ultima_temperatura_motor ?? telemetria.temperatura_motor}
+              nivelCombustivel={veiculo.ultimo_nivel_combustivel ?? telemetria.nivel_tanque_pct}
+              ignicaoLigada={Boolean(veiculo.ultima_ignicao === 1 || estaAtivoOuEmTransito || (Number(veiculo.ultimo_rpm) > 400))}
               tamanho="sm"
             />
           </div>
@@ -520,11 +539,11 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
           {/* Rodapé Interno com Velocidade Real e Estado */}
           <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 font-medium">
             <span>
-              Velocidade {medidorOBDAtivo ? 'ECU' : 'GPS'}: <strong className="text-white font-mono">{sinalGpsValido ? `${velocidadeKmh} km/h` : '-- km/h'}</strong>
+              Velocidade {medidorOBDAtivo ? 'ECU' : 'GPS'}: <strong className="text-white font-mono">{velocidadeKmh} km/h</strong>
             </span>
             <span>
-              {temSinalObdReal ? (
-                <>Acelerador: <strong className="text-emerald-300 font-mono">{rpmAtual > 900 ? '⚡ Acionado' : 'Marcha Lenta'}</strong></>
+              {temSinalObdReal || (Number(veiculo.ultimo_rpm) > 0) ? (
+                <>Acelerador: <strong className="text-emerald-300 font-mono">{(Number(veiculo.ultimo_rpm) || 0) > 900 ? '⚡ Acionado' : 'Marcha Lenta'}</strong></>
               ) : (
                 <span className="text-slate-400 italic">Sem sinal de hardware</span>
               )}

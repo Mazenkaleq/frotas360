@@ -43,6 +43,16 @@ import { gpsTrackerService, TrackerState } from '../services/gpsTrackerService';
 import { telemetriaService } from '../services/telemetriaService';
 import { formatarNumeroSeguro, safeSplit } from '../services/routeMatchingService';
 
+export function parseDataUtcMs(dataStr?: string | null): number {
+  if (!dataStr) return 0;
+  // Normaliza 'YYYY-MM-DD HH:MM:SS' para formato ISO com 'Z' caso não contenha timezone
+  const iso = dataStr.includes('T') 
+    ? (dataStr.endsWith('Z') ? dataStr : `${dataStr}Z`)
+    : `${dataStr.replace(' ', 'T')}Z`;
+  const ms = new Date(iso).getTime();
+  return isNaN(ms) ? new Date(dataStr).getTime() : ms;
+}
+
 export const Dashboard: React.FC = () => {
   const {
     tenantAtual,
@@ -129,28 +139,32 @@ export const Dashboard: React.FC = () => {
           const temSessao = Boolean(sessao || v.motorista_id);
           const vel = Number(v.ultima_velocidade) || 0;
 
-          // Verifica última comunicação (> 3 minutos)
+          // Verifica última comunicação (> 5 minutos tolerância UTC)
           let semComunicacao = false;
           const dataSinc = v.sincronizado_em || v.ultima_atualizacao;
-          if (dataSinc) {
-            const ms = new Date(dataSinc).getTime();
-            if (!isNaN(ms)) {
-              const diffMin = (agora - ms) / 60000;
-              if (diffMin > 3) {
-                semComunicacao = true;
-              }
+          const ms = parseDataUtcMs(dataSinc);
+          if (ms > 0) {
+            const diffMin = Math.abs(agora - ms) / 60000;
+            // Tolerância de 5 minutos para comunicação ativa
+            if (diffMin > 5) {
+              semComunicacao = true;
             }
           }
 
           let statusOperacional: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | 'sem_comunicacao' = 'disponivel';
 
-          // Se passou mais de 3 minutos sem comunicação, a ignição física não pode ser considerada ligada
+          const rpmVal = Number(v.ultimo_rpm) || 0;
+
+          // Se passou mais de 5 minutos sem comunicação, a ignição física não pode ser considerada ligada
           if (semComunicacao || v.status_operacional === 'desligado') {
             if (temSessao) {
               statusOperacional = 'desligado'; // Ou sem comunicação
             } else {
               statusOperacional = 'disponivel';
             }
+          } else if (vel > 3 || rpmVal > 400) {
+            // Regra prioritária de ignição e trânsito (BUILD-147)
+            statusOperacional = vel > 3 ? 'em_transito' : 'parado_ligado';
           } else if (v.status_operacional === 'disponivel' || (!temSessao && !v.motorista_id)) {
             statusOperacional = 'disponivel'; // 🔵 Azul / Disponível (Livre para assumir)
           } else if (v.status_operacional === 'em_transito' || (temSessao && vel >= 2)) {
@@ -738,20 +752,20 @@ export const Dashboard: React.FC = () => {
 
                     <div className="text-right">
                       <div className="font-mono text-xs font-bold text-slate-200">
-                        {v.ultima_velocidade} km/h
+                        {v.ultima_velocidade != null ? `${v.ultima_velocidade} km/h` : '-- km/h'}
                       </div>
                       <div
                         className={`text-[10px] font-semibold ${
-                          (v.tipo_fonte_rastreamento === 'celular' || (v as any).origem_rastreamento === 'celular' || v.ultima_temperatura_motor == null)
+                          v.ultima_temperatura_motor == null || isNaN(Number(v.ultima_temperatura_motor))
                             ? 'text-slate-500'
-                            : (v.ultima_temperatura_motor ?? 0) > 100
+                            : Number(v.ultima_temperatura_motor) > 100
                             ? 'text-red-400'
                             : 'text-slate-400'
                         }`}
                       >
-                        {(v.tipo_fonte_rastreamento === 'celular' || (v as any).origem_rastreamento === 'celular' || v.ultima_temperatura_motor == null)
-                          ? '--'
-                          : `${v.ultima_temperatura_motor}°C`}
+                        {v.ultima_temperatura_motor != null && !isNaN(Number(v.ultima_temperatura_motor))
+                          ? `${v.ultima_temperatura_motor}°C`
+                          : '--'}
                       </div>
                     </div>
                   </button>
@@ -811,11 +825,13 @@ export const Dashboard: React.FC = () => {
                     <p className="text-xs text-slate-400 mt-0.5">{v.marca} {v.modelo}</p>
                   </div>
                   <div className="text-right">
-                    <span className="text-sm font-mono font-bold text-white">{v.ultima_velocidade} km/h</span>
+                    <span className="text-sm font-mono font-bold text-white">
+                      {v.ultima_velocidade != null ? `${v.ultima_velocidade} km/h` : '-- km/h'}
+                    </span>
                     <p className="text-xs text-slate-400">
-                      {(v.tipo_fonte_rastreamento === 'celular' || (v as any).origem_rastreamento === 'celular')
-                        ? '--'
-                        : `${v.ultima_temperatura_motor}°C`}
+                      {v.ultima_temperatura_motor != null && !isNaN(Number(v.ultima_temperatura_motor))
+                        ? `${v.ultima_temperatura_motor}°C`
+                        : '--'}
                     </p>
                   </div>
                 </button>
