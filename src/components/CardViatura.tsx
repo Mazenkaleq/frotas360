@@ -145,7 +145,13 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
   const semDadosOBD = !temSinalObdReal || !estaAtivoOuEmTransito || veiculo.ultima_ignicao === 0;
 
   const medidorOBDAtivo = isModalidadeOBD || temDadosEcuValidos;
-  const velocidadeKmh = sinalGpsValido ? (Number(veiculo.ultima_velocidade) || 0) : 0;
+  
+  // Prioridade Absoluta da Velocidade OBD2 e Corte de Flutuação de GPS (< 4 km/h) (BUILD-151)
+  const velBruta = Number(veiculo?.ultima_velocidade || (veiculo as any)?.velocidade || 0);
+  const velocidadeKmh = (temSinalObdReal && (veiculo as any)?.dados_obd?.velocidade !== undefined)
+    ? Number((veiculo as any).dados_obd.velocidade)
+    : (velBruta < 4 ? 0 : velBruta);
+
   const rpmAtual = temSinalObdReal ? (Number(veiculo.ultimo_rpm) || 0) : 0;
   const intensidadeAceleracao = Math.min(100, Math.max(0, Math.round((velocidadeKmh / 140) * 60 + (rpmAtual / 6000) * 40)));
 
@@ -473,7 +479,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
           <div className="mt-1 flex items-baseline justify-between">
             <span className="text-2xl font-black tracking-tight text-white font-mono">
-              {Number(veiculo?.ultima_velocidade || (veiculo as any)?.velocidade || 0)}
+              {velocidadeKmh}
             </span>
             <span className="text-xs font-bold text-slate-400">km/h</span>
           </div>
@@ -482,14 +488,14 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
           <div className="w-full bg-slate-800 rounded-full h-1.5 mt-2 overflow-hidden">
             <div
               className={`h-full transition-all duration-300 rounded-full ${
-                (Number(veiculo?.ultima_velocidade || 0)) > 80
+                velocidadeKmh > 80
                   ? 'bg-rose-500'
-                  : (Number(veiculo?.ultima_velocidade || 0)) > 40
+                  : velocidadeKmh > 40
                   ? 'bg-amber-400'
                   : 'bg-emerald-400'
               }`}
               style={{
-                width: `${Math.min(100, (Number(veiculo?.ultima_velocidade || 0) / 120) * 100)}%`
+                width: `${Math.min(100, (velocidadeKmh / 120) * 100)}%`
               }}
             />
           </div>

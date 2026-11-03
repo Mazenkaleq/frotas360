@@ -154,6 +154,9 @@ export const Dashboard: React.FC = () => {
           let statusOperacional: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | 'sem_comunicacao' = 'disponivel';
 
           const rpmVal = Number(v.ultimo_rpm) || 0;
+          // Corte de ruído cinemático residual (< 4 km/h) (BUILD-151)
+          const velTratada = vel < 4 ? 0 : vel;
+          const ignicaoLigada = v.ultima_ignicao === 1 || (v.ultima_ignicao == null && (rpmVal > 400 || velTratada >= 5));
 
           // Se passou mais de 5 minutos sem comunicação, a ignição física não pode ser considerada ligada
           if (semComunicacao || v.status_operacional === 'desligado') {
@@ -162,14 +165,16 @@ export const Dashboard: React.FC = () => {
             } else {
               statusOperacional = 'disponivel';
             }
-          } else if (vel > 3 || rpmVal > 400) {
-            // Regra prioritária de ignição e trânsito (BUILD-147)
-            statusOperacional = vel > 3 ? 'em_transito' : 'parado_ligado';
+          } else if (velTratada >= 5 && ignicaoLigada) {
+            // Um veículo só é em_transito se velocidade >= 5 km/h E ignição ligada (BUILD-151)
+            statusOperacional = 'em_transito';
+          } else if (ignicaoLigada || rpmVal > 400) {
+            statusOperacional = 'parado_ligado';
           } else if (v.status_operacional === 'disponivel' || (!temSessao && !v.motorista_id)) {
             statusOperacional = 'disponivel'; // 🔵 Azul / Disponível (Livre para assumir)
-          } else if (v.status_operacional === 'em_transito' || (temSessao && vel >= 2)) {
+          } else if (v.status_operacional === 'em_transito' && velTratada >= 5) {
             statusOperacional = 'em_transito'; // 🟢 Verde (Em Trânsito)
-          } else if (v.status_operacional === 'parado_ligado' || (temSessao && vel < 2)) {
+          } else if (v.status_operacional === 'parado_ligado' || temSessao) {
             statusOperacional = 'parado_ligado'; // 🟡 Amarelo (Parado Ligado)
           } else {
             statusOperacional = (v.status_operacional as any) || 'disponivel';

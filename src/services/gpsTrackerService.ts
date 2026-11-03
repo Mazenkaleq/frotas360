@@ -374,6 +374,9 @@ class GpsTrackerService {
       ? +(rawSpeed * 3.6).toFixed(1)
       : 0;
 
+    // Corte de Ruído de Satélite no GPS: se inferior a 4 km/h (~1.1 m/s), trata como ruído de satélite parado (BUILD-151)
+    const velocidadeGpsTratada = speedGpsBruta < 4 ? 0 : speedGpsBruta;
+
     // Spike Filter: descarta leituras de antena acima de 160 km/h
     if (speedGpsBruta > 160) {
       return;
@@ -382,15 +385,13 @@ class GpsTrackerService {
     const obdCheck = obdBluetoothService.getTelemetria();
     const velObdCheck = (obdCheck.status === 'conectado_bluetooth' && obdCheck.velocidade > 0) ? obdCheck.velocidade : 0;
 
-    // Deadband: se velocidade GPS < 3.5 km/h e OBD2 == 0, força 0 km/h
-    let velocidadeKmH = (speedGpsBruta < 3.5 && velObdCheck <= 0)
-      ? 0
-      : Math.round(velObdCheck > 0 ? velObdCheck : speedGpsBruta);
+    // Prioridade Absoluta: Sensor OBD2 da ECU (PID 010D) sobre o GPS
+    let velocidadeKmH = velObdCheck > 0 ? Math.round(velObdCheck) : Math.round(velocidadeGpsTratada);
 
     let distFromLastMove = 0;
     if (this.lastMovementLat !== null && this.lastMovementLng !== null) {
       distFromLastMove = calcularDistanciaMetros(this.lastMovementLat, this.lastMovementLng, currentLat, currentLng);
-      if (distFromLastMove >= 15 && velocidadeKmH >= 3.5) {
+      if (distFromLastMove >= 15 && velocidadeKmH >= 4) {
         this.lastMovementTime = now;
         this.lastMovementLat = currentLat;
         this.lastMovementLng = currentLng;
@@ -428,12 +429,12 @@ class GpsTrackerService {
       if (obd.nivelCombustivel > 0) nivelCombustivel = obd.nivelCombustivel;
     }
 
-    // Regra Crítica: Se OBD2 desconectado ou rpm === 0 e velocidade < 2, veículo está desligado
+    // Regra Crítica: Se OBD2 desconectado ou rpm === 0 e velocidade < 4, veículo está parado
     const ignicaoReal: number = (this.fonteDado === 'obd_bluetooth')
-      ? (obdStatus === 'desconectado' || (rpm ?? 0) === 0 ? (velocidadeKmH >= 3 ? 1 : 0) : ((rpm ?? 0) > 400 || velocidadeKmH >= 2 ? 1 : 0))
-      : (velocidadeKmH >= 2 ? 1 : 1); // no celular, durante turno ativo, ignição é 1
+      ? (obdStatus === 'desconectado' || (rpm ?? 0) === 0 ? (velocidadeKmH >= 4 ? 1 : 0) : ((rpm ?? 0) > 400 || velocidadeKmH >= 4 ? 1 : 0))
+      : (velocidadeKmH >= 4 ? 1 : 1); // no celular, durante turno ativo, ignição é 1
 
-    const statusOperacionalReal = (velocidadeKmH >= this.velocidadeMinima)
+    const statusOperacionalReal = (velocidadeKmH >= 5 && ignicaoReal === 1)
       ? 'em_transito'
       : (ignicaoReal === 1 ? 'parado_ligado' : 'desligado');
 

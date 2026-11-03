@@ -69,7 +69,9 @@ class TelemetriaService {
    * Calcula as métricas de consumo e saúde do motor a partir dos PIDs do OBD2
    */
   public calcularMetricas(input: TelemetriaPidsInput): MetricasConsumoECU {
-    const velocidade = Math.max(0, Number(input.velocidade_kmh ?? 0));
+    const rawVel = Math.max(0, Number(input.velocidade_kmh ?? 0));
+    // Corte de flutuação de satélite: se menor que 4 km/h, trata como 0 km/h (BUILD-151)
+    const velocidade = rawVel < 4 ? 0 : rawVel;
     const rpm = Math.max(0, Number(input.rpm ?? 0));
     const tempMotor = Number(input.temperatura_motor ?? 0);
     const tensaoBateria = +(Number(input.tensao_bateria_v ?? 0)).toFixed(1);
