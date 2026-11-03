@@ -457,51 +457,38 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
           </div>
         </div>
 
-        {/* 🛢️ Nível do Tanque */}
-        <div className="bg-slate-900/90 p-2 rounded-xl border border-slate-800" title={semDadosOBD ? tooltipOBD : undefined}>
-          <div className="flex items-center justify-between text-slate-400 text-[10px] mb-1">
-            <span className="flex items-center gap-1 font-semibold uppercase text-amber-400">
-              <Droplet className="w-3 h-3" /> Nível Tanque
-            </span>
-            {semDadosOBD ? (
-              <span className="text-[8px] font-bold px-1 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700" title={tooltipOBD}>
-                OBD2
-              </span>
-            ) : (
-              <span className="font-mono font-bold text-white text-[10px]">
-                {telemetria.nivel_tanque_pct}%
-              </span>
-            )}
-          </div>
-          {semDadosOBD ? (
-            <div className="mt-0.5" title={tooltipOBD}>
-              <div className="flex items-center gap-1">
-                <span className="font-mono text-xs font-bold text-slate-500">--</span>
-                <span className="text-[9px] text-slate-400 italic">{isExclusivoCelular ? 'Requer OBD2' : 'Sem corrida ativa'}</span>
-              </div>
-              <div className="w-full bg-slate-800 rounded-full h-1 overflow-hidden mt-1">
-                <div className="h-full bg-slate-700" style={{ width: '0%' }} />
-              </div>
+        {/* ⚡ VELOCIDADE EM TEMPO REAL */}
+        <div className="bg-slate-900/80 p-2.5 rounded-xl border border-slate-800 flex flex-col justify-between shadow-md">
+          <div className="flex items-center justify-between text-[10px] text-slate-400">
+            <div className="flex items-center gap-1.5 font-bold text-sky-400">
+              <Gauge className="w-3.5 h-3.5"/>
+              <span>VELOCIDADE</span>
             </div>
-          ) : (
-            <>
-              <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden mt-1 border border-slate-700/60">
-                <div
-                  className={`h-full rounded-full transition-all duration-500 ${
-                    telemetria.nivel_tanque_pct <= 15
-                      ? 'bg-red-500'
-                      : telemetria.nivel_tanque_pct <= 30
-                      ? 'bg-amber-400'
-                      : 'bg-emerald-400'
-                  }`}
-                  style={{ width: `${telemetria.nivel_tanque_pct}%` }}
-                />
-              </div>
-              <div className="text-[8px] text-slate-500 mt-0.5 flex justify-between font-mono">
-                <span>{telemetria.nivel_tanque_pct}%</span>
-              </div>
-            </>
-          )}
+            <span className="text-[9px] font-semibold text-slate-500 uppercase">Tempo Real</span>
+          </div>
+
+          <div className="mt-1 flex items-baseline justify-between">
+            <span className="text-2xl font-black tracking-tight text-white font-mono">
+              {Number(veiculo?.ultima_velocidade || (veiculo as any)?.velocidade || 0)}
+            </span>
+            <span className="text-xs font-bold text-slate-400">km/h</span>
+          </div>
+
+          {/* Barra de Intensidade / Dinâmica de Velocidade */}
+          <div className="w-full bg-slate-800 rounded-full h-1.5 mt-2 overflow-hidden">
+            <div
+              className={`h-full transition-all duration-300 rounded-full ${
+                (Number(veiculo?.ultima_velocidade || 0)) > 80
+                  ? 'bg-rose-500'
+                  : (Number(veiculo?.ultima_velocidade || 0)) > 40
+                  ? 'bg-amber-400'
+                  : 'bg-emerald-400'
+              }`}
+              style={{
+                width: `${Math.min(100, (Number(veiculo?.ultima_velocidade || 0) / 120) * 100)}%`
+              }}
+            />
+          </div>
         </div>
       </div>
 
