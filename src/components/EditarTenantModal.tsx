@@ -121,7 +121,7 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-xl overflow-hidden shadow-2xl my-6 animate-scaleUp">
+      <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-xl shadow-2xl my-6 animate-scaleUp">
         {/* Header */}
         <div className="flex items-center justify-between p-6 border-b border-slate-800 bg-slate-950/80">
           <div className="flex items-center gap-2.5">
@@ -369,7 +369,7 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
                       <HelpCircle className="w-3.5 h-3.5" />
                     </button>
                     {tooltipAtivo === 'tempo' && (
-                      <div className="absolute bottom-full left-0 mb-2 w-64 p-3 bg-slate-900/95 border border-slate-700 rounded-xl shadow-2xl backdrop-blur-md z-[100] animate-fadeIn pointer-events-auto">
+                      <div className="absolute left-0 bottom-full mb-2 z-50 w-64 p-3 bg-slate-900/95 border border-slate-700 rounded-lg shadow-2xl backdrop-blur-md text-left animate-fadeIn pointer-events-auto">
                         <div className="text-[11px] font-bold text-cyan-400 uppercase tracking-wide mb-1 flex items-center gap-1">
                           <span>Filtro de Relevância</span>
                         </div>
@@ -416,14 +416,14 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
                       <HelpCircle className="w-3.5 h-3.5" />
                     </button>
                     {tooltipAtivo === 'raio' && (
-                      <div className="absolute bottom-full left-0 mb-2 w-64 p-3 bg-slate-900/95 border border-slate-700 rounded-xl shadow-2xl backdrop-blur-md z-[100] animate-fadeIn pointer-events-auto">
+                      <div className="absolute bottom-full right-0 mb-2 w-64 p-3 bg-slate-900/95 border border-slate-700 rounded-lg shadow-2xl backdrop-blur-md z-50 text-left animate-fadeIn pointer-events-auto">
                         <div className="text-[11px] font-bold text-cyan-400 uppercase tracking-wide mb-1 flex items-center gap-1">
                           <span>Cerca de Tolerância GPS</span>
                         </div>
                         <p className="text-[11px] text-slate-200 leading-relaxed font-normal normal-case">
                           Raio máximo de oscilação do GPS (ex: 25 metros). Garante que pequenas flutuações de satélite enquanto o carro estiver estacionado no mesmo local sejam consolidadas na mesma parada.
                         </p>
-                        <div className="absolute top-full left-3 w-2 h-2 bg-slate-900/95 border-r border-b border-slate-700 transform rotate-45 -mt-1" />
+                        <div className="absolute top-full right-3 w-2 h-2 bg-slate-900/95 border-r border-b border-slate-700 transform rotate-45 -mt-1" />
                       </div>
                     )}
                   </div>
@@ -463,14 +463,14 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
                       <HelpCircle className="w-3.5 h-3.5" />
                     </button>
                     {tooltipAtivo === 'vel' && (
-                      <div className="absolute bottom-full right-0 sm:left-0 sm:right-auto mb-2 w-64 p-3 bg-slate-900/95 border border-slate-700 rounded-xl shadow-2xl backdrop-blur-md z-[100] animate-fadeIn pointer-events-auto">
+                      <div className="absolute bottom-full right-0 mb-2 w-64 p-3 bg-slate-900/95 border border-slate-700 rounded-lg shadow-2xl backdrop-blur-md z-50 text-left animate-fadeIn pointer-events-auto">
                         <div className="text-[11px] font-bold text-cyan-400 uppercase tracking-wide mb-1 flex items-center gap-1">
                           <span>Gatilho de Carro Parado</span>
                         </div>
                         <p className="text-[11px] text-slate-200 leading-relaxed font-normal normal-case">
                           Velocidade limite para considerar o veículo estático (ex: 2.0 km/h). Evita que leituras residuais de satélite (0.4 a 1.2 km/h com o carro parado) sejam computadas como trânsito.
                         </p>
-                        <div className="absolute top-full right-3 sm:left-3 sm:right-auto w-2 h-2 bg-slate-900/95 border-r border-b border-slate-700 transform rotate-45 -mt-1" />
+                        <div className="absolute top-full right-3 w-2 h-2 bg-slate-900/95 border-r border-b border-slate-700 transform rotate-45 -mt-1" />
                       </div>
                     )}
                   </div>
