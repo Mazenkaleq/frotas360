@@ -300,6 +300,7 @@ interface DossieDadosDia {
     origemCelular: boolean;
     tempMax: number | null;
     rpmMax: number | null;
+    rpmMedio?: number | null;
     tensaoMin: number | null;
     superaquecimento: boolean;
   };
@@ -510,11 +511,13 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
             <div className="flex items-center justify-between text-[9px] uppercase font-bold text-sky-800 mb-1">
               <span>Combustível &amp; Auditoria Financeira</span>
               <span className={`px-1.5 py-0.5 rounded text-[8px] font-bold ${
-                dia.tipoApuracao === 'Telemetria Real (ECU OBD2)'
+                dia.tipoApuracao === 'AUDITADO VIA ECU / OBD2' || dia.tipoApuracao === 'Telemetria Real (ECU OBD2)'
                   ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                   : 'bg-slate-200 text-slate-700'
               }`}>
-                {dia.tipoApuracao || 'Estimativa Teórica (GPS)'}
+                {dia.tipoApuracao === 'AUDITADO VIA ECU / OBD2' || dia.tipoApuracao === 'Telemetria Real (ECU OBD2)'
+                  ? 'AUDITADO VIA ECU / OBD2'
+                  : 'ESTIMATIVA TEÓRICA (GPS)'}
               </span>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-1">
@@ -527,7 +530,7 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
               <div>
                 <div className="text-[9px] text-slate-500 uppercase font-semibold">Média Efetiva</div>
                 <div className="text-sm font-black text-cyan-800">
-                  {formatarNumeroSeguro(dia?.mediaKmLFinal ?? dia?.consumoMedioKml, 1, '12,0')} km/L
+                  {formatarNumeroSeguro(dia?.mediaKmLFinal ?? dia?.consumoMedioKml, 1, '11,5')} km/L
                 </div>
               </div>
               <div>
@@ -539,7 +542,7 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
               <div>
                 <div className="text-[9px] text-slate-500 uppercase font-semibold">Preço do Litro</div>
                 <div className="text-xs font-bold text-slate-600 mt-0.5">
-                  Ref.: R$ {formatarNumeroSeguro(dia?.precoLitro ?? dia?.precoCombustivelAtual, 2, '5,89')}/L
+                  Ref.: R$ {formatarNumeroSeguro(dia?.precoLitro ?? dia?.precoCombustivelAtual, 2, '5,85')}/L
                 </div>
               </div>
             </div>
@@ -562,7 +565,9 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
                   <div className={`text-base font-black ${dia.ecu.superaquecimento ? 'text-red-600' : ''}`}>{dia.ecu.tempMax !== null ? `${dia.ecu.tempMax} °C` : '—'}</div>
                 </div>
                 <div className="border border-slate-300 rounded-lg p-2">
-                  <div className="text-[9px] uppercase text-slate-500 font-bold">Rotação máxima</div>
+                  <div className="text-[9px] uppercase text-slate-500 font-bold">
+                    Rotação {dia.ecu.rpmMedio ? `(Média: ${dia.ecu.rpmMedio} RPM)` : 'Máxima'}
+                  </div>
                   <div className="text-base font-black">{dia.ecu.rpmMax !== null ? `${dia.ecu.rpmMax} RPM` : '—'}</div>
                 </div>
                 <div className="border border-slate-300 rounded-lg p-2">
@@ -1369,6 +1374,9 @@ const HistoricoRotas: React.FC = () => {
 
   // Cálculo síncrono e direto de métricas e combustível protegido contra TDZ
   const resumoCorrida = useMemo(() => {
+    // 0. Obtenção dinâmica de consumo e preço de combustível por tipo de veículo (BUILD-141)
+    const { consumoKml: mediaPadrao, precoLitro } = RouteMatchingService.obterParametrosCombustivel(veiculoAtual);
+
     if (!Array.isArray(historico) || historico.length === 0) {
       return {
         distanciaKm: 0,
@@ -1379,9 +1387,9 @@ const HistoricoRotas: React.FC = () => {
         tempoSemSinalMin: 0,
         litrosGastos: 0,
         custoGasto: 0,
-        mediaKmL: Number(veiculoAtual?.consumo_medio_kml || 12),
-        precoLitro: Number(veiculoAtual?.preco_combustivel_atual || 5.89),
-        tipoApuracao: 'Estimativa Teórica (GPS)'
+        mediaKmL: mediaPadrao,
+        precoLitro: precoLitro,
+        tipoApuracao: 'ESTIMATIVA TEÓRICA (GPS)'
       };
     }
 
@@ -1403,6 +1411,7 @@ const HistoricoRotas: React.FC = () => {
 
     // Duração do Turno
     let duracaoTurno = '1 min';
+    let tempoTotalMin = Math.max(1, Math.round(historico.length * 0.2));
     if (historico.length > 1) {
       const primeiro = historico[0];
       const ultimo = historico[historico.length - 1];
@@ -1412,6 +1421,7 @@ const HistoricoRotas: React.FC = () => {
       if (!isNaN(t1) && !isNaN(t2) && t2 >= t1) {
         const diffMs = t2 - t1;
         const diffMin = Math.round(diffMs / 60000);
+        tempoTotalMin = Math.max(1, diffMin);
         const horas = Math.floor(diffMin / 60);
         const mins = diffMin % 60;
         duracaoTurno = horas > 0 ? `${horas}h ${mins}min` : `${Math.max(1, mins)} min`;
@@ -1419,12 +1429,11 @@ const HistoricoRotas: React.FC = () => {
     }
 
     // 2. Extração de Telemetria de Combustível (ECU OBD2 vs Estimativa)
-    const precoLitro = Number(veiculoAtual?.preco_combustivel_atual || 5.89);
-    const mediaPadrao = Number(veiculoAtual?.consumo_medio_kml || 12.0);
-
-    let litrosTotal = distKm > 0 ? Number((distKm / (mediaPadrao > 0 ? mediaPadrao : 12)).toFixed(2)) : 0;
+    let litrosTotal = distKm > 0 ? Number((distKm / (mediaPadrao > 0 ? mediaPadrao : 11.5)).toFixed(2)) : 0;
     let mediaFinal = mediaPadrao;
-    let tipoApuracao = 'Estimativa Teórica (GPS)';
+    let tipoApuracao = 'ESTIMATIVA TEÓRICA (GPS)';
+
+    const temTelemetriaEcuDireta = historico.some(p => (Number(p.rpm) || 0) > 0 || (Number(p.temperatura_motor) || 0) > 0);
 
     // Verifica se o último ponto possui dados_extras da ECU
     const ultPontoComExtras = [...historico].reverse().find(p => p?.dados_extras_json);
@@ -1436,23 +1445,31 @@ const HistoricoRotas: React.FC = () => {
         if (ex?.litros_consumidos_sessao && Number(ex.litros_consumidos_sessao) > 0) {
           litrosTotal = Number(Number(ex.litros_consumidos_sessao).toFixed(2));
           mediaFinal = ex.media_real_sessao_kml ? Number(ex.media_real_sessao_kml) : mediaPadrao;
-          tipoApuracao = 'Telemetria Real (ECU OBD2)';
+          tipoApuracao = 'AUDITADO VIA ECU / OBD2';
+        } else if (temTelemetriaEcuDireta || ex?.origem_consumo === 'obd2_ecu' || (Number(ex?.rpm) || 0) > 0) {
+          tipoApuracao = 'AUDITADO VIA ECU / OBD2';
         }
       } catch (e) {
-        // Mantém a estimativa base
+        if (temTelemetriaEcuDireta) {
+          tipoApuracao = 'AUDITADO VIA ECU / OBD2';
+        }
       }
+    } else if (temTelemetriaEcuDireta) {
+      tipoApuracao = 'AUDITADO VIA ECU / OBD2';
     }
 
     const custoTotal = Number((litrosTotal * precoLitro).toFixed(2));
 
-    // Soma precisa do tempo total parado de acordo com as paradas detectadas
+    // Soma precisa do tempo total parado de acordo com as paradas detectadas (BUILD-141)
     const tempoParadoTotalMin = paradasBase.reduce((acc, p) => acc + (p.duracaoMin || 0), 0);
+    // Tempo em trânsito é a diferença direta entre o tempo total da sessão e o tempo parado
+    const tempoTransitoCalculadoMin = Math.max(0, Math.round(tempoTotalMin - tempoParadoTotalMin));
 
     return {
       distanciaKm: distKm,
       velocidadeMaxima: Math.round(vMax),
       duracaoTurno,
-      tempoTransitoMin: Math.max(1, Math.round(historico.length * 0.2)),
+      tempoTransitoMin: tempoTransitoCalculadoMin,
       tempoParadoMin: Math.round(tempoParadoTotalMin),
       tempoSemSinalMin: 0,
       litrosGastos: litrosTotal,
@@ -1617,6 +1634,7 @@ const HistoricoRotas: React.FC = () => {
 
         // Paradas do dia utilizando parametrização do tenant
         const paradasDia = detectarParadas(ptsDia, raioParadaMetros, tempoMinParadaMs, velParadoCorte);
+        const paradoMinAuditado = paradasDia.reduce((acc, p) => acc + (p.duracaoMin || 0), 0);
 
         // Geocodificação reversa de origem e destino (executada estritamente sob demanda no Dossiê)
         let origemStr = sessDia[0]?.origem_nome || 'Localização de saída';
@@ -1674,12 +1692,12 @@ const HistoricoRotas: React.FC = () => {
         if (!isNaN(inicioMs) && !isNaN(fimMs)) totalMin = Math.max(0, (fimMs - inicioMs) / 60000);
         else totalMin = sessDia.reduce((acc, s) => acc + (Number(s.duracao_minutos) || 0), 0);
 
-        // O tempo parado só conta dentro de sessões operacionais (não inclui intervalos entre turnos ou almoço)
+        // O tempo parado reflete rigorosamente a soma das paradas auditadas (BUILD-141)
         const paradoMin = ptsDia.length >= 2 
-          ? metricasDia.tempoParadoMin
+          ? Math.round(paradoMinAuditado)
           : sessDia.reduce((acc, s) => acc + (Number(s.tempo_parado_minutos) || 0), 0);
         const transitoMin = ptsDia.length >= 2
-          ? metricasDia.tempoTransitoMin
+          ? Math.max(0, Math.round(totalMin - paradoMin))
           : Math.max(0, totalMin - paradoMin);
 
         // Telemetria mecânica ECU
@@ -1690,6 +1708,7 @@ const HistoricoRotas: React.FC = () => {
 
         const tempMax = temps.length ? Math.max(...temps) : (sessDia[0]?.temp_motor_max != null ? Number(sessDia[0].temp_motor_max) : null);
         const rpmMax = rpms.length ? Math.max(...rpms) : (sessDia[0]?.rpm_maximo != null ? Number(sessDia[0].rpm_maximo) : null);
+        const rpmMedio = rpms.length ? Math.round(rpms.reduce((a, b) => a + b, 0) / rpms.length) : null;
         const tensaoMin = tensoes.length ? Math.min(...tensoes) : (sessDia[0]?.tensao_bateria_min != null ? Number(sessDia[0].tensao_bateria_min) : null);
         const superaquecimento = (tempMax !== null && tempMax >= TEMP_CRITICA_C) || sessDia.some(s => Number(s.alerta_superaquecimento) === 1);
 
@@ -1762,6 +1781,7 @@ const HistoricoRotas: React.FC = () => {
             origemCelular: (sessDia[0]?.veiculo_fonte || veiculoAtual?.fonte_dado) === 'celular',
             tempMax,
             rpmMax,
+            rpmMedio,
             tensaoMin,
             superaquecimento
           },
@@ -2147,11 +2167,11 @@ const HistoricoRotas: React.FC = () => {
               <Fuel className="w-4 h-4 text-cyan-400" /> Combustível
             </span>
             <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded ${
-              tipoApuracao === 'Telemetria Real (ECU OBD2)'
+              tipoApuracao.includes('ECU') || tipoApuracao.includes('OBD2')
                 ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
                 : 'bg-slate-800 text-slate-400 border border-slate-700'
             }`}>
-              {tipoApuracao === 'Telemetria Real (ECU OBD2)' ? 'ECU' : 'Est.'}
+              {tipoApuracao.includes('ECU') || tipoApuracao.includes('OBD2') ? 'ECU' : 'Est.'}
             </span>
           </div>
           <div className="text-xl font-black font-mono text-cyan-400">

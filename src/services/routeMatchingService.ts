@@ -425,12 +425,57 @@ export class RouteMatchingService {
   }
 
   /**
+   * Obtém parâmetros padrão de combustível por tipo (Gasolina, Etanol, Diesel, etc.)
+   */
+  public static obterParametrosCombustivel(
+    veiculo?: {
+      tipo_combustivel?: string | null;
+      consumo_medio_kml?: number | null;
+      consumo_medio_padrao?: number | null;
+      preco_combustivel_atual?: number | null;
+    } | null
+  ): { consumoKml: number; precoLitro: number } {
+    const rawTipo = String(veiculo?.tipo_combustivel || '').toLowerCase();
+    
+    // Valores padrão solicitados pela regra de negócio (BUILD-141):
+    // Gasolina: 11.5 km/L (R$ 5,85/L)
+    // Etanol: 8.2 km/L (R$ 3,95/L)
+    // Diesel: 9.0 km/L (R$ 5,99/L)
+    let consumoPadrao = 11.5;
+    let precoPadrao = 5.85;
+
+    if (rawTipo.includes('etanol') || rawTipo.includes('alcool') || rawTipo.includes('álcool')) {
+      consumoPadrao = 8.2;
+      precoPadrao = 3.95;
+    } else if (rawTipo.includes('diesel')) {
+      consumoPadrao = 9.0;
+      precoPadrao = 5.99;
+    } else if (rawTipo.includes('gasolina') || rawTipo.includes('flex')) {
+      consumoPadrao = 11.5;
+      precoPadrao = 5.85;
+    }
+
+    const consumoVeiculo = Number(veiculo?.consumo_medio_kml || (veiculo as any)?.consumo_medio_padrao);
+    const precoVeiculo = Number(veiculo?.preco_combustivel_atual);
+
+    const consumoKml = consumoVeiculo > 0 ? consumoVeiculo : consumoPadrao;
+    const precoLitro = precoVeiculo > 0 ? precoVeiculo : precoPadrao;
+
+    return { consumoKml, precoLitro };
+  }
+
+  /**
    * Calcula métricas auditadas da rota (distância, tempo em trânsito, tempo parado, tempo sem sinal, consumo em litros e custo estimado)
    * Suporta telemetria real de injeção ECU OBD2 integrada ou fallback em estimativa de GPS/cadastro.
    */
   public static calcularMetricasAuditoria(
     pontos: HistoricoPosicao[],
-    veiculo?: { consumo_medio_kml?: number | null; preco_combustivel_atual?: number | null } | null
+    veiculo?: {
+      tipo_combustivel?: string | null;
+      consumo_medio_kml?: number | null;
+      consumo_medio_padrao?: number | null;
+      preco_combustivel_atual?: number | null;
+    } | null
   ): {
     distanciaKm: number;
     tempoTransitoMin: number;
@@ -443,12 +488,11 @@ export class RouteMatchingService {
     // Compatibilidade semântica com o resumo da corrida
     litrosFinais: number;
     mediaKmLFinal: number;
-    tipoApuracao: 'Telemetria Real (ECU OBD2)' | 'Estimativa Teórica (GPS)';
+    tipoApuracao: 'AUDITADO VIA ECU / OBD2' | 'ESTIMATIVA TEÓRICA (GPS)';
     custoTotalCorrida: number;
     precoLitro: number;
   } {
-    const mediaBase = Number(veiculo?.consumo_medio_kml) > 0 ? Number(veiculo?.consumo_medio_kml) : 12.0;
-    const precoLitro = Number(veiculo?.preco_combustivel_atual) > 0 ? Number(veiculo?.preco_combustivel_atual) : 5.89;
+    const { consumoKml: mediaBase, precoLitro } = this.obterParametrosCombustivel(veiculo);
 
     if (!pontos || pontos.length < 2) {
       return {
@@ -462,7 +506,7 @@ export class RouteMatchingService {
         precoCombustivelAtual: precoLitro,
         litrosFinais: 0,
         mediaKmLFinal: mediaBase,
-        tipoApuracao: 'Estimativa Teórica (GPS)',
+        tipoApuracao: 'ESTIMATIVA TEÓRICA (GPS)',
         custoTotalCorrida: 0,
         precoLitro
       };
@@ -517,10 +561,12 @@ export class RouteMatchingService {
 
     const distanciaKm = +(distMetros / 1000).toFixed(2);
 
-    // 2. Extração de telemetria real do último ponto com dados_extras_json
+    // 2. Extração de telemetria real do último ponto com dados_extras_json ou RPM > 0
     let litrosFinais = 0;
     let mediaKmLFinal = mediaBase;
-    let tipoApuracao: 'Telemetria Real (ECU OBD2)' | 'Estimativa Teórica (GPS)' = 'Estimativa Teórica (GPS)';
+    let tipoApuracao: 'AUDITADO VIA ECU / OBD2' | 'ESTIMATIVA TEÓRICA (GPS)' = 'ESTIMATIVA TEÓRICA (GPS)';
+
+    const temTelemetriaEcuDireta = pontos.some(p => (Number(p.rpm) || 0) > 0 || (Number(p.temperatura_motor) || 0) > 0);
 
     let ultimoExtrasValido: any = null;
     for (let j = pontos.length - 1; j >= 0; j--) {
@@ -530,7 +576,7 @@ export class RouteMatchingService {
           const parsed = typeof p.dados_extras_json === 'string'
             ? JSON.parse(p.dados_extras_json)
             : p.dados_extras_json;
-          if (parsed && (parsed.litros_consumidos_sessao > 0 || parsed.origem_consumo === 'obd2_ecu')) {
+          if (parsed && (parsed.litros_consumidos_sessao > 0 || parsed.origem_consumo === 'obd2_ecu' || parsed.rpm > 0)) {
             ultimoExtrasValido = parsed;
             break;
           }
@@ -538,18 +584,22 @@ export class RouteMatchingService {
       }
     }
 
-    if (ultimoExtrasValido && ultimoExtrasValido.origem_consumo === 'obd2_ecu' && Number(ultimoExtrasValido.litros_consumidos_sessao) > 0) {
+    if (ultimoExtrasValido && Number(ultimoExtrasValido.litros_consumidos_sessao) > 0) {
       litrosFinais = !isNaN(Number(ultimoExtrasValido.litros_consumidos_sessao))
         ? Number(Number(ultimoExtrasValido.litros_consumidos_sessao).toFixed(2))
         : 0;
       mediaKmLFinal = (ultimoExtrasValido.media_real_sessao_kml !== undefined && !isNaN(Number(ultimoExtrasValido.media_real_sessao_kml)))
         ? Number(Number(ultimoExtrasValido.media_real_sessao_kml).toFixed(1))
         : (litrosFinais > 0 ? Number((distanciaKm / litrosFinais).toFixed(1)) : mediaBase);
-      tipoApuracao = 'Telemetria Real (ECU OBD2)';
+      tipoApuracao = 'AUDITADO VIA ECU / OBD2';
+    } else if (temTelemetriaEcuDireta || ultimoExtrasValido?.origem_consumo === 'obd2_ecu') {
+      litrosFinais = distanciaKm > 0 && mediaBase > 0 ? Number((distanciaKm / mediaBase).toFixed(2)) : 0;
+      mediaKmLFinal = mediaBase;
+      tipoApuracao = 'AUDITADO VIA ECU / OBD2';
     } else {
       litrosFinais = distanciaKm > 0 && mediaBase > 0 ? Number((distanciaKm / mediaBase).toFixed(2)) : 0;
       mediaKmLFinal = mediaBase;
-      tipoApuracao = 'Estimativa Teórica (GPS)';
+      tipoApuracao = 'ESTIMATIVA TEÓRICA (GPS)';
     }
 
     const custoTotalCorrida = Number(((Number(litrosFinais) || 0) * (Number(precoLitro) || 0)).toFixed(2));

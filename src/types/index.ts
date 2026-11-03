@@ -190,6 +190,7 @@ export interface Veiculo {
   renavam: string;
   tipo_combustivel: string;
   consumo_medio_kml?: number; // km/L padrão do veículo (ex: 12.0)
+  consumo_medio_padrao?: number; // Aliás compatível para consumo_medio_kml
   preco_combustivel_atual?: number; // R$/L padrão do veículo (ex: 5.89)
   odometro_km: number;
   horimetro_horas: number;
