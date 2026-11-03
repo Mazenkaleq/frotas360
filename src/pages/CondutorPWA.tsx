@@ -531,16 +531,17 @@ export const CondutorPWA: React.FC = () => {
           ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
         }
 
-        // 3. Velocidade Mínima de Corte (Deadband < 3.5 km/h):
-        // Se a velocidade do GPS for menor que 3.5 km/h E a velocidade lida pelo OBD2 for 0 km/h (ou nula), força 0 km/h
+        // 3. Velocidade Mínima de Corte (Deadband < 4.0 km/h) e Prioridade OBD2 (BUILD-151/152):
         let velKmH = 0;
-        if (velGpsBruta < 3.5 && velObd <= 0) {
+        if (velObd > 0) {
+          velKmH = Math.round(velObd);
+        } else if (velGpsBruta < 4) {
           velKmH = 0;
         } else {
-          velKmH = Math.round(velObd > 0 ? velObd : velGpsBruta);
+          velKmH = Math.round(velGpsBruta);
         }
 
-        if (velKmH >= 3.5 && velKmH <= 160 && velKmH > picoVelocidadeRef.current) {
+        if (velKmH >= 4 && velKmH <= 160 && velKmH > picoVelocidadeRef.current) {
           picoVelocidadeRef.current = velKmH;
         }
 
@@ -2023,6 +2024,35 @@ export const CondutorPWA: React.FC = () => {
                     📱 GPS do Telemóvel
                   </span>
                 )}
+              </div>
+
+              {/* VELOCIDADE REAL DO CONDUTOR (BUILD-152) */}
+              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex items-center justify-between shadow-lg">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-400">
+                    <Gauge className="w-6 h-6"/>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">Velocidade Atual</span>
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="text-3xl font-black text-white font-mono">
+                        {(obdData.status === "conectado_bluetooth" || trackerState.bluetoothConnected) && obdData.velocidade > 0
+                          ? Number(obdData.velocidade)
+                          : (velocidade < 4 ? 0 : Math.round(velocidade))}
+                      </span>
+                      <span className="text-xs font-bold text-slate-400">km/h</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                    (obdData.status === "conectado_bluetooth" || trackerState.bluetoothConnected) && obdData.velocidade > 0
+                      ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                      : "bg-sky-500/10 text-sky-400 border-sky-500/30"
+                  }`}>
+                    {(obdData.status === "conectado_bluetooth" || trackerState.bluetoothConnected) && obdData.velocidade > 0 ? "ECU OBD2" : "GPS"}
+                  </span>
+                </div>
               </div>
 
               {/* Origem e Horário de Início */}
