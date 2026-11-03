@@ -624,11 +624,11 @@ export const Tenants: React.FC = () => {
               </div>
 
               {/* Critérios de Auditoria de Paradas & Ociosidade */}
-              <div className="pt-3 border-t border-slate-800 space-y-3">
+              <div className="pt-3 border-t border-slate-800 space-y-3 overflow-visible">
                 <span className="text-xs font-bold text-amber-400 uppercase tracking-wider block">
                   Critérios de Auditoria de Paradas &amp; Ociosidade
                 </span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 overflow-visible">
                   {/* Tempo Mín. Parada */}
                   <div className="relative">
                     <div className="flex items-center gap-1.5 mb-1">
