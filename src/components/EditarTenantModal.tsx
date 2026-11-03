@@ -9,7 +9,8 @@ import {
   Building,
   User,
   ShieldCheck,
-  Edit2
+  Edit2,
+  HelpCircle
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { Tenant, TipoContaTenant, StatusEntidade } from '../types';
@@ -41,6 +42,7 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
   const [raioParadaMetros, setRaioParadaMetros] = useState<number>(25);
   const [velocidadeParadoKmh, setVelocidadeParadoKmh] = useState<number>(2.0);
   const [status, setStatus] = useState<StatusEntidade>('ativo');
+  const [tooltipAtivo, setTooltipAtivo] = useState<string | null>(null);
 
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
@@ -344,10 +346,41 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
               Critérios de Auditoria de Paradas &amp; Ociosidade
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
-                  Tempo Mín. Parada (min)
-                </label>
+              {/* Tempo Mín. Parada */}
+              <div className="relative">
+                <div className="flex items-center gap-1.5 mb-1">
+                  <label className="text-[11px] font-semibold text-slate-300 uppercase">
+                    Tempo Mín. Parada (min)
+                  </label>
+                  <div
+                    className="relative inline-flex items-center"
+                    onMouseEnter={() => setTooltipAtivo('tempo')}
+                    onMouseLeave={() => setTooltipAtivo(null)}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTooltipAtivo(prev => prev === 'tempo' ? null : 'tempo');
+                      }}
+                      className="text-slate-400 hover:text-cyan-400 cursor-pointer transition-colors p-0.5 focus:outline-none"
+                      title="Ajuda sobre Tempo Mín. Parada"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5" />
+                    </button>
+                    {tooltipAtivo === 'tempo' && (
+                      <div className="absolute bottom-full left-0 mb-2 w-64 p-3 bg-slate-900/95 border border-slate-700 rounded-xl shadow-2xl backdrop-blur-md z-[100] animate-fadeIn pointer-events-auto">
+                        <div className="text-[11px] font-bold text-cyan-400 uppercase tracking-wide mb-1 flex items-center gap-1">
+                          <span>Filtro de Relevância</span>
+                        </div>
+                        <p className="text-[11px] text-slate-200 leading-relaxed font-normal normal-case">
+                          Tempo mínimo contínuo que o veículo deve permanecer parado para registrar um marcador oficial de parada (ex: 3 minutos). Paradas rápidas em semáforos ou faixas de pedestres são desconsideradas.
+                        </p>
+                        <div className="absolute top-full left-3 w-2 h-2 bg-slate-900/95 border-r border-b border-slate-700 transform rotate-45 -mt-1" />
+                      </div>
+                    )}
+                  </div>
+                </div>
                 <input
                   type="number"
                   min={1}
@@ -360,10 +393,41 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
                 <span className="text-[10px] text-slate-500 mt-0.5 block">Padrão: 3 min</span>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
-                  Raio da Parada (metros)
-                </label>
+              {/* Raio da Parada */}
+              <div className="relative">
+                <div className="flex items-center gap-1.5 mb-1">
+                  <label className="text-[11px] font-semibold text-slate-300 uppercase">
+                    Raio da Parada (metros)
+                  </label>
+                  <div
+                    className="relative inline-flex items-center"
+                    onMouseEnter={() => setTooltipAtivo('raio')}
+                    onMouseLeave={() => setTooltipAtivo(null)}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTooltipAtivo(prev => prev === 'raio' ? null : 'raio');
+                      }}
+                      className="text-slate-400 hover:text-cyan-400 cursor-pointer transition-colors p-0.5 focus:outline-none"
+                      title="Ajuda sobre Raio da Parada"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5" />
+                    </button>
+                    {tooltipAtivo === 'raio' && (
+                      <div className="absolute bottom-full left-0 mb-2 w-64 p-3 bg-slate-900/95 border border-slate-700 rounded-xl shadow-2xl backdrop-blur-md z-[100] animate-fadeIn pointer-events-auto">
+                        <div className="text-[11px] font-bold text-cyan-400 uppercase tracking-wide mb-1 flex items-center gap-1">
+                          <span>Cerca de Tolerância GPS</span>
+                        </div>
+                        <p className="text-[11px] text-slate-200 leading-relaxed font-normal normal-case">
+                          Raio máximo de oscilação do GPS (ex: 25 metros). Garante que pequenas flutuações de satélite enquanto o carro estiver estacionado no mesmo local sejam consolidadas na mesma parada.
+                        </p>
+                        <div className="absolute top-full left-3 w-2 h-2 bg-slate-900/95 border-r border-b border-slate-700 transform rotate-45 -mt-1" />
+                      </div>
+                    )}
+                  </div>
+                </div>
                 <input
                   type="number"
                   min={5}
@@ -376,10 +440,41 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
                 <span className="text-[10px] text-slate-500 mt-0.5 block">Padrão: 25 m</span>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
-                  Vel. de Corte (km/h)
-                </label>
+              {/* Vel. de Corte */}
+              <div className="relative">
+                <div className="flex items-center gap-1.5 mb-1">
+                  <label className="text-[11px] font-semibold text-slate-300 uppercase">
+                    Vel. de Corte (km/h)
+                  </label>
+                  <div
+                    className="relative inline-flex items-center"
+                    onMouseEnter={() => setTooltipAtivo('vel')}
+                    onMouseLeave={() => setTooltipAtivo(null)}
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTooltipAtivo(prev => prev === 'vel' ? null : 'vel');
+                      }}
+                      className="text-slate-400 hover:text-cyan-400 cursor-pointer transition-colors p-0.5 focus:outline-none"
+                      title="Ajuda sobre Vel. de Corte"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5" />
+                    </button>
+                    {tooltipAtivo === 'vel' && (
+                      <div className="absolute bottom-full right-0 sm:left-0 sm:right-auto mb-2 w-64 p-3 bg-slate-900/95 border border-slate-700 rounded-xl shadow-2xl backdrop-blur-md z-[100] animate-fadeIn pointer-events-auto">
+                        <div className="text-[11px] font-bold text-cyan-400 uppercase tracking-wide mb-1 flex items-center gap-1">
+                          <span>Gatilho de Carro Parado</span>
+                        </div>
+                        <p className="text-[11px] text-slate-200 leading-relaxed font-normal normal-case">
+                          Velocidade limite para considerar o veículo estático (ex: 2.0 km/h). Evita que leituras residuais de satélite (0.4 a 1.2 km/h com o carro parado) sejam computadas como trânsito.
+                        </p>
+                        <div className="absolute top-full right-3 sm:left-3 sm:right-auto w-2 h-2 bg-slate-900/95 border-r border-b border-slate-700 transform rotate-45 -mt-1" />
+                      </div>
+                    )}
+                  </div>
+                </div>
                 <input
                   type="number"
                   step="0.5"
