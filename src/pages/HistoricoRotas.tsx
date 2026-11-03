@@ -1439,36 +1439,61 @@ const HistoricoRotas: React.FC = () => {
       }
     }
 
-    // 2. Extração de Telemetria de Combustível (ECU OBD2 vs Estimativa)
-    let litrosTotal = distKm > 0 ? Number((distKm / (mediaPadrao > 0 ? mediaPadrao : 11.5)).toFixed(2)) : 0;
-    let mediaFinal = mediaPadrao;
+    // 2. Extração e Consolidação de Telemetria de Combustível (ECU OBD2 vs Estimativa) (BUILD-155)
+    let litrosTotal = 0;
+    let mediaFinal = mediaPadrao > 0 ? mediaPadrao : 11.5;
     let tipoApuracao = 'ESTIMATIVA TEÓRICA (GPS)';
 
     const temTelemetriaEcuDireta = historico.some(p => (Number(p.rpm) || 0) > 0 || (Number(p.temperatura_motor) || 0) > 0);
 
-    // Verifica se o último ponto possui dados_extras da ECU
-    const ultPontoComExtras = [...historico].reverse().find(p => p?.dados_extras_json);
-    if (ultPontoComExtras) {
-      try {
-        const ex = typeof ultPontoComExtras.dados_extras_json === 'string'
-          ? JSON.parse(ultPontoComExtras.dados_extras_json)
-          : ultPontoComExtras.dados_extras_json;
-        if (ex?.litros_consumidos_sessao && Number(ex.litros_consumidos_sessao) > 0) {
-          litrosTotal = Number(Number(ex.litros_consumidos_sessao).toFixed(2));
-          mediaFinal = ex.media_real_sessao_kml ? Number(ex.media_real_sessao_kml) : mediaPadrao;
-          tipoApuracao = 'AUDITADO VIA ECU / OBD2';
-        } else if (temTelemetriaEcuDireta || ex?.origem_consumo === 'obd2_ecu' || (Number(ex?.rpm) || 0) > 0) {
-          tipoApuracao = 'AUDITADO VIA ECU / OBD2';
-        }
-      } catch (e) {
-        if (temTelemetriaEcuDireta) {
-          tipoApuracao = 'AUDITADO VIA ECU / OBD2';
-        }
+    // MODO A: TODAS AS CORRIDAS DO DIA SELECIONADAS
+    if (sessaoSelecionadaId === 'todas') {
+      if (Array.isArray(sessoes) && sessoes.length > 0) {
+        litrosTotal = sessoes.reduce((acc, c) => {
+          const l = Number((c as any).litrosConsumidos ?? (c as any).consumoLitros ?? (c as any).litros_consumidos ?? 0);
+          if (l > 0) return acc + l;
+          const d = Number(c.distancia_km || (c as any).distanciaKm || (c as any).distancia || 0);
+          return acc + (d > 0 ? d / mediaFinal : 0);
+        }, 0);
+      } else {
+        // Fallback robusto pelo somatório da distância acumulada do dia
+        litrosTotal = distKm > 0 ? (distKm / mediaFinal) : 0;
       }
-    } else if (temTelemetriaEcuDireta) {
-      tipoApuracao = 'AUDITADO VIA ECU / OBD2';
+
+      if (temTelemetriaEcuDireta) {
+        tipoApuracao = 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)';
+      }
+    } 
+    // MODO B: CORRIDA INDIVIDUAL SELECIONADA
+    else {
+      const ultPontoComExtras = [...historico].reverse().find(p => p?.dados_extras_json);
+      if (ultPontoComExtras) {
+        try {
+          const ex = typeof ultPontoComExtras.dados_extras_json === 'string'
+            ? JSON.parse(ultPontoComExtras.dados_extras_json)
+            : ultPontoComExtras.dados_extras_json;
+
+          if (ex?.litros_consumidos_sessao && Number(ex.litros_consumidos_sessao) > 0) {
+            litrosTotal = Number(ex.litros_consumidos_sessao);
+            mediaFinal = ex.media_real_sessao_kml ? Number(ex.media_real_sessao_kml) : mediaFinal;
+            tipoApuracao = 'AUDITADO VIA ECU / OBD2';
+          } else {
+            litrosTotal = distKm > 0 ? (distKm / mediaFinal) : 0;
+            if (temTelemetriaEcuDireta || ex?.origem_consumo === 'obd2_ecu') {
+              tipoApuracao = 'AUDITADO VIA ECU / OBD2';
+            }
+          }
+        } catch (e) {
+          litrosTotal = distKm > 0 ? (distKm / mediaFinal) : 0;
+          if (temTelemetriaEcuDireta) tipoApuracao = 'AUDITADO VIA ECU / OBD2';
+        }
+      } else {
+        litrosTotal = distKm > 0 ? (distKm / mediaFinal) : 0;
+        if (temTelemetriaEcuDireta) tipoApuracao = 'AUDITADO VIA ECU / OBD2';
+      }
     }
 
+    litrosTotal = Number(Number(litrosTotal).toFixed(2));
     const custoTotal = Number((litrosTotal * precoLitro).toFixed(2));
 
     // Soma precisa do tempo total parado de acordo com as paradas detectadas (BUILD-141)
@@ -1489,7 +1514,7 @@ const HistoricoRotas: React.FC = () => {
       precoLitro: precoLitro,
       tipoApuracao: tipoApuracao
     };
-  }, [historico, veiculoAtual, paradasBase]);
+  }, [historico, veiculoAtual, paradasBase, sessaoSelecionadaId, sessoes]);
 
   const {
     distanciaKm,
@@ -1689,6 +1714,24 @@ const HistoricoRotas: React.FC = () => {
           ? metricasDia.distanciaKm
           : sessDia.reduce((acc, s) => acc + (Number(s.distancia_km) || 0), 0);
 
+        // Consolidação de Litros e Custo alinhada com a tela (BUILD-155)
+        let litrosDia = metricasDia.litrosConsumidos;
+        if (sessaoSelecionadaId === 'todas' && sessDia.length > 0) {
+          litrosDia = sessDia.reduce((acc, s) => {
+            const l = Number((s as any).litrosConsumidos ?? (s as any).consumoLitros ?? (s as any).litros_consumidos ?? 0);
+            if (l > 0) return acc + l;
+            const d = Number(s.distancia_km || (s as any).distanciaKm || 0);
+            return acc + (d > 0 && metricasDia.consumoMedioKml > 0 ? d / metricasDia.consumoMedioKml : 0);
+          }, 0);
+          if (litrosDia <= 0 && distKm > 0 && metricasDia.consumoMedioKml > 0) {
+            litrosDia = distKm / metricasDia.consumoMedioKml;
+          }
+        } else if (litrosDia <= 0 && distKm > 0 && metricasDia.consumoMedioKml > 0) {
+          litrosDia = distKm / metricasDia.consumoMedioKml;
+        }
+        litrosDia = Number(Number(litrosDia).toFixed(2));
+        const custoDia = Number((litrosDia * (metricasDia.precoLitro || metricasDia.precoCombustivelAtual || 0)).toFixed(2));
+
         const vMax = ptsDia.length > 0
           ? RouteMatchingService.calcularVelocidadeMaximaFiltrada(ptsDia)
           : sessDia.reduce((m, s) => Math.max(m, Number(s.velocidade_maxima) || 0), 0);
@@ -1764,14 +1807,14 @@ const HistoricoRotas: React.FC = () => {
           transitoMin,
           paradoMin,
           vMax,
-          litrosConsumidos: metricasDia.litrosConsumidos,
-          custoTotalEstimado: metricasDia.custoTotalEstimado,
+          litrosConsumidos: litrosDia,
+          custoTotalEstimado: custoDia,
           consumoMedioKml: metricasDia.consumoMedioKml,
           precoCombustivelAtual: metricasDia.precoCombustivelAtual,
-          litrosFinais: metricasDia.litrosFinais,
+          litrosFinais: litrosDia,
           mediaKmLFinal: metricasDia.mediaKmLFinal,
           tipoApuracao: metricasDia.tipoApuracao,
-          custoTotalCorrida: metricasDia.custoTotalCorrida,
+          custoTotalCorrida: custoDia,
           precoLitro: metricasDia.precoLitro,
           metricasConsolidadas: {
             distanciaKm: distKm,
@@ -1780,8 +1823,8 @@ const HistoricoRotas: React.FC = () => {
             velocidadeMaximaKmH: vMax,
             velocidadeMediaKmH: transitoMin > 0 ? Number(((distKm / (transitoMin / 60))).toFixed(1)) : 0,
             consumoMedioKmL: metricasDia.consumoMedioKml,
-            litrosConsumidos: metricasDia.litrosConsumidos,
-            custoTotalEstimado: metricasDia.custoTotalEstimado,
+            litrosConsumidos: litrosDia,
+            custoTotalEstimado: custoDia,
             tempMotorMax: tempMax,
             rpmMaximo: rpmMax,
             tensaoBateriaMin: tensaoMin,
