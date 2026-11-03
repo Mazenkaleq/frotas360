@@ -3538,9 +3538,12 @@ export class D1ApiClient {
 
     pontos.forEach(p => {
       const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
-      const tenantId = (p as any).tenant_id || v?.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv';
-      const dispositivoId = v?.dispositivo_id || p.device_uuid || 'app-condutor-apk';
-      const odometroKm = Number(v?.odometro_km || 0);
+      const tenantSeguro = (p as any).tenant_id || v?.tenant_id || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
+      const dispositivoSeguro = (p as any).dispositivo_id || v?.dispositivo_id || p.device_uuid || `disp-obd-${p.veiculo_id}` || 'disp-pwa-celular';
+      const motoristaSeguro = p.motorista_id ? String(p.motorista_id) : null;
+      const sessaoSegura = p.sessao_id ? String(p.sessao_id) : null;
+      const odometroKm = Number(v?.odometro_km || (p as any).odometro_km || 0);
+      const ignicaoNum = Number(p.velocidade || 0) > 0 || Number(p.rpm || 0) > 400 ? 1 : (p.ignicao ? 1 : 0);
 
       // 1. Inserir em historico_posicoes sem filtros restritivos
       const pontoId = p.id || `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
@@ -3548,46 +3551,32 @@ export class D1ApiClient {
       const dataHoraReal = pAny.data_hora_gps || pAny.data_hora || (pAny.timestamp ? new Date(pAny.timestamp).toISOString().replace('T', ' ').substring(0, 19) : new Date().toISOString().replace('T', ' ').substring(0, 19));
       statements.push({
         sql: `INSERT INTO historico_posicoes (
-          id,
-          tenant_id,
-          veiculo_id,
-          dispositivo_id,
-          motorista_id,
-          sessao_id,
-          latitude,
-          longitude,
-          velocidade,
-          rumo,
-          ignicao,
-          rpm,
-          temperatura_motor,
-          tensao_bateria,
-          odometro_km,
-          data_hora_gps,
-          data_hora_servidor,
-          sincronizado_em
+          id, tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id,
+          latitude, longitude, velocidade, rumo, ignicao,
+          rpm, temperatura_motor, tensao_bateria, odometro_km,
+          data_hora_gps, data_hora_servidor, sincronizado_em
         ) VALUES (
-          ?,
-          COALESCE(?, 'tenant-pmcv'),
-          ?,
-          ?,
-          ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, datetime('now'), datetime('now')
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?,
+          ?, datetime('now'), datetime('now')
         );`,
         params: [
           String(pontoId),
-          tenantId ? String(tenantId) : 'tenant-pmcv',
+          String(tenantSeguro),
           String(p.veiculo_id),
-          String(dispositivoId || 'app-condutor-apk'),
-          p.motorista_id ? String(p.motorista_id) : null,
-          p.sessao_id ? String(p.sessao_id) : null,
+          String(dispositivoSeguro),
+          motoristaSeguro,
+          sessaoSegura,
           Number(p.latitude),
           Number(p.longitude),
           Number(p.velocidade || 0),
           Number(p.rumo || 0),
-          p.rpm !== undefined ? Number(p.rpm) : null,
-          p.temperatura_motor !== undefined ? Number(p.temperatura_motor) : null,
-          p.tensao_bateria !== undefined ? Number(p.tensao_bateria) : null,
-          odometroKm,
+          ignicaoNum,
+          p.rpm !== undefined && p.rpm !== null ? Number(p.rpm) : null,
+          p.temperatura_motor !== undefined && p.temperatura_motor !== null ? Number(p.temperatura_motor) : null,
+          p.tensao_bateria !== undefined && p.tensao_bateria !== null ? Number(p.tensao_bateria) : null,
+          odometroKm ? Number(odometroKm) : null,
           String(dataHoraReal)
         ]
       });
@@ -3699,6 +3688,9 @@ export class D1ApiClient {
         const pontoId = dados.forcar_historico || `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
         const dadosAny = dados as any;
         const dataHoraReal = dadosAny.data_hora_gps || dadosAny.data_hora || (dadosAny.timestamp ? new Date(dadosAny.timestamp).toISOString().replace('T', ' ').substring(0, 19) : new Date().toISOString().replace('T', ' ').substring(0, 19));
+        const tenantSeguro = dadosAny.tenant_id || tenantId || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
+        const dispositivoSeguro = dadosAny.dispositivo_id || dispositivoId || `disp-obd-${veiculo_id}` || 'disp-pwa-celular';
+
         const sqlHist = `
           INSERT INTO historico_posicoes (
             id,
@@ -3713,32 +3705,36 @@ export class D1ApiClient {
             rumo,
             ignicao,
             rpm,
+            temperatura_motor,
+            tensao_bateria,
             odometro_km,
             data_hora_gps,
             data_hora_servidor,
             sincronizado_em
           ) VALUES (
-            ?,
-            COALESCE(?, 'tenant-pmcv'),
-            ?,
-            ?,
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now')
+            ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, datetime('now'), datetime('now')
           );
         `;
+
         const paramsHist = [
           String(pontoId),
-          tenantId ? String(tenantId) : 'tenant-pmcv',
+          String(tenantSeguro),
           String(veiculo_id),
-          String(dispositivoId || 'app-condutor-apk'),
+          String(dispositivoSeguro),
           motorista_id ? String(motorista_id) : null,
           sessao_id ? String(sessao_id) : null,
           Number(latitude),
           Number(longitude),
-          Number(velocidade),
-          Number(rumo),
+          Number(velocidade || 0),
+          Number(rumo || 0),
           ignicaoNum,
-          Number(rpm || 0),
-          odometroKm,
+          dadosAny.rpm !== undefined && dadosAny.rpm !== null ? Number(dadosAny.rpm) : (rpm ? Number(rpm) : null),
+          dadosAny.temperatura_motor !== undefined && dadosAny.temperatura_motor !== null ? Number(dadosAny.temperatura_motor) : null,
+          dadosAny.tensao_bateria !== undefined && dadosAny.tensao_bateria !== null ? Number(dadosAny.tensao_bateria) : null,
+          dadosAny.odometro_km !== undefined && dadosAny.odometro_km !== null ? Number(dadosAny.odometro_km) : null,
           String(dataHoraReal)
         ];
 
