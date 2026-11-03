@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { APP_BUILD_ID } from './version';
 import { ThemeProvider } from './context/ThemeContext';
 import { useStore } from './store/useStore';
 import { Sidebar } from './components/Sidebar';
@@ -19,6 +20,40 @@ import { usePermission } from './hooks/usePermission';
 import { ModuloChave } from './types';
 import { Login } from './pages/Login';
 import { CondutorPWA } from './pages/CondutorPWA';
+
+export function useSilentAutoUpdate() {
+  useEffect(() => {
+    async function checkVersion() {
+      try {
+        // Busca com timestamp para impedir qualquer cache de WebView ou proxy
+        const res = await fetch(`https://frotas360.vercel.app/version.json?nocache=${Date.now()}`, {
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+        });
+
+        if (!res.ok) return;
+        const data = await res.json();
+
+        if (data && data.build && data.build !== APP_BUILD_ID) {
+          console.warn(`[AutoUpdate] Versão defasada detectada: local=${APP_BUILD_ID}, nuvem=${data.build}. Atualizando silenciosamente...`);
+
+          // Limpa caches do Service Worker e navegador se disponíveis
+          if ('caches' in window) {
+            const cacheKeys = await window.caches.keys();
+            await Promise.all(cacheKeys.map(key => window.caches.delete(key)));
+          }
+
+          // Força recarregamento limpo sem cache
+          window.location.reload();
+        }
+      } catch (err) {
+        console.error('[AutoUpdate] Falha ao verificar versão remota:', err);
+      }
+    }
+
+    checkVersion();
+  }, []);
+}
 
 const AppContent: React.FC = () => {
   const { inicializar, carregandoDados, modoTelao, usuarioAtual } = useStore();
@@ -183,6 +218,8 @@ const AppContent: React.FC = () => {
 };
 
 export const App: React.FC = () => {
+  useSilentAutoUpdate();
+
   return (
     <ThemeProvider>
       <AppContent />
