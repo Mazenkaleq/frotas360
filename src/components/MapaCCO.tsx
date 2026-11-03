@@ -52,7 +52,7 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
     corFundo = '#7f1d1d';
   }
 
-  const tamanho = isSelecionado ? 48 : 40;
+  const tamanho = isSelecionado ? 34 : 28;
   const metade = tamanho / 2;
   const rumo = veiculo?.ultimo_rumo || 0;
 
@@ -61,7 +61,7 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
       ${temAlertaCritico ? `
         <div style="
           position: absolute; 
-          inset: -6px; 
+          inset: -4px; 
           border-radius: 9999px; 
           background-color: rgba(239, 68, 68, 0.4); 
           animation: pulse 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
@@ -69,7 +69,7 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
       ` : isEmTransito ? `
         <div style="
           position: absolute; 
-          inset: -6px; 
+          inset: -4px; 
           border-radius: 9999px; 
           background-color: rgba(16, 185, 129, 0.35); 
           animation: pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
@@ -79,7 +79,7 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
       ${isSelecionado ? `
         <div style="
           position: absolute; 
-          inset: -4px; 
+          inset: -3px; 
           border-radius: 9999px; 
           border: 2px solid #38bdf8; 
           animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;
@@ -91,16 +91,16 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
         width: 100%;
         height: 100%;
         background: ${corFundo};
-        border: 2.5px solid ${corBorda};
+        border: 2px solid ${corBorda};
         border-radius: 9999px;
         display: flex;
         align-items: center;
         justify-content: center;
-        box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.6);
+        box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5);
         transform: rotate(${rumo}deg);
         transition: transform 0.4s ease;
       ">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${corBorda}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="${corBorda}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
           <polygon points="12 2 19 21 12 17 5 21 12 2"></polygon>
         </svg>
       </div>
