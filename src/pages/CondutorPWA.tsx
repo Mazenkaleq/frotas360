@@ -983,9 +983,17 @@ export const CondutorPWA: React.FC = () => {
           : 10;
 
         const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
-        const obdSemSinal = !obdData.conectado || !obdBluetoothService.isConnectedDevice() || (tempoSemRespostaObdMs > 15000);
+        // Considera sem sinal se o OBD não estiver conectado ou ficar sem pacotes por mais de 8 segundos
+        const obdSemSinal = !obdData.conectado || !obdBluetoothService.isConnectedDevice() || (tempoSemRespostaObdMs > 8000);
         const rpmReal = Number(obdData.rpm) || 0;
-        const motorDesligado = (rpmReal === 0 && velocidade === 0) || (velocidade < 2 && obdSemSinal);
+
+        // Filtro de ruído do GPS parado (tolerância para drift de satélite até 8 km/h)
+        const veiculoParado = velocidade < 8;
+
+        // Motor está desligado se:
+        // 1. O OBD2 reportar RPM = 0 e o carro estiver parado/em ruído de GPS
+        // 2. O OBD2 perder o sinal (chave cortou a alimentação do ELM327) e a velocidade for de parada
+        const motorDesligado = (rpmReal === 0 && veiculoParado) || (obdSemSinal && veiculoParado);
 
         if (sessaoAtiva && motorDesligado) {
           // MODO ZERO-TOUCH DIRETO: Tolerância 0 minutos encerra sem esperar
