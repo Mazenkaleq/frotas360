@@ -438,6 +438,7 @@ export const CondutorPWA: React.FC = () => {
       }
     };
 
+    audioFeedback.init();
     inicializarCondutor();
     descarregarFilaOffline();
     fetch('https://frotas360.vercel.app/version.json?nocache=' + Date.now())
@@ -925,13 +926,17 @@ export const CondutorPWA: React.FC = () => {
         descarregarFilaOffline();
 
         // 3. Automação Zero Toque: Se a viatura permanecer com ignição desligada e velocidade 0 além do tempo limite configurado, encerra autonomamente
-        const ignicaoAtiva = obdData.rpm > 0 || (trackerState.lastPoint?.ignicao === 1) || (trackerState.lastPoint?.rpm && trackerState.lastPoint.rpm > 0);
-        const estaEmRepouso = (velocidade < 2) && !ignicaoAtiva;
+        // Critério estrito: se RPM === 0 ou sem sinal de RPM ativo e velocidade < 2, considera motor desligado/repouso
+        const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
+        const obdSemSinal = !obdData.conectado || !obdBluetoothService.isConnectedDevice() || (tempoSemRespostaObdMs > 20000);
+        const rpmReal = Number(obdData.rpm) || 0;
+        const ignicaoAtiva = (rpmReal > 0) || (velocidade >= 2);
+        const estaEmRepouso = !ignicaoAtiva || obdSemSinal;
 
         if (estaEmRepouso) {
           if (!inicioRepousoRef.current) {
             inicioRepousoRef.current = Date.now();
-            console.log(`[CondutorPWA] Viatura em repouso com ignição desligada. Iniciando contagem de segurança de ${tempoLimiteParadaMinutos} minutos...`);
+            console.log(`[CondutorPWA] Viatura em repouso com ignição desligada / sem sinal OBD2 (RPM: ${rpmReal}, Vel: ${velocidade}, OBD sem sinal: ${obdSemSinal}). Iniciando contagem de tolerância de ${tempoLimiteParadaMinutos} minutos...`);
           } else {
             const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
             if (minutosRepouso >= tempoLimiteParadaMinutos && !encerrandoRef.current) {

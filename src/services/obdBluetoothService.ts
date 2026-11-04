@@ -63,6 +63,7 @@ class ObdBluetoothService {
   private bufferResposta: string = '';
   private modoConexao: 'spp' | 'ble' | null = null;
   private serialSubscription: any = null;
+  private ultimoPacoteRecebidoTime: number = Date.now();
 
   private telemetria: ObdTelemetria = {
     rpm: 0,
@@ -101,12 +102,21 @@ class ObdBluetoothService {
   }
 
   private notify(): void {
+    this.ultimoPacoteRecebidoTime = Date.now();
     this.telemetria.conectado = this.isConnected;
     this.telemetria.atualizadoEm = new Date().toISOString();
     this.listeners.forEach(fn => fn({ ...this.telemetria }));
   }
 
+  public getUltimoPacoteRecebidoTime(): number {
+    return this.ultimoPacoteRecebidoTime;
+  }
+
   public isConnectedDevice(): boolean {
+    // Se não receber pacotes há mais de 20s estando "conectado", considera sem sinal/desconectado
+    if (this.isConnected && (Date.now() - this.ultimoPacoteRecebidoTime > 20000)) {
+      return false;
+    }
     return this.isConnected;
   }
 
