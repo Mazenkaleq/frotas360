@@ -106,6 +106,10 @@ class ObdBluetoothService {
     this.listeners.forEach(fn => fn({ ...this.telemetria }));
   }
 
+  public isConnectedDevice(): boolean {
+    return this.isConnected;
+  }
+
   public getTelemetria(): ObdTelemetria {
     return { ...this.telemetria, conectado: this.isConnected };
   }

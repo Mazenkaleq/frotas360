@@ -38,6 +38,7 @@ import { SnapToRoadService, Coordenada } from '../services/snapToRoadService';
 import { safeSplit } from '../services/routeMatchingService';
 import { getFullVersionString } from '../version';
 import { ClusterAnalogico } from '../components/telemetria/ClusterAnalogico';
+import { audioFeedback } from '../utils/audioFeedback';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
@@ -135,6 +136,7 @@ export const CondutorPWA: React.FC = () => {
   const [duracaoTurno, setDuracaoTurno] = useState<string>('00:00:00');
   const [encerrando, setEncerrando] = useState<boolean>(false);
   const [iniciandoTurno, setIniciandoTurno] = useState<boolean>(false);
+  const iniciandoAutonomoRef = useRef<boolean>(false);
 
   // Câmera / Scanner QR Code
   const [cameraAberta, setCameraAberta] = useState<boolean>(false);
@@ -155,7 +157,8 @@ export const CondutorPWA: React.FC = () => {
 
   // Telemetria & Rastreamento
   const { parametrizacao } = useTheme();
-  const tempoLimiteParadaMinutos = Number(parametrizacao?.tempo_alerta_parada_minutos || 10);
+  const modoOperacaoCorridas = parametrizacao?.modo_operacao_corridas || 'hibrido';
+  const tempoLimiteParadaMinutos = Number(parametrizacao?.tempo_tolerancia_desligado_minutos || parametrizacao?.tempo_alerta_parada_minutos || 10);
   const tempoLimiteParadaSegundos = tempoLimiteParadaMinutos * 60;
 
   const [trackerState, setTrackerState] = useState<TrackerState>(gpsTrackerService.getState());
@@ -452,6 +455,37 @@ export const CondutorPWA: React.FC = () => {
       })
       .catch(() => {});
   }, []);
+
+  // 3.5 Gatilho Autônomo de Início (Zero-Touch Start)
+  useEffect(() => {
+    if (modoOperacaoCorridas === 'manual') return; // Se for estritamente manual, não auto-inicia
+    if (sessaoAtiva || iniciandoTurno || iniciandoAutonomoRef.current) return;
+    if (!motorista || veiculosDisponiveis.length === 0) return;
+
+    const obdConectado = obdBluetoothService.isConnectedDevice() || obdData.conectado;
+    const ignicaoLigada = (Number(obdData.rpm) || 0) > 400 || (Number(obdData.tensaoBateria) || 0) >= 13.2;
+
+    if (obdConectado && ignicaoLigada) {
+      // Identifica a viatura (pelo vínculo cadastrado do motorista ou a primeira disponível do tenant)
+      const viaturaAlvo = veiculosDisponiveis.find((v: Veiculo) => v.motorista_id === motorista.id) || veiculosDisponiveis[0];
+
+      if (viaturaAlvo) {
+        iniciandoAutonomoRef.current = true;
+        console.log(`[Zero-Touch] Ignição detectada (RPM: ${obdData.rpm}). Iniciando corrida para viatura ${viaturaAlvo.placa}...`);
+        
+        // Feedback auditivo e háptico: "Pode Ir"
+        audioFeedback.tocarInicioCorrida();
+
+        assumirViaturaOperacional(viaturaAlvo)
+          .catch(err => {
+            console.error('[Zero-Touch] Erro ao iniciar corrida autônoma:', err);
+          })
+          .finally(() => {
+            setTimeout(() => { iniciandoAutonomoRef.current = false; }, 3000);
+          });
+      }
+    }
+  }, [sessaoAtiva, motorista, veiculosDisponiveis, obdData.rpm, obdData.tensaoBateria, obdData.conectado, modoOperacaoCorridas, iniciandoTurno]);
 
   // 4. Contador de Tempo do Turno Ativo (ESTADO B) e Temporizador de Veículo Parado
   useEffect(() => {
@@ -901,9 +935,13 @@ export const CondutorPWA: React.FC = () => {
           } else {
             const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
             if (minutosRepouso >= tempoLimiteParadaMinutos && !encerrandoRef.current) {
-              console.log(`[CondutorPWA] Repouso prolongado (>= ${tempoLimiteParadaMinutos} minutos). Executando encerramento autônomo e consolidação da rota...`);
+              console.log(`[CondutorPWA] Tolerância de repouso atingida (>= ${tempoLimiteParadaMinutos} min). Encerrando corrida...`);
               encerrandoRef.current = true;
-              handleEncerrarTurno(true).catch((err) => {
+              
+              // Toca o som de finalização
+              audioFeedback.tocarFimCorrida();
+
+              handleEncerrarTurno(true, false).catch((err) => {
                 console.error('[CondutorPWA] Erro no encerramento autônomo:', err);
                 encerrandoRef.current = false;
               });
@@ -1559,6 +1597,9 @@ export const CondutorPWA: React.FC = () => {
       ultimoHeadingGravadoRef.current = null;
       ultimoPontoCalculoVelRef.current = null;
       ultimaVelocidadeRef.current = 0;
+
+      // Toca o som de finalização em encerramento com sucesso
+      audioFeedback.tocarFimCorrida();
 
       // Retorna ao ESTADO A (Aguardando Viatura) ou Desloga conforme escolha
       setSessaoAtiva(null);
