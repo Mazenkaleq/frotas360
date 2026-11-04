@@ -54,18 +54,35 @@ const safeSplitLocal = (val: any, delimiter: string = ' '): string[] => {
   return str.split(delimiter);
 };
 
+export function formatarDataHoraLocal(isoOuUtcString: string | undefined): { dataFormatada: string; horaFormatada: string; dataIsoLocal: string } {
+  if (!isoOuUtcString) return { dataFormatada: '--/--/----', horaFormatada: '--:--', dataIsoLocal: '' };
+  
+  // Trata string no formato "YYYY-MM-DD HH:mm:ss" ou ISO
+  const normalizada = isoOuUtcString.includes('T') ? isoOuUtcString : isoOuUtcString.replace(' ', 'T') + 'Z';
+  const d = new Date(normalizada);
+  if (isNaN(d.getTime())) {
+    return { dataFormatada: isoOuUtcString.substring(0, 10), horaFormatada: isoOuUtcString.substring(11, 16), dataIsoLocal: isoOuUtcString.substring(0, 10) };
+  }
+
+  // Extração no fuso horário do navegador / local do usuário (ou America/Cuiaba UTC-4)
+  const dia = String(d.getDate()).padStart(2, '0');
+  const mes = String(d.getMonth() + 1).padStart(2, '0');
+  const ano = d.getFullYear();
+  const hora = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  const seg = String(d.getSeconds()).padStart(2, '0');
+
+  return {
+    dataFormatada: `${dia}/${mes}/${ano}`,
+    horaFormatada: `${hora}:${min}:${seg}`,
+    dataIsoLocal: `${ano}-${mes}-${dia}`
+  };
+}
+
 const extrairHoraSegura = (val: any): string => {
   if (!val) return '00:00';
-  const str = String(val).trim();
-  if (str.includes(' ')) {
-    const p = str.split(' ')[1];
-    return p ? p.substring(0, 5) : '00:00';
-  }
-  if (str.includes('T')) {
-    const p = str.split('T')[1];
-    return p ? p.substring(0, 5) : '00:00';
-  }
-  return str.length >= 5 ? str.substring(0, 5) : '00:00';
+  const { horaFormatada } = formatarDataHoraLocal(String(val));
+  return horaFormatada.length >= 5 ? horaFormatada.substring(0, 5) : '00:00';
 };
 
 interface ParadaDetectada {
@@ -1224,6 +1241,7 @@ const HistoricoRotas: React.FC = () => {
 
           // Marcador de Início da Corrida
           const iconInicio = getIconeStatus(rotuloInicio, '#10b981');
+          const horaIniLocal = formatarDataHoraLocal(pInicio.data_hora_gps || pInicio.data_hora);
 
           const mInicio = L.marker([Number(pInicio.latitude), Number(pInicio.longitude)], {
             icon: iconInicio,
@@ -1232,7 +1250,7 @@ const HistoricoRotas: React.FC = () => {
           mInicio.bindPopup(`
             <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
               <strong style="color: #059669; font-size: 13px;">🟢 Início (Corrida ${sIdx + 1})</strong><br/>
-              <b>Data/Hora:</b> ${pInicio.data_hora_gps || pInicio.data_hora || 'N/D'}<br/>
+              <b>Data/Hora:</b> ${horaIniLocal.dataFormatada} ${horaIniLocal.horaFormatada}<br/>
               <b>Velocidade:</b> ${pInicio.velocidade || 0} km/h
             </div>
           `);
@@ -1241,6 +1259,7 @@ const HistoricoRotas: React.FC = () => {
           // Marcador de Finalizado da Corrida
           if (pontosSessao.length > 1) {
             const iconFim = getIconeStatus(rotuloFim, '#ef4444');
+            const horaFimLocal = formatarDataHoraLocal(pFim.data_hora_gps || pFim.data_hora);
 
             const mFim = L.marker([Number(pFim.latitude), Number(pFim.longitude)], {
               icon: iconFim,
@@ -1249,7 +1268,7 @@ const HistoricoRotas: React.FC = () => {
             mFim.bindPopup(`
               <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
                 <strong style="color: #dc2626; font-size: 13px;">🔴 Finalizado (Corrida ${sIdx + 1})</strong><br/>
-                <b>Data/Hora:</b> ${pFim.data_hora_gps || pFim.data_hora || 'N/D'}<br/>
+                <b>Data/Hora:</b> ${horaFimLocal.dataFormatada} ${horaFimLocal.horaFormatada}<br/>
                 <b>Velocidade:</b> ${pFim.velocidade || 0} km/h
               </div>
             `);
@@ -1638,14 +1657,14 @@ const HistoricoRotas: React.FC = () => {
       pontosParaDossie.forEach(p => {
         const raw = p?.data_hora_gps || p?.data_hora || (p as any)?.data_hora_servidor || (p as any)?.criado_em;
         if (!raw) return;
-        const dStr = extrairDataSegura(String(raw));
+        const dStr = formatarDataHoraLocal(String(raw)).dataIsoLocal || extrairDataSegura(String(raw));
         if (!mapaDias[dStr]) mapaDias[dStr] = { pontos: [], sessoes: [] };
         mapaDias[dStr].pontos.push(p);
       });
 
       sessoesParaDossie.forEach(s => {
         if (!s.iniciado_em) return;
-        const dStr = extrairDataSegura(String(s.iniciado_em));
+        const dStr = formatarDataHoraLocal(String(s.iniciado_em)).dataIsoLocal || extrairDataSegura(String(s.iniciado_em));
         if (!mapaDias[dStr]) mapaDias[dStr] = { pontos: [], sessoes: [] };
         mapaDias[dStr].sessoes.push(s);
       });
@@ -1772,7 +1791,7 @@ const HistoricoRotas: React.FC = () => {
 
         const dadosCondutor = recuperarDadosCondutor(ptsDia, sessDia);
 
-        const partesData = safeSplitLocal(extrairDataSegura(dYmd), '-');
+        const partesData = safeSplitLocal(dYmd, '-');
         const dataExtenso = partesData.length === 3 
           ? `${partesData[2]}/${partesData[1]}/${partesData[0]}` 
           : dYmd;
@@ -2400,9 +2419,24 @@ const HistoricoRotas: React.FC = () => {
               className="w-full accent-sky-500 cursor-pointer h-2 bg-slate-800 rounded-lg"
             />
             <div className="flex justify-between text-[11px] font-mono text-slate-400">
-              <span>Início: {historico[0]?.data_hora_gps || historico[0]?.data_hora || (historico[0] as any)?.data_hora_servidor || '—'}</span>
-              <span>Momento Atual: <strong className="text-sky-400">{pontoAtual?.data_hora_gps || pontoAtual?.data_hora || (pontoAtual as any)?.data_hora_servidor || '—'}</strong></span>
-              <span>Término: {historico[historico.length - 1]?.data_hora_gps || historico[historico.length - 1]?.data_hora || (historico[historico.length - 1] as any)?.data_hora_servidor || '—'}</span>
+              <span>Início: {(() => {
+                const h0 = historico[0]?.data_hora_gps || historico[0]?.data_hora || (historico[0] as any)?.data_hora_servidor;
+                if (!h0) return '—';
+                const f = formatarDataHoraLocal(h0);
+                return `${f.dataFormatada} ${f.horaFormatada}`;
+              })()}</span>
+              <span>Momento Atual: <strong className="text-sky-400">{(() => {
+                const hp = pontoAtual?.data_hora_gps || pontoAtual?.data_hora || (pontoAtual as any)?.data_hora_servidor;
+                if (!hp) return '—';
+                const f = formatarDataHoraLocal(hp);
+                return `${f.dataFormatada} ${f.horaFormatada}`;
+              })()}</strong></span>
+              <span>Término: {(() => {
+                const hUlt = historico[historico.length - 1]?.data_hora_gps || historico[historico.length - 1]?.data_hora || (historico[historico.length - 1] as any)?.data_hora_servidor;
+                if (!hUlt) return '—';
+                const f = formatarDataHoraLocal(hUlt);
+                return `${f.dataFormatada} ${f.horaFormatada}`;
+              })()}</span>
             </div>
           </div>
         </div>
@@ -2451,7 +2485,12 @@ const HistoricoRotas: React.FC = () => {
               </span>
             </div>
             <div className="text-sm font-bold font-mono text-white pt-1">
-              {(pontoAtual.data_hora_gps || pontoAtual.data_hora || (pontoAtual as any)?.data_hora_servidor || '').substring(11, 19) || 'N/D'}
+              {(() => {
+                const h = pontoAtual.data_hora_gps || pontoAtual.data_hora || (pontoAtual as any)?.data_hora_servidor;
+                if (!h) return 'N/D';
+                const f = formatarDataHoraLocal(h);
+                return `${f.dataFormatada} ${f.horaFormatada}`;
+              })()}
             </div>
           </div>
         </div>
