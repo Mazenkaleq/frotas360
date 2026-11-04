@@ -407,11 +407,13 @@ export interface ParametrizacaoSistema {
   nome_sistema: string;
   logo_url: string;
   favicon_url: string;
-  cor_primaria: string;
-  cor_secundaria: string;
+  cor_primaria?: string;
+  cor_secundaria?: string;
   cor_destaque: string;
   modo_padrao_tema: 'dark' | 'light' | 'system';
   tempo_alerta_parada_minutos?: number;
+  modo_operacao_corridas?: 'manual' | 'automatico' | 'hibrido';
+  tempo_tolerancia_desligado_minutos?: number;
   atualizado_em: string;
 }
 
