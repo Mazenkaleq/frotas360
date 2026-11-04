@@ -3625,6 +3625,13 @@ export class D1ApiClient {
 
     pontos.forEach(p => {
       localDb.adicionarPontoHistorico(p);
+      localDb.atualizarLocalizacaoVeiculo(
+        p.veiculo_id,
+        Number(p.latitude),
+        Number(p.longitude),
+        Number(p.velocidade || 0),
+        Number(p.rumo || 0)
+      );
     });
 
     return true;

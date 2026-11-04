@@ -277,21 +277,20 @@ export const CondutorPWA: React.FC = () => {
 
     try {
       sincronizandoFilaRef.current = true;
-      // Dispara também a sincronização interna do gpsTrackerService se houver fila em memória
-      await gpsTrackerService.sincronizarFila().catch(() => {});
 
-      const pontosPendentes = await telemetriaQueue.obterPontosPendentes(100);
-      console.log('[Sincronizador] Despejando fila pendente no D1:', pontosPendentes.length);
-      if (pontosPendentes.length > 0) {
+      // Obtém lote de até 50 pontos para manter a requisição leve
+      const pontosPendentes = await telemetriaQueue.obterPontosPendentes(50);
+      if (pontosPendentes && pontosPendentes.length > 0) {
+        console.log(`[Sincronizador] Despejando lote de ${pontosPendentes.length} pontos no D1...`);
         const sucesso = await d1Api.salvarLotePosicoes(pontosPendentes);
         if (sucesso) {
           const idsSincronizados = pontosPendentes.map(p => p.id);
           await telemetriaQueue.deletarPontosSincronizados(idsSincronizados);
-          console.log(`[CondutorPWA] Lote de ${pontosPendentes.length} pontos offline sincronizado com sucesso.`);
+          console.log(`[CondutorPWA] ${pontosPendentes.length} pontos sincronizados com sucesso.`);
         }
       }
     } catch (err) {
-      console.warn('[CondutorPWA] Falha ao descarregar fila offline no D1:', err);
+      console.warn('[CondutorPWA] Falha temporária ao sincronizar lote no D1:', err);
     } finally {
       sincronizandoFilaRef.current = false;
     }
@@ -983,58 +982,49 @@ export const CondutorPWA: React.FC = () => {
           : 10;
 
         const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
-        // Considera sem sinal se o OBD não estiver conectado ou ficar sem pacotes por mais de 8 segundos
         const obdSemSinal = !obdData.conectado || !obdBluetoothService.isConnectedDevice() || (tempoSemRespostaObdMs > 8000);
         const rpmReal = Number(obdData.rpm) || 0;
 
-        // Filtro de ruído do GPS parado (tolerância para drift de satélite até 8 km/h)
-        const veiculoParado = velocidade < 8;
+        // Filtra oscilação natural do GPS com o veículo estacionado
+        const veiculoParadoOuRuidoGps = velocidade < 8;
 
-        // Motor está desligado se:
-        // 1. O OBD2 reportar RPM = 0 e o carro estiver parado/em ruído de GPS
-        // 2. O OBD2 perder o sinal (chave cortou a alimentação do ELM327) e a velocidade for de parada
-        const motorDesligado = (rpmReal === 0 && veiculoParado) || (obdSemSinal && veiculoParado);
+        // Desligamento confirmado:
+        // 1. RPM zerado com veículo parado/oscilando; OU
+        // 2. OBD desconectado / sem pacotes com veículo parado
+        const motorDesligado = (rpmReal === 0 && veiculoParadoOuRuidoGps) || (obdSemSinal && veiculoParadoOuRuidoGps);
 
         if (sessaoAtiva && motorDesligado) {
-          // MODO ZERO-TOUCH DIRETO: Tolerância 0 minutos encerra sem esperar
           if (tempoTolerancia === 0) {
             if (!encerrandoRef.current) {
               console.log('[Zero-Touch Direto] Motor desligado detectado (Tolerância = 0). Encerrando turno imediatamente...');
               encerrandoRef.current = true;
               audioFeedback.tocarFimCorrida();
-              
+
               handleEncerrarTurno(true, false)
                 .then(() => {
-                  console.log('[Zero-Touch Direto] Turno encerrado e consolidado com sucesso.');
+                  console.log('[Zero-Touch Direto] Turno finalizado com sucesso.');
                 })
                 .catch((err) => {
-                  console.error('[Zero-Touch Direto] Falha ao encerrar turno autônomo:', err);
-                  encerrandoRef.current = false; // Destrava flag em caso de erro para retentativa
+                  console.error('[Zero-Touch Direto] Erro ao finalizar:', err);
+                  encerrandoRef.current = false;
                 });
             }
-          } 
-          // MODO COM TOLERÂNCIA (> 0 minutos)
-          else {
+          } else {
+            // Modo com tolerância > 0 min
             if (!inicioRepousoRef.current) {
               inicioRepousoRef.current = Date.now();
-              console.log(`[Zero-Touch] Viatura em repouso. Janela de tolerância: ${tempoTolerancia} minutos.`);
             } else {
               const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
               if (minutosRepouso >= tempoTolerancia && !encerrandoRef.current) {
-                console.log(`[Zero-Touch] Tolerância de ${tempoTolerancia} min expirada. Finalizando...`);
                 encerrandoRef.current = true;
                 audioFeedback.tocarFimCorrida();
-                
-                handleEncerrarTurno(true, false)
-                  .catch((err) => {
-                    console.error('[Zero-Touch] Erro no encerramento:', err);
-                    encerrandoRef.current = false;
-                  });
+                handleEncerrarTurno(true, false).catch(() => {
+                  encerrandoRef.current = false;
+                });
               }
             }
           }
         } else if (sessaoAtiva && !motorDesligado) {
-          // Motor voltou a funcionar dentro da janela
           inicioRepousoRef.current = null;
         }
       }
