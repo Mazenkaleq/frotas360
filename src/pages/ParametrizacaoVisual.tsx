@@ -61,7 +61,9 @@ export const ParametrizacaoVisual: React.FC = () => {
   const [corDestaque, setCorDestaque] = useState(parametrizacao.cor_destaque || '#10b981');
   const [modoPadraoTema, setModoPadraoTema] = useState<'dark' | 'light' | 'system'>(parametrizacao.modo_padrao_tema || 'dark');
   const [formData, setFormData] = useState({
-    tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos || 10)
+    tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos || 10),
+    modo_operacao_corridas: parametrizacao?.modo_operacao_corridas || 'hibrido',
+    tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos || 10)
   });
 
   useEffect(() => {
@@ -75,7 +77,9 @@ export const ParametrizacaoVisual: React.FC = () => {
       setModoPadraoTema(parametrizacao.modo_padrao_tema || 'dark');
       setFormData(prev => ({
         ...prev,
-        tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos || 10)
+        tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos || 10),
+        modo_operacao_corridas: parametrizacao?.modo_operacao_corridas || 'hibrido',
+        tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos || 10)
       }));
     }
   }, [parametrizacao]);
@@ -119,7 +123,9 @@ export const ParametrizacaoVisual: React.FC = () => {
         cor_secundaria: corSecundaria,
         cor_destaque: corDestaque,
         modo_padrao_tema: modoPadraoTema,
-        tempo_alerta_parada_minutos: formData.tempo_alerta_parada_minutos
+        tempo_alerta_parada_minutos: formData.tempo_alerta_parada_minutos,
+        modo_operacao_corridas: formData.modo_operacao_corridas || 'hibrido',
+        tempo_tolerancia_desligado_minutos: Number(formData.tempo_tolerancia_desligado_minutos || 10)
       });
 
       if (ok) {
@@ -139,7 +145,11 @@ export const ParametrizacaoVisual: React.FC = () => {
       setCorSecundaria('#4f46e5');
       setCorDestaque('#10b981');
       setLogoUrl('https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?w=160&auto=format&fit=crop&q=80');
-      setFormData({ tempo_alerta_parada_minutos: 10 });
+      setFormData({
+        tempo_alerta_parada_minutos: 10,
+        modo_operacao_corridas: 'hibrido',
+        tempo_tolerancia_desligado_minutos: 10
+      });
       setMensagem('Configurações padrão restauradas.');
       setTimeout(() => setMensagem(null), 4000);
     }
@@ -287,6 +297,49 @@ export const ParametrizacaoVisual: React.FC = () => {
                 </select>
                 <p className="text-xs text-slate-400">
                   Tempo contínuo sem deslocamento para o sistema classificar o veículo em parada prolongada.
+                </p>
+              </div>
+
+              {/* Modo de Operação de Corridas (Zero-Touch) */}
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-slate-300">
+                  Modo de Operação de Corridas
+                </label>
+                <select
+                  name="modo_operacao_corridas"
+                  value={formData.modo_operacao_corridas || 'hibrido'}
+                  onChange={(e) => setFormData({ ...formData, modo_operacao_corridas: e.target.value as any })}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white"
+                >
+                  <option value="hibrido">Híbrido (Manual + Zero-Touch Automático) [Recomendado]</option>
+                  <option value="automatico">100% Automático Zero-Touch (Ignora botões manuais)</option>
+                  <option value="manual">Manual Tradicional (Apenas botões do condutor)</option>
+                </select>
+                <p className="text-xs text-slate-400">
+                  Controla se o início e término de corridas dependem do condutor ou da ignição/deslocamento.
+                </p>
+              </div>
+
+              {/* Tolerância para Encerramento com Motor Desligado */}
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-slate-300">
+                  Tolerância com Motor Desligado (Minutos)
+                </label>
+                <select
+                  name="tempo_tolerancia_desligado_minutos"
+                  value={formData.tempo_tolerancia_desligado_minutos || 10}
+                  onChange={(e) => setFormData({ ...formData, tempo_tolerancia_desligado_minutos: Number(e.target.value) })}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white"
+                >
+                  <option value={5}>5 minutos</option>
+                  <option value={10}>10 minutos (Padrão)</option>
+                  <option value={15}>15 minutos</option>
+                  <option value={20}>20 minutos</option>
+                  <option value={30}>30 minutos</option>
+                  <option value={60}>60 minutos</option>
+                </select>
+                <p className="text-xs text-slate-400">
+                  Tempo contínuo com ignição desligada antes de finalizar a corrida autônoma no modo Zero-Touch.
                 </p>
               </div>
             </div>

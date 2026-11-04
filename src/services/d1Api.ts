@@ -2261,7 +2261,9 @@ export class D1ApiClient {
           const dados = params[0];
           const normalizado: ParametrizacaoSistema = {
             ...dados,
-            tempo_alerta_parada_minutos: Number(dados?.tempo_alerta_parada_minutos || 10)
+            tempo_alerta_parada_minutos: Number(dados?.tempo_alerta_parada_minutos || 10),
+            modo_operacao_corridas: (dados?.modo_operacao_corridas as any) || 'hibrido',
+            tempo_tolerancia_desligado_minutos: Number(dados?.tempo_tolerancia_desligado_minutos || 10)
           };
           localDb.salvarParametrizacao(normalizado);
           return normalizado;
@@ -2273,26 +2275,32 @@ export class D1ApiClient {
     const local = localDb.getParametrizacao();
     return {
       ...local,
-      tempo_alerta_parada_minutos: Number(local?.tempo_alerta_parada_minutos || 10)
+      tempo_alerta_parada_minutos: Number(local?.tempo_alerta_parada_minutos || 10),
+      modo_operacao_corridas: (local?.modo_operacao_corridas as any) || 'hibrido',
+      tempo_tolerancia_desligado_minutos: Number(local?.tempo_tolerancia_desligado_minutos || 10)
     };
   }
 
   public async salvarParametrizacao(dados: Partial<ParametrizacaoSistema>): Promise<ParametrizacaoSistema> {
     const atualizado = localDb.salvarParametrizacao({
       ...dados,
-      tempo_alerta_parada_minutos: Number(dados.tempo_alerta_parada_minutos ?? localDb.getParametrizacao().tempo_alerta_parada_minutos ?? 10)
+      tempo_alerta_parada_minutos: Number(dados.tempo_alerta_parada_minutos ?? localDb.getParametrizacao().tempo_alerta_parada_minutos ?? 10),
+      modo_operacao_corridas: dados.modo_operacao_corridas ?? localDb.getParametrizacao().modo_operacao_corridas ?? 'hibrido',
+      tempo_tolerancia_desligado_minutos: Number(dados.tempo_tolerancia_desligado_minutos ?? localDb.getParametrizacao().tempo_tolerancia_desligado_minutos ?? 10)
     });
     if (this.isConfigured) {
       try {
         await this.query(
           `INSERT OR REPLACE INTO parametrizacao_sistema 
-           (id, tenant_id, nome_sistema, logo_url, favicon_url, cor_primaria, cor_secundaria, cor_destaque, modo_padrao_tema, tempo_alerta_parada_minutos, atualizado_em)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, tenant_id, nome_sistema, logo_url, favicon_url, cor_primaria, cor_secundaria, cor_destaque, modo_padrao_tema, tempo_alerta_parada_minutos, modo_operacao_corridas, tempo_tolerancia_desligado_minutos, atualizado_em)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             atualizado.id, atualizado.tenant_id, atualizado.nome_sistema, atualizado.logo_url,
             atualizado.favicon_url, atualizado.cor_primaria, atualizado.cor_secundaria,
             atualizado.cor_destaque, atualizado.modo_padrao_tema,
             Number(atualizado.tempo_alerta_parada_minutos || 10),
+            atualizado.modo_operacao_corridas || 'hibrido',
+            Number(atualizado.tempo_tolerancia_desligado_minutos || 10),
             atualizado.atualizado_em
           ]
         );
