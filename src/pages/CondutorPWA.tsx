@@ -158,7 +158,10 @@ export const CondutorPWA: React.FC = () => {
   // Telemetria & Rastreamento
   const { parametrizacao } = useTheme();
   const modoOperacaoCorridas = parametrizacao?.modo_operacao_corridas || 'hibrido';
-  const tempoLimiteParadaMinutos = Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? parametrizacao?.tempo_alerta_parada_minutos ?? 10);
+  const rawTolerancia = parametrizacao?.tempo_tolerancia_desligado_minutos;
+  const tempoLimiteParadaMinutos = (rawTolerancia !== undefined && rawTolerancia !== null && !isNaN(Number(rawTolerancia)))
+    ? Number(rawTolerancia)
+    : 10;
   const tempoLimiteParadaSegundos = tempoLimiteParadaMinutos * 60;
 
   const [trackerState, setTrackerState] = useState<TrackerState>(gpsTrackerService.getState());
@@ -973,44 +976,57 @@ export const CondutorPWA: React.FC = () => {
       if (sessaoAtiva) {
         descarregarFilaOffline();
 
-        // 3. Automação Zero Toque: Se a viatura permanecer com ignição desligada e velocidade 0, trata conforme tolerância
-        const tempoTolerancia = Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10);
+        // 3. Automação Zero Toque: Se a viatura permanecer com ignição desligada e velocidade 0
+        const rawTol = parametrizacao?.tempo_tolerancia_desligado_minutos;
+        const tempoTolerancia = (rawTol !== undefined && rawTol !== null && !isNaN(Number(rawTol))) 
+          ? Number(rawTol) 
+          : 10;
+
         const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
-        const obdSemSinal = !obdData.conectado || !obdBluetoothService.isConnectedDevice() || (tempoSemRespostaObdMs > 20000);
+        const obdSemSinal = !obdData.conectado || !obdBluetoothService.isConnectedDevice() || (tempoSemRespostaObdMs > 15000);
         const rpmReal = Number(obdData.rpm) || 0;
         const motorDesligado = (rpmReal === 0 && velocidade === 0) || (velocidade < 2 && obdSemSinal);
 
-        if (motorDesligado) {
-          // Caso a tolerância seja 0 min (modo direto bate-e-volta):
-          if (tempoTolerancia === 0 && !encerrandoRef.current) {
-            console.log('[Zero-Touch Direto] Motor desligado com tolerância 0 min. Finalizando corrida imediatamente...');
-            encerrandoRef.current = true;
-            audioFeedback.tocarFimCorrida();
-            handleEncerrarTurno(true, false).catch((err) => {
-              console.error('[Zero-Touch Direto] Erro ao finalizar corrida imediata:', err);
-              encerrandoRef.current = false;
-            });
-          }
-          // Caso tenha tolerância configurada (> 0 min):
-          else if (tempoTolerancia > 0) {
+        if (sessaoAtiva && motorDesligado) {
+          // MODO ZERO-TOUCH DIRETO: Tolerância 0 minutos encerra sem esperar
+          if (tempoTolerancia === 0) {
+            if (!encerrandoRef.current) {
+              console.log('[Zero-Touch Direto] Motor desligado detectado (Tolerância = 0). Encerrando turno imediatamente...');
+              encerrandoRef.current = true;
+              audioFeedback.tocarFimCorrida();
+              
+              handleEncerrarTurno(true, false)
+                .then(() => {
+                  console.log('[Zero-Touch Direto] Turno encerrado e consolidado com sucesso.');
+                })
+                .catch((err) => {
+                  console.error('[Zero-Touch Direto] Falha ao encerrar turno autônomo:', err);
+                  encerrandoRef.current = false; // Destrava flag em caso de erro para retentativa
+                });
+            }
+          } 
+          // MODO COM TOLERÂNCIA (> 0 minutos)
+          else {
             if (!inicioRepousoRef.current) {
               inicioRepousoRef.current = Date.now();
-              console.log(`[Zero-Touch] Viatura com motor desligado (RPM: ${rpmReal}, Vel: ${velocidade}). Iniciando tolerância de ${tempoTolerancia} minutos...`);
+              console.log(`[Zero-Touch] Viatura em repouso. Janela de tolerância: ${tempoTolerancia} minutos.`);
             } else {
               const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
               if (minutosRepouso >= tempoTolerancia && !encerrandoRef.current) {
-                console.log(`[Zero-Touch] Tolerância de ${tempoTolerancia} min atingida. Finalizando corrida...`);
+                console.log(`[Zero-Touch] Tolerância de ${tempoTolerancia} min expirada. Finalizando...`);
                 encerrandoRef.current = true;
                 audioFeedback.tocarFimCorrida();
-                handleEncerrarTurno(true, false).catch((err) => {
-                  console.error('[Zero-Touch] Erro no encerramento autônomo:', err);
-                  encerrandoRef.current = false;
-                });
+                
+                handleEncerrarTurno(true, false)
+                  .catch((err) => {
+                    console.error('[Zero-Touch] Erro no encerramento:', err);
+                    encerrandoRef.current = false;
+                  });
               }
             }
           }
-        } else {
-          // Reset do contador se o motor voltar a ligar durante a janela de tolerância
+        } else if (sessaoAtiva && !motorDesligado) {
+          // Motor voltou a funcionar dentro da janela
           inicioRepousoRef.current = null;
         }
       }

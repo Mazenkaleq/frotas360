@@ -42,3 +42,4 @@ public class BootAndBluetoothReceiver extends BroadcastReceiver {
         }
     }
 }
+
