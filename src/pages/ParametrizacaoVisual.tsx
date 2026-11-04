@@ -61,9 +61,9 @@ export const ParametrizacaoVisual: React.FC = () => {
   const [corDestaque, setCorDestaque] = useState(parametrizacao.cor_destaque || '#10b981');
   const [modoPadraoTema, setModoPadraoTema] = useState<'dark' | 'light' | 'system'>(parametrizacao.modo_padrao_tema || 'dark');
   const [formData, setFormData] = useState({
-    tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos || 10),
+    tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos ?? 10),
     modo_operacao_corridas: parametrizacao?.modo_operacao_corridas || 'hibrido',
-    tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos || 10)
+    tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10)
   });
 
   useEffect(() => {
@@ -77,9 +77,9 @@ export const ParametrizacaoVisual: React.FC = () => {
       setModoPadraoTema(parametrizacao.modo_padrao_tema || 'dark');
       setFormData(prev => ({
         ...prev,
-        tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos || 10),
+        tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos ?? 10),
         modo_operacao_corridas: parametrizacao?.modo_operacao_corridas || 'hibrido',
-        tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos || 10)
+        tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10)
       }));
     }
   }, [parametrizacao]);
@@ -125,7 +125,7 @@ export const ParametrizacaoVisual: React.FC = () => {
         modo_padrao_tema: modoPadraoTema,
         tempo_alerta_parada_minutos: formData.tempo_alerta_parada_minutos,
         modo_operacao_corridas: formData.modo_operacao_corridas || 'hibrido',
-        tempo_tolerancia_desligado_minutos: Number(formData.tempo_tolerancia_desligado_minutos || 10)
+        tempo_tolerancia_desligado_minutos: Number(formData.tempo_tolerancia_desligado_minutos ?? 10)
       });
 
       if (ok) {
@@ -327,19 +327,20 @@ export const ParametrizacaoVisual: React.FC = () => {
                 </label>
                 <select
                   name="tempo_tolerancia_desligado_minutos"
-                  value={formData.tempo_tolerancia_desligado_minutos || 10}
+                  value={formData.tempo_tolerancia_desligado_minutos ?? 10}
                   onChange={(e) => setFormData({ ...formData, tempo_tolerancia_desligado_minutos: Number(e.target.value) })}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white text-sm focus:outline-none focus:border-sky-500"
                 >
-                  <option value={5}>5 minutos</option>
-                  <option value={10}>10 minutos (Padrão)</option>
-                  <option value={15}>15 minutos</option>
-                  <option value={20}>20 minutos</option>
-                  <option value={30}>30 minutos</option>
-                  <option value={60}>60 minutos</option>
+                  <option value={0}>0 minutos (Encerramento Imediato ao Desligar Motor)</option>
+                  <option value={5}>5 minutos (Paradas curtas)</option>
+                  <option value={10}>10 minutos (Padrão com Tolerância)</option>
+                  <option value={15}>15 minutos (Serviços e protocolos)</option>
+                  <option value={20}>20 minutos (Atendimentos externos)</option>
+                  <option value={30}>30 minutos (Paradas operacionais longas)</option>
+                  <option value={60}>60 minutos (Máxima tolerância)</option>
                 </select>
                 <p className="text-xs text-slate-400">
-                  Tempo contínuo com ignição desligada antes de finalizar a corrida autônoma no modo Zero-Touch.
+                  Com 0 minutos, a corrida encerra e consolida no D1 assim que o motorista desliga o veículo. Com tolerância &gt; 0, aguarda o tempo configurado antes de finalizar.
                 </p>
               </div>
             </div>

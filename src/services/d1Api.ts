@@ -2261,9 +2261,9 @@ export class D1ApiClient {
           const dados = params[0];
           const normalizado: ParametrizacaoSistema = {
             ...dados,
-            tempo_alerta_parada_minutos: Number(dados?.tempo_alerta_parada_minutos || 10),
+            tempo_alerta_parada_minutos: Number(dados?.tempo_alerta_parada_minutos ?? 10),
             modo_operacao_corridas: (dados?.modo_operacao_corridas as any) || 'hibrido',
-            tempo_tolerancia_desligado_minutos: Number(dados?.tempo_tolerancia_desligado_minutos || 10)
+            tempo_tolerancia_desligado_minutos: Number(dados?.tempo_tolerancia_desligado_minutos ?? 10)
           };
           localDb.salvarParametrizacao(normalizado);
           return normalizado;
@@ -2275,9 +2275,9 @@ export class D1ApiClient {
     const local = localDb.getParametrizacao();
     return {
       ...local,
-      tempo_alerta_parada_minutos: Number(local?.tempo_alerta_parada_minutos || 10),
+      tempo_alerta_parada_minutos: Number(local?.tempo_alerta_parada_minutos ?? 10),
       modo_operacao_corridas: (local?.modo_operacao_corridas as any) || 'hibrido',
-      tempo_tolerancia_desligado_minutos: Number(local?.tempo_tolerancia_desligado_minutos || 10)
+      tempo_tolerancia_desligado_minutos: Number(local?.tempo_tolerancia_desligado_minutos ?? 10)
     };
   }
 
@@ -2298,9 +2298,9 @@ export class D1ApiClient {
             atualizado.id, atualizado.tenant_id, atualizado.nome_sistema, atualizado.logo_url,
             atualizado.favicon_url, atualizado.cor_primaria, atualizado.cor_secundaria,
             atualizado.cor_destaque, atualizado.modo_padrao_tema,
-            Number(atualizado.tempo_alerta_parada_minutos || 10),
+            Number(atualizado.tempo_alerta_parada_minutos ?? 10),
             atualizado.modo_operacao_corridas || 'hibrido',
-            Number(atualizado.tempo_tolerancia_desligado_minutos || 10),
+            Number(atualizado.tempo_tolerancia_desligado_minutos ?? 10),
             atualizado.atualizado_em
           ]
         );

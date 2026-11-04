@@ -158,7 +158,7 @@ export const CondutorPWA: React.FC = () => {
   // Telemetria & Rastreamento
   const { parametrizacao } = useTheme();
   const modoOperacaoCorridas = parametrizacao?.modo_operacao_corridas || 'hibrido';
-  const tempoLimiteParadaMinutos = Number(parametrizacao?.tempo_tolerancia_desligado_minutos || parametrizacao?.tempo_alerta_parada_minutos || 10);
+  const tempoLimiteParadaMinutos = Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? parametrizacao?.tempo_alerta_parada_minutos ?? 10);
   const tempoLimiteParadaSegundos = tempoLimiteParadaMinutos * 60;
 
   const [trackerState, setTrackerState] = useState<TrackerState>(gpsTrackerService.getState());
@@ -193,6 +193,54 @@ export const CondutorPWA: React.FC = () => {
   // Monitoramento autônomo de repouso prolongado (> 7 minutos parado e desligado)
   const inicioRepousoRef = useRef<number | null>(null);
   const encerrandoRef = useRef<boolean>(false);
+
+  // Notificação Persistente de Foreground / Background Tracking
+  const notifPersistenteRef = useRef<any>(null);
+  const gerenciarNotificacaoPersistente = async (ativo: boolean, placa?: string) => {
+    try {
+      if (typeof window === 'undefined') return;
+      if (!('Notification' in window)) return;
+
+      if (ativo) {
+        if (Notification.permission === 'default') {
+          await Notification.requestPermission().catch(() => {});
+        }
+        if (Notification.permission === 'granted') {
+          // Exibe ou atualiza notificação persistente via Service Worker ou Notification API
+          if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+            const reg = await navigator.serviceWorker.ready;
+            reg.showNotification('Frotas 360 - Telemetria Ativa', {
+              body: `Viatura ${placa || 'Operacional'} em monitoramento contínuo (OBD2 + GPS)`,
+              icon: '/pwa-192x192.png',
+              badge: '/pwa-192x192.png',
+              tag: 'frotas360-foreground-tracking',
+              renotify: false,
+              silent: true
+            } as any).catch(() => {});
+          } else if (!notifPersistenteRef.current) {
+            notifPersistenteRef.current = new Notification('Frotas 360 - Telemetria Ativa', {
+              body: `Viatura ${placa || 'Operacional'} em monitoramento contínuo (OBD2 + GPS)`,
+              icon: '/pwa-192x192.png',
+              tag: 'frotas360-foreground-tracking',
+              silent: true
+            } as any);
+          }
+        }
+      } else {
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.ready;
+          const notifs = await reg.getNotifications({ tag: 'frotas360-foreground-tracking' });
+          notifs.forEach(n => n.close());
+        }
+        if (notifPersistenteRef.current) {
+          notifPersistenteRef.current.close();
+          notifPersistenteRef.current = null;
+        }
+      }
+    } catch (e) {
+      console.warn('[CondutorPWA] Notificação de foreground não exibida:', e);
+    }
+  };
 
   // Screen WakeLock para iPhone (iOS Safari) e dispositivos móveis (mantém a tela acesa no suporte)
   const wakeLockRef = useRef<any>(null);
@@ -925,35 +973,44 @@ export const CondutorPWA: React.FC = () => {
       if (sessaoAtiva) {
         descarregarFilaOffline();
 
-        // 3. Automação Zero Toque: Se a viatura permanecer com ignição desligada e velocidade 0 além do tempo limite configurado, encerra autonomamente
-        // Critério estrito: se RPM === 0 ou sem sinal de RPM ativo e velocidade < 2, considera motor desligado/repouso
+        // 3. Automação Zero Toque: Se a viatura permanecer com ignição desligada e velocidade 0, trata conforme tolerância
+        const tempoTolerancia = Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10);
         const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
         const obdSemSinal = !obdData.conectado || !obdBluetoothService.isConnectedDevice() || (tempoSemRespostaObdMs > 20000);
         const rpmReal = Number(obdData.rpm) || 0;
-        const ignicaoAtiva = (rpmReal > 0) || (velocidade >= 2);
-        const estaEmRepouso = !ignicaoAtiva || obdSemSinal;
+        const motorDesligado = (rpmReal === 0 && velocidade === 0) || (velocidade < 2 && obdSemSinal);
 
-        if (estaEmRepouso) {
-          if (!inicioRepousoRef.current) {
-            inicioRepousoRef.current = Date.now();
-            console.log(`[CondutorPWA] Viatura em repouso com ignição desligada / sem sinal OBD2 (RPM: ${rpmReal}, Vel: ${velocidade}, OBD sem sinal: ${obdSemSinal}). Iniciando contagem de tolerância de ${tempoLimiteParadaMinutos} minutos...`);
-          } else {
-            const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
-            if (minutosRepouso >= tempoLimiteParadaMinutos && !encerrandoRef.current) {
-              console.log(`[CondutorPWA] Tolerância de repouso atingida (>= ${tempoLimiteParadaMinutos} min). Encerrando corrida...`);
-              encerrandoRef.current = true;
-              
-              // Toca o som de finalização
-              audioFeedback.tocarFimCorrida();
-
-              handleEncerrarTurno(true, false).catch((err) => {
-                console.error('[CondutorPWA] Erro no encerramento autônomo:', err);
-                encerrandoRef.current = false;
-              });
+        if (motorDesligado) {
+          // Caso a tolerância seja 0 min (modo direto bate-e-volta):
+          if (tempoTolerancia === 0 && !encerrandoRef.current) {
+            console.log('[Zero-Touch Direto] Motor desligado com tolerância 0 min. Finalizando corrida imediatamente...');
+            encerrandoRef.current = true;
+            audioFeedback.tocarFimCorrida();
+            handleEncerrarTurno(true, false).catch((err) => {
+              console.error('[Zero-Touch Direto] Erro ao finalizar corrida imediata:', err);
+              encerrandoRef.current = false;
+            });
+          }
+          // Caso tenha tolerância configurada (> 0 min):
+          else if (tempoTolerancia > 0) {
+            if (!inicioRepousoRef.current) {
+              inicioRepousoRef.current = Date.now();
+              console.log(`[Zero-Touch] Viatura com motor desligado (RPM: ${rpmReal}, Vel: ${velocidade}). Iniciando tolerância de ${tempoTolerancia} minutos...`);
+            } else {
+              const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
+              if (minutosRepouso >= tempoTolerancia && !encerrandoRef.current) {
+                console.log(`[Zero-Touch] Tolerância de ${tempoTolerancia} min atingida. Finalizando corrida...`);
+                encerrandoRef.current = true;
+                audioFeedback.tocarFimCorrida();
+                handleEncerrarTurno(true, false).catch((err) => {
+                  console.error('[Zero-Touch] Erro no encerramento autônomo:', err);
+                  encerrandoRef.current = false;
+                });
+              }
             }
           }
         } else {
-          // Reset se o veículo voltou a se mover ou ligou o motor
+          // Reset do contador se o motor voltar a ligar durante a janela de tolerância
           inicioRepousoRef.current = null;
         }
       }
@@ -1404,6 +1461,7 @@ export const CondutorPWA: React.FC = () => {
 
       // Ativa Keep-Screen-On imediatamente ao assumir a viatura
       await solicitarWakeLock();
+      gerenciarNotificacaoPersistente(true, veiculo.placa);
 
       setSelecaoManualAberta(false);
 
@@ -1582,6 +1640,7 @@ export const CondutorPWA: React.FC = () => {
 
       // Rotina de expurgo desativada: mantém os registros em historico_posicoes intactos
       await liberarWakeLock();
+      gerenciarNotificacaoPersistente(false);
 
       // Reset atômico e limpeza total do PWA para repouso (zerando KM, velocidade e temporizador)
       setVelocidade(0);
