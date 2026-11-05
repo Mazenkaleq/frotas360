@@ -77,18 +77,22 @@ export const MatrizRBAC: React.FC = () => {
     async function carregarPermissoes() {
       if (!perfilSelecionado) return;
 
+      // Busca perfil na lista ou infere pelo ID / nome
       const perfilAtual = perfis.find(p => String(p.id) === String(perfilSelecionado));
+      
+      // Validação estrita e resiliente de Super Admin
       const isSuperadmin = Boolean(
+        String(perfilSelecionado) === 'perfil-super-admin' ||
+        String(perfilSelecionado) === 'perfil-master-01' ||
         perfilAtual?.is_superadmin === 1 ||
         perfilAtual?.is_superadmin === true ||
-        perfilAtual?.nome_perfil?.toLowerCase().includes('super') ||
-        String(perfilSelecionado) === 'perfil-super-admin' ||
-        String(perfilSelecionado) === 'perfil-master-01'
+        perfilAtual?.nome_perfil?.toLowerCase().includes('super')
       );
+
       const tenantIdAlvo = String(perfilAtual?.tenant_id || tenantAtivoId || 'tenant-pmcv');
       const perfilIdAlvo = String(perfilSelecionado);
 
-      // Super Administrador: 100% dos checks verdes garantidos por padrão
+      // Super Administrador: 100% dos checks verdes garantidos por regra de negócio
       if (isSuperadmin) {
         const matrizSuper: PerfilPermissaoModulo[] = MODULOS_SISTEMA.map(mod => ({
           id: `perm-super-${mod.chave}`,
@@ -106,8 +110,12 @@ export const MatrizRBAC: React.FC = () => {
         return;
       }
 
-      // Consulta no Cloudflare D1 com os parâmetros EXATOS (perfil_id e tenant_id)
-      const permissoes = await d1Api.getPermissoesPorPerfil(perfilIdAlvo, tenantIdAlvo);
+      // Consulta no Cloudflare D1 com fallback de tenant caso seja perfil herdado
+      let permissoes = await d1Api.getPermissoesPorPerfil(perfilIdAlvo, tenantIdAlvo);
+      if ((!permissoes || permissoes.length === 0) && tenantIdAlvo !== 'tenant-matriz-global') {
+        // Tenta buscar no escopo global caso não haja registros no tenant local
+        permissoes = await d1Api.getPermissoesPorPerfil(perfilIdAlvo, 'tenant-matriz-global');
+      }
 
       const ALIAS_MAP: Record<string, string[]> = {
         painel_cco: ['painel_cco', 'dashboard_cco'],
@@ -123,7 +131,6 @@ export const MatrizRBAC: React.FC = () => {
         rbac: ['rbac', 'matriz_rbac'],
       };
 
-      // Garante que todos os 11 módulos estejam presentes na matriz sem arrays de fallback obsoletos
       const matrizCompleta: PerfilPermissaoModulo[] = MODULOS_SISTEMA.map(mod => {
         const aliasKeys = ALIAS_MAP[mod.chave] || [mod.chave];
         const existente = (permissoes || []).find(p => p && aliasKeys.includes(p.modulo_chave));
@@ -155,8 +162,9 @@ export const MatrizRBAC: React.FC = () => {
 
       setMatrizLocal(matrizCompleta);
     }
+
     carregarPermissoes();
-  }, [perfilSelecionado, perfis, tenantAtivoId]);
+  }, [perfilSelecionado, tenantAtivoId, perfis]);
 
   // Altera um checkbox booleano individual
   const alternarPermissao = (
