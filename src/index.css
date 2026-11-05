@@ -151,3 +151,9 @@ html, body, #root {
   transition: transform 2.8s linear !important;
 }
 
+
+/* Transição CSS com aceleração por hardware para marcadores Leaflet */
+.leaflet-marker-icon {
+  transition: transform 0.3s cubic-bezier(0.25, 0.1, 0.25, 1);
+  will-change: transform;
+}

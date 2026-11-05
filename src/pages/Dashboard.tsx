@@ -54,6 +54,43 @@ export function parseDataUtcMs(dataStr?: string | null): number {
   return isNaN(ms) ? new Date(dataStr).getTime() : ms;
 }
 
+// Animação suave entre a coordenada anterior e a nova coordenada durante o intervalo de polling (3000ms)
+export function animarMovimentoMarcador(
+  marcadorLeaflet: any,
+  posicaoInicial: [number, number],
+  posicaoFinal: [number, number],
+  duracaoMs: number = 2800
+) {
+  if (!marcadorLeaflet) return;
+  const [latIni, lngIni] = posicaoInicial;
+  const [latFim, lngFim] = posicaoFinal;
+
+  // Se a variação for insignificante (< 1 metro), apenas atualiza
+  if (Math.abs(latFim - latIni) < 0.00001 && Math.abs(lngFim - lngIni) < 0.00001) {
+    marcadorLeaflet.setLatLng([latFim, lngFim]);
+    return;
+  }
+
+  const inicioTempo = performance.now();
+
+  function animar(tempoAtual: number) {
+    const decorrido = tempoAtual - inicioTempo;
+    const progresso = Math.min(decorrido / duracaoMs, 1);
+    
+    // Easing linear para movimento contínuo da viatura
+    const latAtual = latIni + (latFim - latIni) * progresso;
+    const lngAtual = lngIni + (lngFim - lngIni) * progresso;
+
+    marcadorLeaflet.setLatLng([latAtual, lngAtual]);
+
+    if (progresso < 1) {
+      requestAnimationFrame(animar);
+    }
+  }
+
+  requestAnimationFrame(animar);
+}
+
 export const Dashboard: React.FC = () => {
   const {
     tenantAtual,

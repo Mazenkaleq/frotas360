@@ -136,6 +136,51 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
   });
 }
 
+// Animação suave entre a coordenada anterior e a nova coordenada durante o intervalo de polling (3000ms)
+export function animarMovimentoMarcador(
+  marcadorLeaflet: any,
+  posicaoInicial: [number, number],
+  posicaoFinal: [number, number],
+  duracaoMs: number = 2800
+) {
+  if (!marcadorLeaflet) return;
+  const [latIni, lngIni] = posicaoInicial;
+  const [latFim, lngFim] = posicaoFinal;
+
+  // Se a variação for insignificante (< 1 metro), apenas atualiza
+  if (Math.abs(latFim - latIni) < 0.00001 && Math.abs(lngFim - lngIni) < 0.00001) {
+    marcadorLeaflet.setLatLng([latFim, lngFim]);
+    return;
+  }
+
+  // Cancela animação anterior em andamento se existir no marcador
+  if (marcadorLeaflet._animFrameId) {
+    cancelAnimationFrame(marcadorLeaflet._animFrameId);
+    marcadorLeaflet._animFrameId = null;
+  }
+
+  const inicioTempo = performance.now();
+
+  function animar(tempoAtual: number) {
+    const decorrido = tempoAtual - inicioTempo;
+    const progresso = Math.min(decorrido / duracaoMs, 1);
+    
+    // Easing linear para movimento contínuo da viatura
+    const latAtual = latIni + (latFim - latIni) * progresso;
+    const lngAtual = lngIni + (lngFim - lngIni) * progresso;
+
+    marcadorLeaflet.setLatLng([latAtual, lngAtual]);
+
+    if (progresso < 1) {
+      marcadorLeaflet._animFrameId = requestAnimationFrame(animar);
+    } else {
+      marcadorLeaflet._animFrameId = null;
+    }
+  }
+
+  marcadorLeaflet._animFrameId = requestAnimationFrame(animar);
+}
+
 export const MapaCCO: React.FC<MapaCCOProps> = ({
   veiculos,
   alertas,
@@ -358,8 +403,13 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
       let marker = markersByIdRef.current.get(vId);
 
       if (marker) {
-        // Atualiza posição e ícone suavemente
-        marker.setLatLng([lat, lng]);
+        // Interpolação cinemática contínua entre a posição anterior e a nova coordenada
+        const posAnterior = marker.getLatLng();
+        if (posAnterior && (posAnterior.lat !== lat || posAnterior.lng !== lng)) {
+          animarMovimentoMarcador(marker, [posAnterior.lat, posAnterior.lng], [lat, lng], 2800);
+        } else {
+          marker.setLatLng([lat, lng]);
+        }
         marker.setIcon(icon);
         marker.setZIndexOffset(isSelecionado ? 2000 : 1000);
       } else {
@@ -581,7 +631,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
   // Modo Seguidor de Câmera Sob Demanda (Trava Cabine)
   // Quando ativado e houver uma viatura selecionada em movimento:
-  // map.panTo([lat, lng], { animate: true, duration: 2.5, easeLinearity: 0.25 });
+  // map.panTo([lat, lng], { animate: true, duration: 1.5, easeLinearity: 0.25 });
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !veiculoSelecionadoId || !seguirCamera) return;
