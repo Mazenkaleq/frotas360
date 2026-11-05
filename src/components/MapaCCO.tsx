@@ -136,50 +136,77 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
   });
 }
 
-// Animação suave entre a coordenada anterior e a nova coordenada durante o intervalo de polling (3000ms)
-export function animarMovimentoMarcador(
-  marcadorLeaflet: any,
-  posicaoInicial: [number, number],
-  posicaoFinal: [number, number],
-  duracaoMs: number = 2800
-) {
-  if (!marcadorLeaflet) return;
-  const [latIni, lngIni] = posicaoInicial;
-  const [latFim, lngFim] = posicaoFinal;
+export interface AnimacaoMarcadorState {
+  frameId: number;
+  inicioTimestamp: number;
+  latOrigem: number;
+  lngOrigem: number;
+  latDestino: number;
+  lngDestino: number;
+  duracao: number;
+}
 
-  // Se a variação for insignificante (< 1 metro), apenas atualiza
-  if (Math.abs(latFim - latIni) < 0.00001 && Math.abs(lngFim - lngIni) < 0.00001) {
-    marcadorLeaflet.setLatLng([latFim, lngFim]);
+// Guarda a referência de animação ativa de cada viatura para evitar conflitos de quadros
+export const animacoesAtivas = new Map<string | number, number>();
+
+export function deslizarMarcadorSuave(
+  veiculoId: string | number,
+  marker: L.Marker,
+  novaLat: number,
+  novaLng: number,
+  duracaoMs: number = 3200
+) {
+  const posAtual = marker.getLatLng();
+  const latOrigem = posAtual.lat;
+  const lngOrigem = posAtual.lng;
+
+  // Se a variação for desprezível (veículo imobilizado), apenas fixa a coordenada final
+  const distDelta = Math.hypot(novaLat - latOrigem, novaLng - lngOrigem);
+  if (distDelta < 0.00002) {
+    marker.setLatLng([novaLat, novaLng]);
     return;
   }
 
-  // Cancela animação anterior em andamento se existir no marcador
-  if (marcadorLeaflet._animFrameId) {
-    cancelAnimationFrame(marcadorLeaflet._animFrameId);
-    marcadorLeaflet._animFrameId = null;
+  // Cancela animação anterior em execução se ainda estiver a decorrer
+  if (animacoesAtivas.has(veiculoId)) {
+    cancelAnimationFrame(animacoesAtivas.get(veiculoId)!);
+    animacoesAtivas.delete(veiculoId);
   }
 
-  const inicioTempo = performance.now();
+  const inicioTimestamp = performance.now();
 
   function animar(tempoAtual: number) {
-    const decorrido = tempoAtual - inicioTempo;
+    const decorrido = tempoAtual - inicioTimestamp;
     const progresso = Math.min(decorrido / duracaoMs, 1);
-    
-    // Easing linear para movimento contínuo da viatura
-    const latAtual = latIni + (latFim - latIni) * progresso;
-    const lngAtual = lngIni + (lngFim - lngIni) * progresso;
 
-    marcadorLeaflet.setLatLng([latAtual, lngAtual]);
+    // Interpolação linear simples (Lerp)
+    const latIntermediaria = latOrigem + (novaLat - latOrigem) * progresso;
+    const lngIntermediaria = lngOrigem + (novaLng - lngOrigem) * progresso;
+
+    marker.setLatLng([latIntermediaria, lngIntermediaria]);
 
     if (progresso < 1) {
-      marcadorLeaflet._animFrameId = requestAnimationFrame(animar);
+      const proximoFrame = requestAnimationFrame(animar);
+      animacoesAtivas.set(veiculoId, proximoFrame);
     } else {
-      marcadorLeaflet._animFrameId = null;
+      animacoesAtivas.delete(veiculoId);
     }
   }
 
-  marcadorLeaflet._animFrameId = requestAnimationFrame(animar);
+  const frameInicial = requestAnimationFrame(animar);
+  animacoesAtivas.set(veiculoId, frameInicial);
 }
+
+// Mantido para compatibilidade retroativa
+export const animarMovimentoMarcador = (
+  marcadorLeaflet: any,
+  posicaoInicial: [number, number],
+  posicaoFinal: [number, number],
+  duracaoMs: number = 3200
+) => {
+  if (!marcadorLeaflet) return;
+  deslizarMarcadorSuave('temp-' + Math.random(), marcadorLeaflet, posicaoFinal[0], posicaoFinal[1], duracaoMs);
+};
 
 export const MapaCCO: React.FC<MapaCCOProps> = ({
   veiculos,
@@ -403,13 +430,8 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
       let marker = markersByIdRef.current.get(vId);
 
       if (marker) {
-        // Interpolação cinemática contínua entre a posição anterior e a nova coordenada
-        const posAnterior = marker.getLatLng();
-        if (posAnterior && (posAnterior.lat !== lat || posAnterior.lng !== lng)) {
-          animarMovimentoMarcador(marker, [posAnterior.lat, posAnterior.lng], [lat, lng], 2800);
-        } else {
-          marker.setLatLng([lat, lng]);
-        }
+        // Interpolação cinemática contínua de marcador via deslizarMarcadorSuave
+        deslizarMarcadorSuave(veiculo.id, marker, lat, lng, 3200);
         marker.setIcon(icon);
         marker.setZIndexOffset(isSelecionado ? 2000 : 1000);
       } else {
