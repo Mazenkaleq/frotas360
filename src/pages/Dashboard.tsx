@@ -42,6 +42,7 @@ import { calcularStatusConexao } from '../utils/statusConexao';
 import { gpsTrackerService, TrackerState } from '../services/gpsTrackerService';
 import { telemetriaService } from '../services/telemetriaService';
 import { formatarNumeroSeguro, safeSplit } from '../services/routeMatchingService';
+import { usePermission } from '../hooks/usePermission';
 
 export function parseDataUtcMs(dataStr?: string | null): number {
   if (!dataStr) return 0;
@@ -90,6 +91,13 @@ export const Dashboard: React.FC = () => {
 
   const targetTid = tenantAtual?.id || tenantAtivoId;
   const tipoConta = tenantAtual?.tipo_conta || 'governo';
+
+  // RBAC: Apenas quem tem permissão de escrita/exclusão em dispositivos ou CCO pode acionar o atuador de corte
+  const podeComandarBloqueio = 
+    usePermission('dispositivos' as any, 'pode_editar') || 
+    usePermission('dispositivos_obd2' as any, 'pode_editar') ||
+    usePermission('painel_cco', 'pode_editar') ||
+    usePermission('dashboard_cco' as any, 'pode_editar');
 
   // 0. Reset de seleções ao alternar de Tenant / Organização
   useEffect(() => {
@@ -283,7 +291,31 @@ export const Dashboard: React.FC = () => {
     }
   };
 
-  const alternarBloqueioParticular = () => {
+  const alternarBloqueioParticular = async () => {
+    if (!podeComandarBloqueio) {
+      alert('Acesso Negado: Seu perfil RBAC não possui autorização para emitir comandos de atuador ou corte de ignição.');
+      return;
+    }
+
+    // Identifica a velocidade atual da viatura alvo
+    const veiculoAlvo = veiculoAtivo || veiculosFiltrados?.[0];
+    const velocidadeAtual = Number(veiculoAlvo?.ultima_velocidade || (veiculoAlvo as any)?.velocidade || 0);
+
+    // TRAVA CINÉTICA DE SEGURANÇA: Impede corte com veículo em movimento
+    if (!ignicaoBloqueada && velocidadeAtual > 0) {
+      alert(`BLOQUEIO RECUSADO POR SEGURANÇA: A viatura está em movimento (${velocidadeAtual} km/h). Para evitar acidentes graves e perda de frenagem/direção, o corte de ignição só pode ser acionado com o veículo 100% parado.`);
+      return;
+    }
+
+    // Confirmação explícita para evitar cliques acidentais
+    const confirmacao = window.confirm(
+      ignicaoBloqueada
+        ? 'Deseja realmente DESBLOQUEAR e restabelecer a ignição da viatura?'
+        : `ATENÇÃO: Deseja realmente acionar o CORTE DE IGNIÇÃO remoto da viatura ${veiculoAlvo?.placa || ''}? O motor será desligado imediatamente.`
+    );
+
+    if (!confirmacao) return;
+
     const novoStatus = !ignicaoBloqueada;
     setIgnicaoBloqueada(novoStatus);
     setMensagemParticular(
@@ -370,17 +402,24 @@ export const Dashboard: React.FC = () => {
             </div>
           </div>
 
-          <button
-            onClick={alternarBloqueioParticular}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-lg active:scale-95 ${
-              ignicaoBloqueada
-                ? 'bg-red-600 hover:bg-red-700 text-white shadow-red-600/30'
-                : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
-            }`}
-          >
-            {ignicaoBloqueada ? <Lock className="w-4 h-4 text-white" /> : <Unlock className="w-4 h-4 text-emerald-400" />}
-            <span>{ignicaoBloqueada ? 'Ignição Bloqueada (Clique para Liberar)' : 'Bloquear Ignição Remotamente'}</span>
-          </button>
+          {podeComandarBloqueio ? (
+            <button
+              onClick={alternarBloqueioParticular}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-lg active:scale-95 ${
+                ignicaoBloqueada
+                  ? 'bg-red-600 hover:bg-red-700 text-white shadow-red-600/30'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+              }`}
+            >
+              {ignicaoBloqueada ? <Lock className="w-4 h-4 text-white" /> : <Unlock className="w-4 h-4 text-emerald-400" />}
+              <span>{ignicaoBloqueada ? 'Ignição Bloqueada (Clique para Liberar)' : 'Bloquear Ignição Remotamente'}</span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800/50 border border-slate-700/50 text-[11px] text-slate-500 font-medium">
+              <Lock className="w-3.5 h-3.5 text-slate-500" />
+              <span>Comando de Ignição Restrito ao Administrador</span>
+            </div>
+          )}
         </div>
       )}
 
