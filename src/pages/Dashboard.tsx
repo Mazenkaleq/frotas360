@@ -254,21 +254,23 @@ export const Dashboard: React.FC = () => {
 
 
 
-  // Filtro rigoroso de isolamento multi-tenant
+  // Filtro rigoroso de isolamento multi-tenant (Blindagem Estrita Multi-Tenant - BUILD-177)
   const veiculosDoTenant = (veiculos || []).filter(v => {
     if (!v) return false;
-    if (targetTid && v.tenant_id) {
+    // Se houver um tenant ativo selecionado/resolvido, apenas aceita veículos desse tenant
+    if (targetTid) {
       return String(v.tenant_id) === String(targetTid);
     }
-    return true;
+    // Se for superadmin master global sem tenant filtrado, exige que o veículo ao menos possua tenant_id
+    return Boolean(v.tenant_id);
   });
 
   const alertasDoTenant = (alertas || []).filter(a => {
     if (!a) return false;
-    if (targetTid && a.tenant_id) {
+    if (targetTid) {
       return String(a.tenant_id) === String(targetTid);
     }
-    return true;
+    return Boolean(a.tenant_id);
   });
 
   // Ciclo automático de alertas no Modo Telão CCO

@@ -464,19 +464,20 @@ export const CondutorPWA: React.FC = () => {
             }
           }
 
-          // Pré-carrega veículos do tenant para contingência
-          let todosVeics = await d1Api.getVeiculos(undefined, motAuth.tenant_id || activeTenant?.id);
-          if (!todosVeics || todosVeics.length === 0) {
-            todosVeics = await d1Api.getVeiculos();
+          // Pré-carrega veículos do tenant para contingência (Isolamento Estrito - Bloqueia busca sem tenant)
+          const tenantAlvo = motAuth.tenant_id || activeTenant?.id;
+          let todosVeics: any[] = [];
+          if (tenantAlvo) {
+            todosVeics = await d1Api.getVeiculos(undefined, tenantAlvo);
           }
+          // Jamais busca globalmente caso não encontre viaturas vinculadas ao tenant
           setVeiculosDisponiveis(todosVeics || []);
 
           // Se o motorista escaneou a viatura diretamente pela câmera do celular (URL com ?veiculo_id=...)
           const pendingVeicId = urlVeiculoId || sessionStorage.getItem('frotas360_pending_veiculo_id');
           if (pendingVeicId && (!sessao || sessao.status !== 'ativo')) {
             sessionStorage.removeItem('frotas360_pending_veiculo_id');
-            const targetVeic = (todosVeics || []).find(v => String(v.id) === String(pendingVeicId))
-              || (await d1Api.getVeiculos()).find(v => String(v.id) === String(pendingVeicId));
+            const targetVeic = (todosVeics || []).find(v => String(v.id) === String(pendingVeicId));
             if (targetVeic) {
               setTimeout(() => {
                 assumirViaturaOperacional(targetVeic);
