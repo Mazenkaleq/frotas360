@@ -490,9 +490,10 @@ class GpsTrackerService {
 
     this.notify();
 
-    // 3. O envio periódico ao D1 durante a sessão do condutor já é gerenciado pelo CondutorPWA com controle anti-drift
-    if (typeof navigator !== 'undefined' && navigator.onLine && isDeslocamentoReal) {
-      if (this.queue.length > 1 && !this.syncInProgress) {
+    // Sincroniza imediatamente se houver deslocamento real OU se houver fila acumulada
+    // Garante transmissão contínua de status (inclusive 'Parado Ligado' com RPM da ECU)
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      if ((isDeslocamentoReal || this.queue.length >= 1) && !this.syncInProgress) {
         this.sincronizarFila();
       }
     }

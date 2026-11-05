@@ -852,6 +852,10 @@ export const CondutorPWA: React.FC = () => {
       const velObd = (obdLive.status === 'conectado_bluetooth' && obdLive.velocidade > 0) ? obdLive.velocidade : 0;
       const velKmH = velObd >= 3.5 ? Math.round(velObd) : (ultimaVelocidadeRef.current >= 3.5 ? ultimaVelocidadeRef.current : 0);
 
+      // Transmite se houver sessão ativa e veículo em deslocamento ou com motor ligado em marcha lenta (RPM > 0)
+      const deveTransmitir = sessaoAtiva && (velKmH >= 1 || (obdLive.rpm && obdLive.rpm > 0) || (obdData.rpm && obdData.rpm > 0));
+      if (!deveTransmitir) return;
+
       const latEnvio = ultimaPosicaoGravadaRef.current?.lat
         ?? ultimoPontoCalculoVelRef.current?.lat
         ?? Number(veiculoAtivo.ultima_latitude || -15.5458);
