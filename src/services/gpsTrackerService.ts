@@ -484,14 +484,10 @@ class GpsTrackerService {
 
     this.lastPoint = ponto;
 
-    // Calibração Estrita Anti-Cold Start e Precisão Horizontal
+    // DEPOIS (Precisão Horizontal Estrita):
     const precisaoSatelite = Number(pos.coords.accuracy) || 999;
-
-    // Exige precisão horizontal estrita (<= 20m) para evitar corte de quarteirões
     const precisaoConfiavel = precisaoSatelite <= 20;
-
-    // Valida deslocamento físico real
-    const isDeslocamentoReal = (velocidadeKmH >= 3.0) && (distFromLastMove >= 12) && precisaoConfiavel;
+    const isDeslocamentoReal = (velocidadeKmH >= 2.5) && (distFromLastMove >= 10) && precisaoConfiavel;
 
     // 1. Armazena na fila offline (IndexedDB e memória) apenas se houver deslocamento real (>= 15m e >= 3.5 km/h)
     if (isDeslocamentoReal) {
