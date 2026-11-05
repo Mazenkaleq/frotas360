@@ -988,21 +988,28 @@ export const CondutorPWA: React.FC = () => {
           ? Number(rawTol)
           : 0; // Fallback seguro agora é 0 (imediato)
 
+        // Leitura em tempo real direta do serviço (evita valores congelados no React State)
+        const telemetriaAoVivo = obdBluetoothService.getTelemetria();
         const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
-        const obdSemSinal = !obdData.conectado || !obdBluetoothService.isConnectedDevice() || (tempoSemRespostaObdMs > 6000);
-        const rpmReal = Number(obdData.rpm) || 0;
-        const tensaoReal = Number(obdData.tensaoBateria || (obdData as any).tensao_bateria) || 0;
+        
+        // RPM real (se não recebe pacotes há mais de 4s, o motor com certeza foi desligado)
+        const rpmReal = tempoSemRespostaObdMs > 4000 ? 0 : Number(telemetriaAoVivo.rpm || obdData.rpm || 0);
+        
+        // Tensão real do alternador/bateria
+        const tensaoReal = Number(telemetriaAoVivo.tensaoBateria || obdData.tensaoBateria || 0);
 
-        // Filtra oscilação natural do GPS com o veículo estacionado
-        const veiculoParadoOuRuidoGps = velocidade < 8;
+        // Veículo parado ou apenas oscilação de GPS parado (< 5 km/h)
+        const veiculoParadoOuRuidoGps = Number(velocidade || 0) < 5;
 
-        // Desligamento confirmado se:
-        // 1. RPM for 0 e veículo parado/oscilando; OU
-        // 2. OBD perder comunicação por mais de 6s com veículo parado; OU
-        // 3. Tensão de bateria cair abaixo de 13.0V (alternador desligado) com veículo parado
-        const motorDesligado = (rpmReal === 0 && veiculoParadoOuRuidoGps) || 
-                               (obdSemSinal && veiculoParadoOuRuidoGps) ||
-                               (tensaoReal > 0 && tensaoReal < 13.0 && veiculoParadoOuRuidoGps);
+        // Desligamento confirmado se o veículo estiver parado e:
+        // 1. RPM for zero (ou ECU parou de responder); OU
+        // 2. Tensão cair abaixo de 13.3V (alternador parou de gerar); OU
+        // 3. Sem resposta de pacote OBD por mais de 5 segundos
+        const motorDesligado = veiculoParadoOuRuidoGps && (
+          rpmReal === 0 ||
+          tempoSemRespostaObdMs > 5000 ||
+          (tensaoReal > 0 && tensaoReal < 13.3)
+        );
 
         if (sessaoAtiva && motorDesligado) {
           if (tempoTolerancia === 0) {
@@ -1024,15 +1031,14 @@ export const CondutorPWA: React.FC = () => {
             // Contagem de repouso para tolerâncias > 0 min
             if (!inicioRepousoRef.current) {
               inicioRepousoRef.current = Date.now();
-            } else {
-              const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
-              if (minutosRepouso >= tempoTolerancia && !encerrandoRef.current) {
-                encerrandoRef.current = true;
-                audioFeedback.tocarFimCorrida();
-                handleEncerrarTurno(true, false).catch(() => {
-                  encerrandoRef.current = false;
-                });
-              }
+            }
+            const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
+            if (minutosRepouso >= tempoTolerancia && !encerrandoRef.current) {
+              encerrandoRef.current = true;
+              audioFeedback.tocarFimCorrida();
+              handleEncerrarTurno(true, false).catch(() => {
+                encerrandoRef.current = false;
+              });
             }
           }
         } else if (sessaoAtiva && !motorDesligado) {
@@ -1047,7 +1053,8 @@ export const CondutorPWA: React.FC = () => {
       clearInterval(syncInterval);
       liberarWakeLock();
     };
-  }, [sessaoAtiva?.id, velocidade, obdData.rpm, trackerState.lastPoint, tempoLimiteParadaMinutos]);
+  // Manter dependências essenciais estáveis
+  }, [sessaoAtiva?.id, tempoLimiteParadaMinutos]);
 
   // Limpeza de scanner ao desmontar
   useEffect(() => {
