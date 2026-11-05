@@ -64,6 +64,8 @@ class ObdBluetoothService {
   private modoConexao: 'spp' | 'ble' | null = null;
   private serialSubscription: any = null;
   private ultimoPacoteRecebidoTime: number = Date.now();
+  private tentativasReconexaoLoop: number = 0;
+  private desconexaoAgendadaTimer: any = null;
 
   private telemetria: ObdTelemetria = {
     rpm: 0,
@@ -763,9 +765,26 @@ class ObdBluetoothService {
 
     if (this.modoConexao === 'spp') {
       try {
-        // ATZ: Reset completo do chip ELM327
-        const rAtz = await this.enviarComandoSerial('ATZ', 1200);
+        // Drenagem e higienização prévia de buffer serial acumulado
+        const btSerial = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+        if (btSerial) {
+          try {
+            if (typeof btSerial.clear === 'function') btSerial.clear(() => {}, () => {});
+            if (typeof btSerial.read === 'function') btSerial.read(() => {}, () => {});
+            // Envia quebras de linha para desengasgar o interpretador de comandos do ELM
+            if (typeof btSerial.write === 'function') btSerial.write('\r\r', () => {}, () => {});
+          } catch (eDrain) {
+            console.debug('[OBD Clean] Buffer já livre:', eDrain);
+          }
+        }
+        await delay(300);
+
+        // Cold Reset ATZ com tolerância estendida (1500ms)
+        console.log('[OBD Cold Reset] Enviando ATZ...');
+        const rAtz = await this.enviarComandoSerial('ATZ', 1500);
         console.log('[OBD ATZ]:', rAtz.trim());
+        // Aguarda estabilização interna do microcontrolador após reset a frio
+        await delay(800);
 
         // ATE0: Desliga Echo dos comandos
         const rAte0 = await this.enviarComandoSerial('ATE0', 800);
@@ -775,7 +794,7 @@ class ObdBluetoothService {
         const rAtl0 = await this.enviarComandoSerial('ATL0', 800);
         console.log('[OBD ATL0]:', rAtl0.trim());
 
-        // ATS0: Desliga espaços nas respostas Hex (o parser suporta com e sem espaços)
+        // ATS0: Desliga espaços nas respostas Hex
         const rAts0 = await this.enviarComandoSerial('ATS0', 800);
         console.log('[OBD ATS0]:', rAts0.trim());
 
@@ -784,7 +803,7 @@ class ObdBluetoothService {
         console.log('[OBD ATH0]:', rAth0.trim());
 
         // 1. Força o protocolo CAN padrão da VW antes do loop de PIDs:
-        // ATSP6 = ISO 15765-4 CAN (11 bit ID, 500 kbaud) com timeout de 800ms
+        // ATSP6 = ISO 15765-4 CAN (11 bit ID, 500 kbaud)
         const rAtsp6 = await this.enviarComandoSerial('ATSP6', 800);
         console.log('[OBD ATSP6 (CAN 11bit 500k)]:', rAtsp6.trim());
 
@@ -809,7 +828,7 @@ class ObdBluetoothService {
           console.log('[OBD Fallback 0100]:', r0100Auto.trim());
         }
 
-        // Faz leitura imediata da bateria (ATRV), RPM (010C) e Nível de Combustível (012F) logo após abrir a rede CAN
+        // Leituras imediatas pós-conexão
         const rBatInit = await this.enviarComandoSerial('ATRV', 800);
         this.processarRespostaELM(rBatInit, 'ATRV');
 
@@ -818,6 +837,13 @@ class ObdBluetoothService {
 
         const rFuelInit = await this.enviarComandoSerial('012F', 900);
         this.processarRespostaELM(rFuelInit, '012F');
+
+        // Zera contador de falhas em inicialização bem-sucedida
+        this.tentativasReconexaoLoop = 0;
+        if (this.desconexaoAgendadaTimer) {
+          clearTimeout(this.desconexaoAgendadaTimer);
+          this.desconexaoAgendadaTimer = null;
+        }
 
         console.log('[OBD] Handshake CAN concluído! Iniciando loop contínuo de leitura de PIDs...');
         this.iniciarLoopLeitura();
@@ -944,8 +970,17 @@ class ObdBluetoothService {
       console.warn('[OBD Loop] Erro na leitura serial:', err);
       const msg = String(err?.message || err || '').toLowerCase();
       if (msg.includes('not connected') || msg.includes('device') || msg.includes('closed') || msg.includes('broken pipe')) {
-        console.warn('[OBD Loop] Conexão Bluetooth perdida durante leitura.');
-        this.desconectar();
+        this.tentativasReconexaoLoop++;
+        console.warn(`[OBD Loop] Instabilidade na conexão Bluetooth (falha ${this.tentativasReconexaoLoop}/5)...`);
+        
+        // Tolerância e debounce de até 5 ciclos consecutivos de falha antes de desconexão definitiva
+        if (this.tentativasReconexaoLoop >= 5) {
+          console.warn('[OBD Loop] Limite de tolerância atingido (5 falhas consecutivas). Desconectando...');
+          this.desconectar();
+        } else {
+          // Tenta reconexão silenciosa transparente em background sem picotar corrida
+          this.tentarReconexaoSilenciosa().catch(() => {});
+        }
       }
     } finally {
       this.isPolling = false;
@@ -1076,6 +1111,11 @@ class ObdBluetoothService {
   }
 
   public desconectar(): void {
+    if (this.desconexaoAgendadaTimer) {
+      clearTimeout(this.desconexaoAgendadaTimer);
+      this.desconexaoAgendadaTimer = null;
+    }
+    this.tentativasReconexaoLoop = 0;
     this.pararLoopLeitura();
 
     if (this.modoConexao === 'spp') {
