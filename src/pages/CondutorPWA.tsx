@@ -157,6 +157,10 @@ export const CondutorPWA: React.FC = () => {
 
   // Telemetria & Rastreamento
   const { parametrizacao } = useTheme();
+  const parametrizacaoRef = useRef(parametrizacao);
+  useEffect(() => {
+    parametrizacaoRef.current = parametrizacao;
+  }, [parametrizacao]);
   const modoOperacaoCorridas = parametrizacao?.modo_operacao_corridas || 'hibrido';
   const rawTolerancia = parametrizacao?.tempo_tolerancia_desligado_minutos;
   const tempoLimiteParadaMinutos = (rawTolerancia !== undefined && rawTolerancia !== null && !isNaN(Number(rawTolerancia)))
@@ -975,42 +979,49 @@ export const CondutorPWA: React.FC = () => {
       if (sessaoAtiva) {
         descarregarFilaOffline();
 
-        // 3. Automação Zero Toque: Se a viatura permanecer com ignição desligada e velocidade 0
-        const rawTol = parametrizacao?.tempo_tolerancia_desligado_minutos;
-        const tempoTolerancia = (rawTol !== undefined && rawTol !== null && !isNaN(Number(rawTol))) 
-          ? Number(rawTol) 
-          : 10;
+        // 3. Automação Zero Toque: Leitura do valor atualizado via REF (evita stale closure)
+        const configAtual = parametrizacaoRef.current;
+        const rawTol = configAtual?.tempo_tolerancia_desligado_minutos;
+
+        // Se for exatamente 0 ou string "0", assume 0 estrito
+        const tempoTolerancia = (rawTol !== undefined && rawTol !== null && !isNaN(Number(rawTol)))
+          ? Number(rawTol)
+          : 0; // Fallback seguro agora é 0 (imediato)
 
         const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
-        const obdSemSinal = !obdData.conectado || !obdBluetoothService.isConnectedDevice() || (tempoSemRespostaObdMs > 8000);
+        const obdSemSinal = !obdData.conectado || !obdBluetoothService.isConnectedDevice() || (tempoSemRespostaObdMs > 6000);
         const rpmReal = Number(obdData.rpm) || 0;
+        const tensaoReal = Number(obdData.tensaoBateria || (obdData as any).tensao_bateria) || 0;
 
         // Filtra oscilação natural do GPS com o veículo estacionado
         const veiculoParadoOuRuidoGps = velocidade < 8;
 
-        // Desligamento confirmado:
-        // 1. RPM zerado com veículo parado/oscilando; OU
-        // 2. OBD desconectado / sem pacotes com veículo parado
-        const motorDesligado = (rpmReal === 0 && veiculoParadoOuRuidoGps) || (obdSemSinal && veiculoParadoOuRuidoGps);
+        // Desligamento confirmado se:
+        // 1. RPM for 0 e veículo parado/oscilando; OU
+        // 2. OBD perder comunicação por mais de 6s com veículo parado; OU
+        // 3. Tensão de bateria cair abaixo de 13.0V (alternador desligado) com veículo parado
+        const motorDesligado = (rpmReal === 0 && veiculoParadoOuRuidoGps) || 
+                               (obdSemSinal && veiculoParadoOuRuidoGps) ||
+                               (tensaoReal > 0 && tensaoReal < 13.0 && veiculoParadoOuRuidoGps);
 
         if (sessaoAtiva && motorDesligado) {
           if (tempoTolerancia === 0) {
             if (!encerrandoRef.current) {
-              console.log('[Zero-Touch Direto] Motor desligado detectado (Tolerância = 0). Encerrando turno imediatamente...');
+              console.log('[Zero-Touch Direto] Desligamento confirmado (Tolerância = 0). Encerrando turno imediatamente...');
               encerrandoRef.current = true;
               audioFeedback.tocarFimCorrida();
 
               handleEncerrarTurno(true, false)
                 .then(() => {
-                  console.log('[Zero-Touch Direto] Turno finalizado com sucesso.');
+                  console.log('[Zero-Touch Direto] Turno encerrado com sucesso.');
                 })
                 .catch((err) => {
-                  console.error('[Zero-Touch Direto] Erro ao finalizar:', err);
+                  console.error('[Zero-Touch Direto] Falha ao encerrar:', err);
                   encerrandoRef.current = false;
                 });
             }
           } else {
-            // Modo com tolerância > 0 min
+            // Contagem de repouso para tolerâncias > 0 min
             if (!inicioRepousoRef.current) {
               inicioRepousoRef.current = Date.now();
             } else {
