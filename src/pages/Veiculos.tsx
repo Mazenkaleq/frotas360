@@ -38,7 +38,9 @@ export const Veiculos: React.FC = () => {
     finalizarTurno,
     excluirVeiculo: storeExcluirVeiculo 
   } = useStore();
-  const podeCriar = usePermission('gestao_veiculos', 'pode_criar');
+  const podeCriar = usePermission('gestao_veiculos', 'pode_criar') || usePermission('veiculos' as any, 'pode_criar');
+  const podeEditar = usePermission('gestao_veiculos', 'pode_editar') || usePermission('veiculos' as any, 'pode_editar');
+  const podeExcluir = usePermission('gestao_veiculos', 'pode_excluir') || usePermission('veiculos' as any, 'pode_excluir');
 
   const [busca, setBusca] = useState('');
   const [modalAberto, setModalAberto] = useState(false);
@@ -454,14 +456,16 @@ export const Veiculos: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setVeicEditando(v)}
-                      title="Editar Viatura"
-                      className="flex items-center gap-1 px-2.5 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 hover:text-amber-300 text-xs font-semibold rounded-lg border border-amber-500/30 transition-colors cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>Editar</span>
-                    </button>
+                    {podeEditar && (
+                      <button
+                        onClick={() => setVeicEditando(v)}
+                        title="Editar Viatura"
+                        className="flex items-center gap-1 px-2.5 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 hover:text-amber-300 text-xs font-semibold rounded-lg border border-amber-500/30 transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Editar</span>
+                      </button>
+                    )}
 
                     <button
                       onClick={() => setVeicQrCode(v)}
@@ -472,14 +476,16 @@ export const Veiculos: React.FC = () => {
                       <span>QR Code</span>
                     </button>
 
-                    <button
-                      onClick={() => setVeicExcluindo(v)}
-                      title="Excluir Viatura"
-                      className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-800/80 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 text-xs font-medium rounded-lg border border-slate-700/80 hover:border-rose-500/30 transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Excluir</span>
-                    </button>
+                    {podeExcluir && (
+                      <button
+                        onClick={() => setVeicExcluindo(v)}
+                        title="Excluir Viatura"
+                        className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-800/80 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400 text-xs font-medium rounded-lg border border-slate-700/80 hover:border-rose-500/30 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Excluir</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -489,7 +495,7 @@ export const Veiculos: React.FC = () => {
       )}
 
       {/* MODAL DE CONFIRMAÇÃO DE EXCLUSÃO DE VEÍCULO */}
-      {veicExcluindo && (
+      {veicExcluindo && podeExcluir && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fadeIn">
           <div className="bg-slate-900 border border-rose-500/40 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl p-6 space-y-4 animate-scaleUp">
             <div className="flex items-center gap-3 text-rose-400">
@@ -529,23 +535,25 @@ export const Veiculos: React.FC = () => {
       )}
 
       {/* Assistente Unificado de Veículos e Rastreadores (Cadastro & Edição) */}
-      <CadastrarVeiculoModal
-        isOpen={modalAberto || Boolean(veicEditando)}
-        veiculoParaEditar={veicEditando}
-        onClose={() => {
-          setModalAberto(false);
-          setVeicEditando(null);
-        }}
-        onSuccess={(v) => {
-          if (veicEditando) {
-            setMensagem(`Viatura ${v.placa} (${v.modelo}) atualizada com sucesso no Cloudflare D1!`);
-          } else {
-            handleSucessoCadastro(v);
-          }
-          setVeicEditando(null);
-          setTimeout(() => setMensagem(null), 5000);
-        }}
-      />
+      {((modalAberto && podeCriar) || (Boolean(veicEditando) && podeEditar)) && (
+        <CadastrarVeiculoModal
+          isOpen={modalAberto || Boolean(veicEditando)}
+          veiculoParaEditar={veicEditando}
+          onClose={() => {
+            setModalAberto(false);
+            setVeicEditando(null);
+          }}
+          onSuccess={(v) => {
+            if (veicEditando) {
+              setMensagem(`Viatura ${v.placa} (${v.modelo}) atualizada com sucesso no Cloudflare D1!`);
+            } else {
+              handleSucessoCadastro(v);
+            }
+            setVeicEditando(null);
+            setTimeout(() => setMensagem(null), 5000);
+          }}
+        />
+      )}
 
       {/* Modal de Impressão do Adesivo QR Code da Viatura */}
       <QRCodeViaturaModal
