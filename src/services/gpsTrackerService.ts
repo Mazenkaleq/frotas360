@@ -98,6 +98,7 @@ class GpsTrackerService {
   private lastMovementLat: number | null = null;
   private lastMovementLng: number | null = null;
   private velocidadeMinima: number = 2.0;
+  private trackingStartTime: number = 0;
 
   private syncInProgress: boolean = false;
   private queue: PontoOfflineFila[] = [];
@@ -271,6 +272,7 @@ class GpsTrackerService {
     this.isPaused = false;
     this.pauseReason = null;
     this.lastMovementTime = Date.now();
+    this.trackingStartTime = Date.now();
     this.lastMovementLat = null;
     this.lastMovementLng = null;
 
@@ -363,6 +365,14 @@ class GpsTrackerService {
     // Filtro de Segurança 1: Se OBD2 Bluetooth desconectado, não emite pontos GPS (Viatura Parada no Local)
     if (this.fonteDado === 'obd_bluetooth' && this.isPaused && this.pauseReason === 'bluetooth_desconectado') {
       console.log('🛑 [GpsTrackerService] Envio de GPS suspenso: Scanner OBD2 desconectado (motorista distante).');
+      return;
+    }
+
+    // Filtro Anti-Cold Start: nos primeiros 3 segundos, aguarda GPS fix estável (< 25m)
+    const tempoDesdeInicioMs = Date.now() - (this.trackingStartTime || 0);
+    const precisaoAtual = Number(pos.coords.accuracy) || 999;
+    if (tempoDesdeInicioMs < 3000 && precisaoAtual > 25) {
+      console.log(`⏳ [GpsTrackerService] Aguardando GPS Fix estável (Cold Start: precisão atual ${Math.round(precisaoAtual)}m > 25m)...`);
       return;
     }
 
@@ -474,7 +484,14 @@ class GpsTrackerService {
 
     this.lastPoint = ponto;
 
-    const isDeslocamentoReal = (velocidadeKmH >= 3.5) && (distFromLastMove >= 15) && (pos.coords.accuracy <= 50);
+    // Calibração Estrita Anti-Cold Start e Precisão Horizontal
+    const precisaoSatelite = Number(pos.coords.accuracy) || 999;
+
+    // Exige precisão horizontal estrita (<= 20m) para evitar corte de quarteirões
+    const precisaoConfiavel = precisaoSatelite <= 20;
+
+    // Valida deslocamento físico real
+    const isDeslocamentoReal = (velocidadeKmH >= 3.0) && (distFromLastMove >= 12) && precisaoConfiavel;
 
     // 1. Armazena na fila offline (IndexedDB e memória) apenas se houver deslocamento real (>= 15m e >= 3.5 km/h)
     if (isDeslocamentoReal) {
