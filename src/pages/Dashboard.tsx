@@ -820,6 +820,53 @@ export const Dashboard: React.FC = () => {
         </div>
       </div>
 
+      {/* HUD de Telemetria Flutuante Mobile (Visível apenas em telas menores / celular) */}
+      {(() => {
+        const veiculoHUD = veiculoAtivo || veiculosFiltrados?.[0] || veiculos?.[0];
+        if (!veiculoHUD) return null;
+        const vStatus = calcularStatusConexao(veiculoHUD);
+        const velAtual = Number(veiculoHUD.ultima_velocidade) || 0;
+        const rpmAtual = Number(veiculoHUD.ultimo_rpm) || 0;
+        const tempAtual = veiculoHUD.ultima_temperatura_motor != null ? `${veiculoHUD.ultima_temperatura_motor}°C` : '--';
+        const batAtual = veiculoHUD.ultima_tensao_bateria != null ? `${Number(veiculoHUD.ultima_tensao_bateria).toFixed(1)}V` : '--';
+
+        return (
+          <div className="lg:hidden fixed top-20 inset-x-3 z-30 pointer-events-none">
+            <div className="bg-slate-950/90 backdrop-blur-md border border-slate-800/90 rounded-2xl p-3 shadow-2xl pointer-events-auto flex items-center justify-between">
+              {/* Identificação da Viatura e Status */}
+              <div className="flex flex-col">
+                <div className="flex items-center gap-1.5">
+                  <span className={`w-2.5 h-2.5 rounded-full ${vStatus.corPonto} animate-pulse`} />
+                  <span className="font-mono font-black text-white text-sm tracking-wider">
+                    {veiculoHUD.placa}
+                  </span>
+                  <span className="text-[10px] font-bold text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800">
+                    {veiculoHUD.modelo}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-400 font-mono">
+                  <span>{rpmAtual > 0 ? `${rpmAtual} RPM` : '0 RPM'}</span>
+                  <span>•</span>
+                  <span>{tempAtual}</span>
+                  <span>•</span>
+                  <span>{batAtual}</span>
+                </div>
+              </div>
+
+              {/* Indicador de Velocidade em Destaque */}
+              <div className="flex flex-col items-end pl-3 border-l border-slate-800">
+                <span className="font-mono text-2xl font-black text-sky-400 leading-none">
+                  {velAtual}
+                </span>
+                <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-0.5">
+                  km/h
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Gaveta Deslizante Mobile PWA */}
       <div className="lg:hidden">
         <button
