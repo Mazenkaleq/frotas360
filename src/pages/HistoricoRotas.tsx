@@ -38,6 +38,7 @@ import { d1Api } from '../services/d1Api';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { RouteMatchingService, formatarNumeroSeguro, extrairDataSegura } from '../services/routeMatchingService';
 import { SnapToRoadService } from '../services/snapToRoadService';
+import { formatarDistanciaLegivel, obterPartesDistanciaLegivel } from '../utils/formatters';
 
 // ============================================================================
 // PARADAS / OCIOSIDADE
@@ -505,7 +506,7 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
           <div className="grid grid-cols-3 gap-2 text-[11px]">
             <div className="border border-slate-300 rounded-lg p-2">
               <div className="text-[9px] uppercase text-slate-500 font-bold">Distância percorrida</div>
-              <div className="text-base font-black">{formatarNumeroSeguro(dia?.distanciaKm, 2, '0,00')} km</div>
+              <div className="text-base font-black">{formatarDistanciaLegivel(dia?.distanciaKm, 'km')}</div>
             </div>
             <div className="border border-slate-300 rounded-lg p-2">
               <div className="text-[9px] uppercase text-slate-500 font-bold">Primeiro Ponto</div>
@@ -2087,8 +2088,9 @@ const HistoricoRotas: React.FC = () => {
                     const numCorrida = String(sessoes.length - idx).padStart(2, '0');
                     const iniHora = extrairHoraSegura(s?.iniciado_em);
                     const fimHora = s?.finalizado_em ? extrairHoraSegura(s.finalizado_em) : 'em andamento';
-                    const distKm = s?.distancia_km ? `${Number(s.distancia_km).toFixed(1)} km` : '';
-                    const infoDist = distKm ? ` (${distKm})` : '';
+                    const infoDist = s?.distancia_km !== undefined && s?.distancia_km !== null
+                      ? ` (${formatarDistanciaLegivel(s.distancia_km, 'km')})`
+                      : '';
                     
                     let condutorNome = '';
                     if (s?.motorista_nome && typeof s.motorista_nome === 'string') {
@@ -2211,9 +2213,14 @@ const HistoricoRotas: React.FC = () => {
               <Navigation className="w-4 h-4 text-sky-400" /> Distância
             </span>
           </div>
-          <div className="text-xl font-black font-mono text-white">
-            {distanciaKm} <span className="text-xs font-normal text-slate-400">km</span>
-          </div>
+          {(() => {
+            const partesDist = obterPartesDistanciaLegivel(distanciaKm, 'km');
+            return (
+              <div className="text-xl font-black font-mono text-white">
+                {partesDist.valor} <span className="text-xs font-normal text-slate-400">{partesDist.unidade}</span>
+              </div>
+            );
+          })()}
           <div className="text-[10px] text-slate-500 mt-1 truncate">Auditada via Haversine</div>
         </div>
 
