@@ -1006,14 +1006,19 @@ export const CondutorPWA: React.FC = () => {
         // Veículo parado ou apenas oscilação de GPS parado (< 5 km/h)
         const veiculoParadoOuRuidoGps = Number(velocidade || 0) < 5;
 
-        // Desligamento confirmado se o veículo estiver parado e:
-        // 1. RPM for zero (ou ECU parou de responder); OU
-        // 2. Tensão cair abaixo de 13.3V (alternador parou de gerar); OU
-        // 3. Sem resposta de pacote OBD por mais de 5 segundos
-        const motorDesligado = veiculoParadoOuRuidoGps && (
-          rpmReal === 0 ||
-          tempoSemRespostaObdMs > 5000 ||
-          (tensaoReal > 0 && tensaoReal < 13.3)
+        // BUILD-178 - Regra Blindada de Auditoria Anti-Falso Positivo:
+        // 1. Motor inquestionavelmente LIGADO se RPM indicar rotação de combustão
+        const motorComprovadamenteLigado = rpmReal >= 400;
+
+        // 2. Tensão de repouso automotivo: alternador inativo ocorre tipicamente abaixo de 12.5V (e não 13.3V)
+        const alternadorInativo = tensaoReal > 0 && tensaoReal <= 12.5;
+
+        // 3. Critério estrito de ignição desligada:
+        // O motor só é considerado desligado se NÃO houver RPM de combustão E (a ECU parou de responder há mais de 10s OU a tensão caiu abaixo de 12.5V)
+        const motorDesligado = veiculoParadoOuRuidoGps && !motorComprovadamenteLigado && (
+          (rpmReal === 0 && tempoSemRespostaObdMs > 8000) ||
+          tempoSemRespostaObdMs > 12000 ||
+          (alternadorInativo && tempoSemRespostaObdMs > 6000)
         );
 
         if (sessaoAtiva && motorDesligado) {
