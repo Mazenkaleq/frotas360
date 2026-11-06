@@ -2786,12 +2786,17 @@ export class D1ApiClient {
       try {
         const payloadSupabase = {
           id: String(sessao.id),
-          tenant_id: String(sessao.tenant_id || 'tenants-cv-mt'),
+          tenant_id: String(sessao.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv'),
           veiculo_id: String(sessao.veiculo_id),
           motorista_id: sessao.motorista_id ? String(sessao.motorista_id) : null,
           iniciado_em: sessao.iniciado_em || new Date().toISOString(),
+          hodometro_inicial: Number(sessao.hodometro_inicial || sessao.km_inicial || 0),
           status_sessao: 'em_andamento',
-          hodometro_inicial: Number(sessao.hodometro_inicial || sessao.km_inicial || 0)
+          distancia_gps_m: 0,
+          distancia_obd_m: 0,
+          distancia_final_m: 0,
+          distancia_total_km: 0.0,
+          qualidade_medicao: sessao.qualidade_medicao || sessao.origem_rastreamento || 'PADRAO_GPS'
         };
         const { error } = await supabase.from('sessoes_viatura').upsert([payloadSupabase], { onConflict: 'id' });
         if (error) {
@@ -2906,31 +2911,43 @@ export class D1ApiClient {
         ? Number((Number(dadosFinais.distancia_final_m) / 1000).toFixed(2))
         : (dadosFinais.distancia_km ? Number(dadosFinais.distancia_km) : null);
 
+      const distGpsM = dadosFinais.distancia_gps_m !== undefined && dadosFinais.distancia_gps_m !== null ? Math.round(Number(dadosFinais.distancia_gps_m)) : 0;
+      const distObdM = dadosFinais.distancia_obd_m !== undefined && dadosFinais.distancia_obd_m !== null ? Math.round(Number(dadosFinais.distancia_obd_m)) : 0;
+      const distFinalM = dadosFinais.distancia_final_m !== undefined && dadosFinais.distancia_final_m !== null
+        ? Math.round(Number(dadosFinais.distancia_final_m))
+        : (distKmCalculada ? Math.round(distKmCalculada * 1000) : Math.max(distGpsM, distObdM));
+
+      const consumoMedioKml = Number(dadosFinais.consumo_medio_kml || 0);
+      const consumoEstimadoLitros = (consumoMedioKml > 0 && distKmCalculada)
+        ? Number((distKmCalculada / consumoMedioKml).toFixed(2))
+        : null;
+
       await supabase.from('sessoes_viatura').update({
         status: 'finalizado',
-        status_sessao: 'encerrada',
+        status_sessao: 'finalizada',
         finalizado_em: agoraIso,
         encerrado_em: agoraIso,
         destino_nome: dadosFinais.destino_nome || null,
         destino_lat: dadosFinais.destino_lat || null,
         destino_lng: dadosFinais.destino_lng || null,
         km_final: dadosFinais.km_final || null,
-        hodometro_final: dadosFinais.km_final || null,
+        hodometro_final: dadosFinais.km_final ? Number(dadosFinais.km_final) : null,
         distancia_km: distKmCalculada,
         distancia_total_km: distKmCalculada,
         duracao_minutos: dadosFinais.duracao_minutos || null,
         tempo_movimento_segundos: tempoMovimentoSegundos,
         tempo_parado_segundos: tempoParadoSegundos,
         tempo_parado_minutos: dadosFinais.tempo_parado_minutos ?? null,
+        consumo_combustivel_estimado: consumoEstimadoLitros,
         velocidade_maxima: dadosFinais.velocidade_maxima || null,
         consumo_medio_kml: dadosFinais.consumo_medio_kml || null,
         temp_motor_max: dadosFinais.temp_motor_max ?? null,
         rpm_maximo: dadosFinais.rpm_maximo ?? null,
         tensao_bateria_min: dadosFinais.tensao_bateria_min ?? null,
         trajeto_polilinha: dadosFinais.trajeto_polilinha ?? null,
-        distancia_gps_m: dadosFinais.distancia_gps_m !== undefined && dadosFinais.distancia_gps_m !== null ? Math.round(Number(dadosFinais.distancia_gps_m)) : null,
-        distancia_obd_m: dadosFinais.distancia_obd_m !== undefined && dadosFinais.distancia_obd_m !== null ? Math.round(Number(dadosFinais.distancia_obd_m)) : null,
-        distancia_final_m: dadosFinais.distancia_final_m !== undefined && dadosFinais.distancia_final_m !== null ? Math.round(Number(dadosFinais.distancia_final_m)) : null,
+        distancia_gps_m: distGpsM,
+        distancia_obd_m: distObdM,
+        distancia_final_m: distFinalM,
         qualidade_medicao: dadosFinais.qualidade_medicao || null
       }).eq('id', String(sessaoId));
     };
@@ -4049,88 +4066,167 @@ export class D1ApiClient {
   public async salvarLotePosicoes(pontos: PontoOfflineFila[]): Promise<boolean> {
     if (!pontos || pontos.length === 0) return true;
 
-    console.log(`[D1 API] Sincronizando ${pontos.length} posições de rastreamento no D1...`);
+    console.log(`[D1 API] Sincronizando ${pontos.length} posições de rastreamento com dbRouter...`);
 
-    const statements: Array<{ sql: string; params: any[] }> = [];
+    const d1Action = async (): Promise<boolean> => {
+      if (!this.isConfigured) return true;
+      const statements: Array<{ sql: string; params: any[] }> = [];
 
-    pontos.forEach(p => {
-      const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
-      const tenantSeguro = (p as any).tenant_id || v?.tenant_id || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
-      const dispositivoSeguro = (p as any).dispositivo_id || v?.dispositivo_id || p.device_uuid || `disp-obd-${p.veiculo_id}` || 'disp-pwa-celular';
-      const motoristaSeguro = p.motorista_id ? String(p.motorista_id) : null;
-      const sessaoSegura = p.sessao_id ? String(p.sessao_id) : null;
-      const odometroKm = Number(v?.odometro_km || (p as any).odometro_km || 0);
-      const ignicaoNum = Number(p.velocidade || 0) > 0 || Number(p.rpm || 0) > 400 ? 1 : (p.ignicao ? 1 : 0);
+      pontos.forEach(p => {
+        const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
+        const tenantSeguro = (p as any).tenant_id || v?.tenant_id || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
+        const dispositivoSeguro = (p as any).dispositivo_id || v?.dispositivo_id || p.device_uuid || `disp-obd-${p.veiculo_id}` || 'disp-pwa-celular';
+        const motoristaSeguro = p.motorista_id ? String(p.motorista_id) : null;
+        const sessaoSegura = p.sessao_id ? String(p.sessao_id) : null;
+        const odometroKm = Number(v?.odometro_km || (p as any).odometro_km || 0);
+        const ignicaoNum = Number(p.velocidade || 0) > 0 || Number(p.rpm || 0) > 400 ? 1 : (p.ignicao ? 1 : 0);
 
-      // 1. Inserir em historico_posicoes sem filtros restritivos
-      const pontoId = p.id || `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
-      const pAny = p as any;
-      const dataHoraReal = pAny.data_hora_gps || pAny.data_hora || (pAny.timestamp ? new Date(pAny.timestamp).toISOString().replace('T', ' ').substring(0, 19) : new Date().toISOString().replace('T', ' ').substring(0, 19));
-      statements.push({
-        sql: `INSERT INTO historico_posicoes (
-          id, tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id,
-          latitude, longitude, velocidade, rumo, ignicao,
-          rpm, temperatura_motor, tensao_bateria, odometro_km,
-          data_hora_gps, data_hora_servidor, sincronizado_em
-        ) VALUES (
-          ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?,
-          ?, ?, ?, ?,
-          ?, datetime('now'), datetime('now')
-        );`,
-        params: [
-          String(pontoId),
-          String(tenantSeguro),
-          String(p.veiculo_id),
-          String(dispositivoSeguro),
-          motoristaSeguro,
-          sessaoSegura,
-          Number(p.latitude),
-          Number(p.longitude),
-          Number(p.velocidade || 0),
-          Number(p.rumo || 0),
-          ignicaoNum,
-          p.rpm !== undefined && p.rpm !== null ? Number(p.rpm) : null,
-          p.temperatura_motor !== undefined && p.temperatura_motor !== null ? Number(p.temperatura_motor) : null,
-          p.tensao_bateria !== undefined && p.tensao_bateria !== null ? Number(p.tensao_bateria) : null,
-          odometroKm ? Number(odometroKm) : null,
-          String(dataHoraReal)
-        ]
+        const pontoId = p.id || `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
+        const pAny = p as any;
+        const dataHoraReal = pAny.data_hora_gps || pAny.data_hora || (pAny.timestamp ? new Date(pAny.timestamp).toISOString().replace('T', ' ').substring(0, 19) : new Date().toISOString().replace('T', ' ').substring(0, 19));
+        statements.push({
+          sql: `INSERT INTO historico_posicoes (
+            id, tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id,
+            latitude, longitude, velocidade, rumo, ignicao,
+            rpm, temperatura_motor, tensao_bateria, odometro_km,
+            data_hora_gps, data_hora_servidor, sincronizado_em
+          ) VALUES (
+            ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, datetime('now'), datetime('now')
+          );`,
+          params: [
+            String(pontoId),
+            String(tenantSeguro),
+            String(p.veiculo_id),
+            String(dispositivoSeguro),
+            motoristaSeguro,
+            sessaoSegura,
+            Number(p.latitude),
+            Number(p.longitude),
+            Number(p.velocidade || 0),
+            Number(p.rumo || 0),
+            ignicaoNum,
+            p.rpm !== undefined && p.rpm !== null ? Number(p.rpm) : null,
+            p.temperatura_motor !== undefined && p.temperatura_motor !== null ? Number(p.temperatura_motor) : null,
+            p.tensao_bateria !== undefined && p.tensao_bateria !== null ? Number(p.tensao_bateria) : null,
+            odometroKm ? Number(odometroKm) : null,
+            String(dataHoraReal)
+          ]
+        });
+
+        statements.push({
+          sql: `UPDATE veiculos 
+                SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?,
+                    ultimo_rpm = ?, ultima_tensao_bateria = COALESCE(?, ultima_tensao_bateria),
+                    ultima_ignicao = 1, ultimo_rumo = ?,
+                    status_operacional = 'em_transito',
+                    ultima_atualizacao = datetime('now'),
+                    sincronizado_em = datetime('now')
+                WHERE id = ?;`,
+          params: [
+            Number(p.latitude),
+            Number(p.longitude),
+            Number(p.velocidade || 0),
+            Number(p.rpm || 0),
+            p.tensao_bateria !== undefined && p.tensao_bateria !== null ? Number(p.tensao_bateria) : null,
+            Number(p.rumo || 0),
+            String(p.veiculo_id)
+          ]
+        });
       });
 
-      // 2. Atualizar em veiculos: localização, velocidade, RPM, bateria e status operacional em_transito
-      statements.push({
-        sql: `UPDATE veiculos 
-              SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?,
-                  ultimo_rpm = ?, ultima_tensao_bateria = COALESCE(?, ultima_tensao_bateria),
-                  ultima_ignicao = 1, ultimo_rumo = ?,
-                  status_operacional = 'em_transito',
-                  ultima_atualizacao = datetime('now'),
-                  sincronizado_em = datetime('now')
-              WHERE id = ?;`,
-        params: [
-          Number(p.latitude),
-          Number(p.longitude),
-          Number(p.velocidade || 0),
-          Number(p.rpm || 0),
-          p.tensao_bateria !== undefined && p.tensao_bateria !== null ? Number(p.tensao_bateria) : null,
-          Number(p.rumo || 0),
-          String(p.veiculo_id)
-        ]
-      });
-    });
-
-    if (this.isConfigured) {
       try {
         const ok = await this.batch(statements);
-        if (!ok) {
-          return false;
-        }
+        return !!ok;
       } catch (err) {
-        console.warn('[D1 API] Falha no batch HTTP de posições, operando com persistência local resiliente:', err);
+        console.warn('[D1 API] Falha no batch HTTP de posições:', err);
         return false;
       }
-    }
+    };
+
+    const supabaseAction = async (): Promise<boolean> => {
+      if (!supabase) return false;
+      try {
+        // Validação de sessoes para evitar erro de Foreign Key
+        const sessoesCandidatas = Array.from(new Set(pontos.map(pt => pt.sessao_id).filter(Boolean))) as string[];
+        const sessoesValidas = new Set<string>();
+        if (sessoesCandidatas.length > 0) {
+          const { data: sessoesExistentes } = await supabase
+            .from('sessoes_viatura')
+            .select('id')
+            .in('id', sessoesCandidatas);
+          if (sessoesExistentes) {
+            sessoesExistentes.forEach(s => sessoesValidas.add(s.id));
+          }
+        }
+
+        const rowsSupabase = pontos.map(p => {
+          const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
+          const tenantSeguro = (p as any).tenant_id || v?.tenant_id || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
+          const sessaoSegura = p.sessao_id && sessoesValidas.has(String(p.sessao_id)) ? String(p.sessao_id) : null;
+          const ignicaoNum = Number(p.velocidade || 0) > 0 || Number(p.rpm || 0) > 400 ? 1 : (p.ignicao ? 1 : 0);
+          const pAny = p as any;
+          const dataHoraCriado = pAny.data_hora_gps || pAny.data_hora || (pAny.timestamp ? new Date(pAny.timestamp).toISOString() : new Date().toISOString());
+
+          return {
+            id: p.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pos_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`),
+            tenant_id: tenantSeguro,
+            sessao_id: sessaoSegura,
+            veiculo_id: String(p.veiculo_id),
+            latitude: Number(p.latitude),
+            longitude: Number(p.longitude),
+            velocidade: Number(p.velocidade || 0),
+            rpm: p.rpm !== undefined && p.rpm !== null ? Number(p.rpm) : null,
+            tensao_bateria: p.tensao_bateria !== undefined && p.tensao_bateria !== null ? Number(p.tensao_bateria) : null,
+            temperatura_motor: p.temperatura_motor !== undefined && p.temperatura_motor !== null ? Number(p.temperatura_motor) : null,
+            ignicao: Boolean(ignicaoNum === 1),
+            evento_tipo: 'rastreamento_batch',
+            criado_em: dataHoraCriado
+          };
+        });
+
+        const { error: insErr } = await supabase
+          .from('historico_posicoes')
+          .insert(rowsSupabase);
+
+        if (insErr) {
+          console.warn('[Supabase Batch Telemetria] Erro ao inserir posições:', insErr);
+        }
+
+        // Atualiza snapshot de cada veículo afetado
+        const veicIds = Array.from(new Set(pontos.map(pt => String(pt.veiculo_id))));
+        for (const vId of veicIds) {
+          const ultPonto = [...pontos].reverse().find(pt => String(pt.veiculo_id) === vId);
+          if (ultPonto) {
+            const ignicaoNum = Number(ultPonto.velocidade || 0) > 0 || Number(ultPonto.rpm || 0) > 400 ? 1 : (ultPonto.ignicao ? 1 : 0);
+            await supabase
+              .from('veiculos')
+              .update({
+                ultima_latitude: Number(ultPonto.latitude),
+                ultima_longitude: Number(ultPonto.longitude),
+                ultima_velocidade: Number(ultPonto.velocidade || 0),
+                ultimo_rumo: Number(ultPonto.rumo || 0),
+                ultima_ignicao: ignicaoNum,
+                ultimo_rpm: ultPonto.rpm !== undefined && ultPonto.rpm !== null ? Number(ultPonto.rpm) : 0,
+                ultima_temperatura_motor: ultPonto.temperatura_motor !== undefined && ultPonto.temperatura_motor !== null ? Number(ultPonto.temperatura_motor) : null,
+                ultima_tensao_bateria: ultPonto.tensao_bateria !== undefined && ultPonto.tensao_bateria !== null ? Number(ultPonto.tensao_bateria) : null,
+                status_operacional: 'em_transito',
+                ultima_atualizacao: new Date().toISOString()
+              })
+              .eq('id', vId);
+          }
+        }
+
+        return true;
+      } catch (sbErr) {
+        console.warn('[Supabase Batch Telemetria] Exceção ao gravar lote no Supabase:', sbErr);
+        return false;
+      }
+    };
+
+    const sucesso = await dbRouter.executeWrite(d1Action, supabaseAction);
 
     pontos.forEach(p => {
       localDb.adicionarPontoHistorico(p);
@@ -4143,7 +4239,7 @@ export class D1ApiClient {
       );
     });
 
-    return true;
+    return sucesso;
   }
 
   /**
@@ -4206,10 +4302,11 @@ export class D1ApiClient {
     const dispositivoId = dispositivo_id || v?.dispositivo_id || device_uuid || 'app-condutor-apk';
     const odometroKm = Number(v?.odometro_km || 0);
 
-    // 1. Grava no D1 diretamente via batch atômico sem filtros bloqueantes
-    if (this.isConfigured) {
+    // 1. Grava no banco ativo via dbRouter (D1, Supabase ou Dual)
+    const d1Action = async (): Promise<boolean> => {
+      if (!this.isConfigured) return true;
       try {
-        const pontoId = dados.forcar_historico || `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
+        const pontoIdD1 = dados.forcar_historico || `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
         const dadosAny = dados as any;
         const dataHoraReal = dadosAny.data_hora_gps || dadosAny.data_hora || (dadosAny.timestamp ? new Date(dadosAny.timestamp).toISOString().replace('T', ' ').substring(0, 19) : new Date().toISOString().replace('T', ' ').substring(0, 19));
         const tenantSeguro = dadosAny.tenant_id || tenantId || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
@@ -4244,7 +4341,7 @@ export class D1ApiClient {
         `;
 
         const paramsHist = [
-          String(pontoId),
+          String(pontoIdD1),
           String(tenantSeguro),
           String(veiculo_id),
           String(dispositivoSeguro),
@@ -4281,14 +4378,82 @@ export class D1ApiClient {
           String(veiculo_id)
         ];
 
-        await this.batch([
+        const res = await this.batch([
           { sql: sqlVeic, params: paramsVeic },
           { sql: sqlHist, params: paramsHist }
         ]);
+        return !!res;
       } catch (err) {
         console.warn('[D1 API] Erro ao gravar posição em tempo real no D1:', err);
+        return false;
       }
-    }
+    };
+
+    const supabaseAction = async (): Promise<boolean> => {
+      if (!supabase) return false;
+      try {
+        const dadosAny = dados as any;
+        const tenantSeguro = dadosAny.tenant_id || tenantId || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
+        let sessaoValida: string | null = null;
+        if (sessao_id) {
+          const { data: sRow } = await supabase
+            .from('sessoes_viatura')
+            .select('id')
+            .eq('id', String(sessao_id))
+            .maybeSingle();
+          if (sRow) sessaoValida = String(sessao_id);
+        }
+
+        const dataHoraCriado = dadosAny.data_hora_gps || dadosAny.data_hora || (dadosAny.timestamp ? new Date(dadosAny.timestamp).toISOString() : new Date().toISOString());
+
+        const { error: insErr } = await supabase
+          .from('historico_posicoes')
+          .insert({
+            id: pontoId,
+            tenant_id: tenantSeguro,
+            sessao_id: sessaoValida,
+            veiculo_id: String(veiculo_id),
+            latitude: Number(latitude),
+            longitude: Number(longitude),
+            velocidade: Number(velocidade || 0),
+            rpm: dadosAny.rpm !== undefined && dadosAny.rpm !== null ? Number(dadosAny.rpm) : (rpm ? Number(rpm) : null),
+            tensao_bateria: dadosAny.tensao_bateria !== undefined && dadosAny.tensao_bateria !== null ? Number(dadosAny.tensao_bateria) : null,
+            temperatura_motor: dadosAny.temperatura_motor !== undefined && dadosAny.temperatura_motor !== null ? Number(dadosAny.temperatura_motor) : null,
+            ignicao: Boolean(ignicaoNum === 1),
+            evento_tipo: 'posicao_real',
+            criado_em: dataHoraCriado
+          });
+
+        if (insErr) {
+          console.warn('[Supabase Posicao Real] Erro ao inserir:', insErr);
+        }
+
+        const { error: updErr } = await supabase
+          .from('veiculos')
+          .update({
+            ultima_latitude: Number(latitude),
+            ultima_longitude: Number(longitude),
+            ultima_velocidade: Number(velocidade || 0),
+            ultimo_rumo: Number(rumo || 0),
+            ultima_ignicao: ignicaoNum,
+            ultimo_rpm: Number(rpm || 0),
+            status_operacional: statusOp,
+            ultima_atualizacao: new Date().toISOString()
+          })
+          .eq('id', String(veiculo_id));
+
+        if (updErr) {
+          console.warn('[Supabase Posicao Real] Erro ao atualizar veiculos:', updErr);
+        }
+
+        return true;
+      } catch (sbErr) {
+        console.warn('[Supabase Posicao Real] Exceção:', sbErr);
+        return false;
+      }
+    };
+
+    await dbRouter.executeWrite(d1Action, supabaseAction);
 
     localDb.atualizarLocalizacaoVeiculo(veiculo_id, latitude, longitude, velocidade, rumo);
 
@@ -4431,23 +4596,65 @@ export class D1ApiClient {
           }
         }
 
-        const { error } = await supabase.from('historico_posicoes').insert([{
-          tenant_id: String(payload.tenant_id || 'tenants-cv-mt'),
+        const { error: errPos } = await supabase.from('historico_posicoes').insert([{
+          tenant_id: String(payload.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv'),
           sessao_id: sessaoIdValida,
           veiculo_id: String(payload.veiculo_id),
           latitude: Number(payload.latitude),
           longitude: Number(payload.longitude),
           velocidade: Number(payload.velocidade || 0),
           rpm: Number(payload.rpm || 0),
-          tensao_bateria: Number(payload.tensao_bateria || 0),
-          temperatura_motor: payload.temperatura_motor ? Number(payload.temperatura_motor) : null,
+          tensao_bateria: payload.tensao_bateria !== null && payload.tensao_bateria !== undefined ? Number(payload.tensao_bateria) : null,
+          temperatura_motor: payload.temperatura_motor !== null && payload.temperatura_motor !== undefined ? Number(payload.temperatura_motor) : null,
           ignicao: Boolean(payload.ignicao),
           evento_tipo: payload.evento_tipo || 'TRACKING'
         }]);
 
-        if (error) {
-          console.warn('[SupabaseTelemetria] Erro ao inserir no historico_posicoes:', error);
+        if (errPos) {
+          console.warn('[SupabaseTelemetria] Erro ao inserir no historico_posicoes:', errPos);
         }
+
+        // Atualização contínua na tabela veiculos do Supabase para refletir no mapa e CCO
+        const updateVeicPayload: Record<string, any> = {
+          ultima_latitude: Number(payload.latitude),
+          ultima_longitude: Number(payload.longitude),
+          ultima_velocidade: Number(payload.velocidade || 0),
+          ultimo_rumo: Number(payload.rumo || 0),
+          ultima_ignicao: payload.ignicao ? 1 : 0,
+          ultimo_rpm: Number(payload.rpm || 0),
+          status_operacional: payload.status_operacional || (Number(payload.velocidade || 0) >= 3.5 ? 'em_transito' : 'parado_ligado'),
+          ultima_atualizacao: new Date().toISOString()
+        };
+
+        if (payload.temperatura_motor !== null && payload.temperatura_motor !== undefined) {
+          updateVeicPayload.ultima_temperatura_motor = Number(payload.temperatura_motor);
+        }
+        if (payload.tensao_bateria !== null && payload.tensao_bateria !== undefined) {
+          updateVeicPayload.ultima_tensao_bateria = Number(payload.tensao_bateria);
+        }
+        if (payload.nivel_combustivel !== null && payload.nivel_combustivel !== undefined) {
+          updateVeicPayload.ultimo_nivel_combustivel = Number(payload.nivel_combustivel);
+        }
+        if (payload.odometro_km !== null && payload.odometro_km !== undefined) {
+          updateVeicPayload.odometro_atual_km = Number(payload.odometro_km);
+          updateVeicPayload.odometro_km = Number(payload.odometro_km);
+          updateVeicPayload.hodometro_atual = Number(payload.odometro_km);
+        }
+        if (payload.motorista_id) {
+          updateVeicPayload.motorista_id = String(payload.motorista_id);
+          updateVeicPayload.motorista_padrao_id = String(payload.motorista_id);
+        }
+
+        const { error: errVeic } = await supabase
+          .from('veiculos')
+          .update(updateVeicPayload)
+          .eq('id', String(payload.veiculo_id));
+
+        if (errVeic) {
+          console.warn('[SupabaseTelemetria] Erro ao atualizar snapshot em veiculos:', errVeic);
+        }
+
+        localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
       } catch (err) {
         console.warn('[SupabaseTelemetria] Exceção ao gravar telemetria:', err);
       }
@@ -4475,20 +4682,44 @@ export class D1ApiClient {
       }).catch(err => console.warn('[D1 API] Falha na persistência dual ao encerrar sessão:', err));
     }
 
-    try {
-      await fetch(D1_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'encerrarTurnoCondutor',
-          veiculo_id: String(veiculoId),
-          sessao_id: targetSessaoId,
-          ...dadosFinais
-        })
-      });
-    } catch (e) {
-      console.warn('[D1 API] Erro ao encerrar turno via proxy:', e);
-    }
+    const d1Encerramento = async () => {
+      try {
+        await fetch(D1_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'encerrarTurnoCondutor',
+            veiculo_id: String(veiculoId),
+            sessao_id: targetSessaoId,
+            ...dadosFinais
+          })
+        });
+      } catch (e) {
+        console.warn('[D1 API] Erro ao encerrar turno via proxy:', e);
+      }
+      return true;
+    };
+
+    const supabaseEncerramento = async () => {
+      if (!isSupabaseConfigured || !supabase) return true;
+      try {
+        await supabase.from('veiculos').update({
+          status_operacional: 'disponivel',
+          motorista_id: null,
+          motorista_padrao_id: null,
+          ultima_ignicao: 0,
+          ultima_velocidade: 0,
+          ultimo_rpm: 0,
+          atualizado_em: new Date().toISOString(),
+          ultima_atualizacao: new Date().toISOString()
+        }).eq('id', String(veiculoId));
+      } catch (e) {
+        console.warn('[Supabase] Erro ao atualizar status veiculo ao encerrar turno:', e);
+      }
+      return true;
+    };
+
+    await dbRouter.executeWrite(d1Encerramento, supabaseEncerramento);
 
     localDb.finalizarTurno(veiculoId);
     if (sAtiva) {

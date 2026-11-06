@@ -3,6 +3,7 @@ import { supabase, isSupabaseConfigured } from './supabaseClient';
 export type DatabaseProvider = 'd1' | 'dual' | 'supabase';
 
 const PROVIDER_STORAGE_KEY = 'FROTAS360_DB_PROVIDER';
+const LEGACY_ENGINE_KEY = 'frotas360_data_engine';
 
 /**
  * Roteador de Banco de Dados Dual-Engine (Cloudflare D1 + Supabase PostgreSQL)
@@ -28,13 +29,13 @@ export class FleetDatabaseRouter {
    */
   public getActiveProvider(): DatabaseProvider {
     if (typeof localStorage !== 'undefined') {
-      const stored = localStorage.getItem(PROVIDER_STORAGE_KEY) as DatabaseProvider | null;
+      const stored = (localStorage.getItem(PROVIDER_STORAGE_KEY) || localStorage.getItem(LEGACY_ENGINE_KEY)) as DatabaseProvider | null;
       if (stored && ['d1', 'dual', 'supabase'].includes(stored)) {
         return stored;
       }
     }
 
-    const envProvider = import.meta.env.VITE_ACTIVE_DB_PROVIDER as DatabaseProvider | undefined;
+    const envProvider = (import.meta.env.VITE_ACTIVE_DB_PROVIDER || import.meta.env.VITE_DATA_ENGINE) as DatabaseProvider | undefined;
     if (envProvider && ['d1', 'dual', 'supabase'].includes(envProvider)) {
       return envProvider;
     }
@@ -43,11 +44,19 @@ export class FleetDatabaseRouter {
   }
 
   /**
+   * Alias compatível para getActiveEngine()
+   */
+  public getActiveEngine(): DatabaseProvider {
+    return this.getActiveProvider();
+  }
+
+  /**
    * Permite alterar dinamicamente o provedor ativo
    */
   public setActiveProvider(provider: DatabaseProvider): void {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(PROVIDER_STORAGE_KEY, provider);
+      localStorage.setItem(LEGACY_ENGINE_KEY, provider);
       window.dispatchEvent(new Event('frotas360-db-provider-changed'));
     }
   }
