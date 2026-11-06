@@ -30,14 +30,17 @@ export const ClusterAnalogico: React.FC<ClusterAnalogicoProps> = ({
   ignicaoLigada = true,
   tamanho = 'md',
 }) => {
-  const ativo = Boolean(ignicaoLigada);
+  const motorDesligado = !ignicaoLigada || Number(rpm) <= 0;
+  const ativo = !motorDesligado;
 
   // RPM normalizado (0 a 8000 RPM => escala 0 a 80 x100)
+  // Se o motor estiver desligado, repousa estritamente no batente 0 RPM
   const rpmSeguro = ativo ? Math.max(0, Math.min(8000, Number(rpm) || 0)) : 0;
   // Ângulo do ponteiro central: -120° (0 RPM) a +120° (8000 RPM)
   const rpmAngulo = -120 + (rpmSeguro / 8000) * 240;
 
   // Temperatura do motor (faixa padrão 40°C a 120°C)
+  // Quando desligado, ponteiro repousa estritamente no batente inferior ('C' / Frio = 40°C / tempPct = 0)
   const temTempValida = ativo && temperatura !== null && temperatura !== undefined && Number(temperatura) > 0;
   const tempValor = temTempValida ? Number(temperatura) : 40;
   const tempClamped = Math.max(40, Math.min(120, tempValor));
@@ -47,7 +50,8 @@ export const ClusterAnalogico: React.FC<ClusterAnalogicoProps> = ({
   const tempAngulo = -145 + tempPct * 110;
 
   // Nível de combustível (0% a 100%)
-  const temCombValido = ativo && nivelCombustivel !== null && nivelCombustivel !== undefined && Number(nivelCombustivel) >= 0;
+  // Mantém indicação se houver dado persistido válido; caso contrário, repousa no batente base 'E'
+  const temCombValido = nivelCombustivel !== null && nivelCombustivel !== undefined && Number(nivelCombustivel) >= 0;
   const combValor = temCombValido ? Number(nivelCombustivel) : 0;
   const combClamped = Math.max(0, Math.min(100, combValor));
   const combPct = temCombValido ? combClamped / 100 : 0;

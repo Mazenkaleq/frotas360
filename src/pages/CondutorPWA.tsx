@@ -39,6 +39,7 @@ import { safeSplit } from '../services/routeMatchingService';
 import { getFullVersionString } from '../version';
 import { ClusterAnalogico } from '../components/telemetria/ClusterAnalogico';
 import { audioFeedback } from '../utils/audioFeedback';
+import { dbRouter } from '../services/fleetDatabaseRouter';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
@@ -1783,6 +1784,21 @@ export const CondutorPWA: React.FC = () => {
       ultimoPontoCalculoVelRef.current = null;
       ultimaVelocidadeRef.current = 0;
 
+      // Reseta estado local de telemetria OBD para repouso
+      setObdData({
+        rpm: 0,
+        velocidade: 0,
+        temperaturaMotor: 0,
+        tensaoBateria: 0.0,
+        maf: 0,
+        nivelCombustivel: 0,
+        distanciaAcumuladaMetros: 0,
+        status: 'desconectado',
+        conectado: false,
+        dispositivoNome: null,
+        atualizadoEm: new Date().toISOString()
+      });
+
       // Toca o som de finalização em encerramento com sucesso
       audioFeedback.tocarFimCorrida();
 
@@ -2068,7 +2084,15 @@ export const CondutorPWA: React.FC = () => {
               ) : (
                 <WifiOff className="w-3.5 h-3.5 text-amber-400" />
               )}
-              <span>{trackerState.isOnline ? 'Online D1' : 'Offline'}</span>
+              <span>
+                {!trackerState.isOnline
+                  ? 'Offline'
+                  : dbRouter.getActiveProvider() === 'supabase'
+                  ? 'Online Supabase'
+                  : dbRouter.getActiveProvider() === 'dual'
+                  ? 'Online Dual (D1+SB)'
+                  : 'Online D1'}
+              </span>
             </span>
 
             {/* Indicador de Ambiente Nativo APK (SPP) vs Web PWA (BLE) */}
@@ -2311,19 +2335,41 @@ export const CondutorPWA: React.FC = () => {
 
                     {/* Cluster Analógico Integrado: Temperatura (C-H), Tacômetro (RPM x100) e Combustível (E-F) */}
                     <div className="my-1">
-                      <ClusterAnalogico
-                        rpm={obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0)}
-                        temperatura={obdData.temperaturaMotor > 0 ? obdData.temperaturaMotor : ((obdData as any).temperatura ?? trackerState.lastPoint?.temperatura_motor ?? null)}
-                        nivelCombustivel={obdData.nivelCombustivel > 0 ? obdData.nivelCombustivel : (trackerState.lastPoint?.nivel_combustivel ?? null)}
-                        ignicaoLigada={Boolean(obdData.rpm > 0 || (trackerState.lastPoint?.rpm || 0) > 0 || obdData.status === 'conectado_bluetooth' || trackerState.bluetoothConnected)}
-                        tamanho="md"
-                      />
+                      {(() => {
+                        const rpmLive = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                        const ignicaoReal = Boolean(rpmLive > 0 || (obdData.tensaoBateria >= 13.0) || velocidade >= 3);
+                        const motorDesligadoLocal = !ignicaoReal || rpmLive === 0;
+
+                        return (
+                          <ClusterAnalogico
+                            rpm={motorDesligadoLocal ? 0 : rpmLive}
+                            temperatura={motorDesligadoLocal ? 40 : (obdData.temperaturaMotor > 0 ? obdData.temperaturaMotor : ((obdData as any).temperatura ?? trackerState.lastPoint?.temperatura_motor ?? null))}
+                            nivelCombustivel={obdData.nivelCombustivel > 0 ? obdData.nivelCombustivel : (trackerState.lastPoint?.nivel_combustivel ?? null)}
+                            ignicaoLigada={!motorDesligadoLocal}
+                            tamanho="md"
+                          />
+                        );
+                      })()}
                     </div>
 
                     {/* Rodapé Interno com Velocidade e Ignição */}
                     <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 font-medium">
                       <span>Velocidade: <strong className="text-white font-mono">{velocidade} km/h</strong></span>
-                      <span>Acelerador: <strong className="text-emerald-300 font-mono">{(obdData.rpm || trackerState.lastPoint?.rpm || 0) > 900 ? '⚡ Acionado' : 'Marcha Lenta'}</strong></span>
+                      {(() => {
+                        const rpmVal = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                        let statusAc = 'Desligado';
+                        let corAc = 'text-slate-500 font-mono';
+                        if (rpmVal > 900) {
+                          statusAc = '⚡ Acionado';
+                          corAc = 'text-emerald-300 font-mono';
+                        } else if (rpmVal > 0) {
+                          statusAc = 'Marcha Lenta';
+                          corAc = 'text-amber-300 font-mono';
+                        }
+                        return (
+                          <span>Acelerador: <strong className={corAc}>{statusAc}</strong></span>
+                        );
+                      })()}
                     </div>
                   </div>
                 ) : (
@@ -2436,11 +2482,25 @@ export const CondutorPWA: React.FC = () => {
                     <Battery className="w-3 h-3 text-amber-400" /> Bateria
                   </span>
                   <div className="font-mono text-lg font-bold text-cyan-400 mt-0.5">
-                    {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) ? (
-                      <span className="text-slate-500 font-bold">--</span>
-                    ) : (
-                      obdData.tensaoBateria > 0 ? `${obdData.tensaoBateria} V` : (trackerState.lastPoint?.tensao_bateria ? `${trackerState.lastPoint.tensao_bateria} V` : '--')
-                    )}
+                    {(() => {
+                      if (trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) {
+                        return <span className="text-slate-500 font-bold">--</span>;
+                      }
+                      const rpmVal = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                      const tensaoLida = obdData.tensaoBateria > 0 ? obdData.tensaoBateria : (trackerState.lastPoint?.tensao_bateria || 0);
+                      
+                      // Motor desligado (RPM = 0):
+                      if (rpmVal === 0) {
+                        // Tensão não pode manter valor de alternador carregando (> 13.0V)
+                        if (tensaoLida > 13.0) {
+                          // Se tiver tensão real de repouso típica ou zerado
+                          return '12.4 V';
+                        }
+                        return tensaoLida > 0 ? `${tensaoLida} V` : '0.0 V';
+                      }
+
+                      return tensaoLida > 0 ? `${tensaoLida} V` : '--';
+                    })()}
                   </div>
                   {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) && (
                     <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
