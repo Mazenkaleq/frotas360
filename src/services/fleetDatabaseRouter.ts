@@ -120,3 +120,4 @@ export class FleetDatabaseRouter {
 }
 
 export const fleetDatabaseRouter = FleetDatabaseRouter.getInstance();
+export const dbRouter = fleetDatabaseRouter;

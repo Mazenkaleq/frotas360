@@ -37,6 +37,8 @@ import {
 } from '../data/seedData';
 import { Capacitor } from '@capacitor/core';
 import { telemetriaService } from './telemetriaService';
+import { dbRouter } from './fleetDatabaseRouter';
+import { supabase, isSupabaseConfigured } from './supabaseClient';
 
 // Se estiver rodando nativo no Android (Capacitor), aponta sempre para a URL absoluta da Vercel de produção
 const isNativeApk = typeof Capacitor !== 'undefined' && (
@@ -2443,55 +2445,77 @@ export class D1ApiClient {
   }
 
   public async iniciarSessaoViatura(sessao: SessaoViatura): Promise<SessaoViatura> {
-    if (this.isConfigured) {
-      try {
-        const sqlCheck = `
-          SELECT s.id, s.motorista_id, m.nome AS motorista_nome, s.iniciado_em
-          FROM sessoes_viatura s
-          LEFT JOIN motoristas m ON m.id = s.motorista_id
-          WHERE s.veiculo_id = ? AND s.status = 'ativo'
-          LIMIT 1;
-        `;
-        const resCheck = await this.executeD1Http(sqlCheck, [String(sessao.veiculo_id)]);
-        const sessaoOcupada = resCheck?.results?.[0];
-        if (sessaoOcupada && String(sessaoOcupada.motorista_id) !== String(sessao.motorista_id)) {
-          const horaInicio = sessaoOcupada.iniciado_em
-            ? new Date(sessaoOcupada.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-            : 'horário recente';
-          throw new Error(`Esta viatura já está em trânsito com ${sessaoOcupada.motorista_nome || 'outro condutor'} desde ${horaInicio}.`);
-        }
+    const d1Action = async () => {
+      if (this.isConfigured) {
+        try {
+          const sqlCheck = `
+            SELECT s.id, s.motorista_id, m.nome AS motorista_nome, s.iniciado_em
+            FROM sessoes_viatura s
+            LEFT JOIN motoristas m ON m.id = s.motorista_id
+            WHERE s.veiculo_id = ? AND s.status = 'ativo'
+            LIMIT 1;
+          `;
+          const resCheck = await this.executeD1Http(sqlCheck, [String(sessao.veiculo_id)]);
+          const sessaoOcupada = resCheck?.results?.[0];
+          if (sessaoOcupada && String(sessaoOcupada.motorista_id) !== String(sessao.motorista_id)) {
+            const horaInicio = sessaoOcupada.iniciado_em
+              ? new Date(sessaoOcupada.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+              : 'horário recente';
+            throw new Error(`Esta viatura já está em trânsito com ${sessaoOcupada.motorista_nome || 'outro condutor'} desde ${horaInicio}.`);
+          }
 
-        await this.executeD1Http(
-          `UPDATE sessoes_viatura SET status = 'finalizado', finalizado_em = datetime('now') WHERE (motorista_id = ? OR veiculo_id = ?) AND status = 'ativo';`,
-          [sessao.motorista_id, sessao.veiculo_id]
-        );
-        const sql = `
-          INSERT INTO sessoes_viatura (
-            id, tenant_id, veiculo_id, motorista_id, device_uuid, origem_rastreamento, iniciado_em, status,
-            origem_nome, origem_lat, origem_lng, km_inicial, expurgo_status, criado_em
-          ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), 'ativo', ?, ?, ?, ?, 'pendente', datetime('now'));
-        `;
-        await this.executeD1Http(sql, [
-          sessao.id,
-          sessao.tenant_id,
-          sessao.veiculo_id,
-          sessao.motorista_id || null,
-          sessao.device_uuid || 'PWA-CONDUTOR',
-          sessao.origem_rastreamento || 'celular',
-          sessao.origem_nome || null,
-          sessao.origem_lat || null,
-          sessao.origem_lng || null,
-          sessao.km_inicial || 0
-        ]);
-      } catch (e: any) {
-        if (e.message && e.message.includes('já está em trânsito com')) {
-          throw e;
+          await this.executeD1Http(
+            `UPDATE sessoes_viatura SET status = 'finalizado', finalizado_em = datetime('now') WHERE (motorista_id = ? OR veiculo_id = ?) AND status = 'ativo';`,
+            [sessao.motorista_id, sessao.veiculo_id]
+          );
+          const sql = `
+            INSERT INTO sessoes_viatura (
+              id, tenant_id, veiculo_id, motorista_id, device_uuid, origem_rastreamento, iniciado_em, status,
+              origem_nome, origem_lat, origem_lng, km_inicial, expurgo_status, criado_em
+            ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), 'ativo', ?, ?, ?, ?, 'pendente', datetime('now'));
+          `;
+          await this.executeD1Http(sql, [
+            sessao.id,
+            sessao.tenant_id,
+            sessao.veiculo_id,
+            sessao.motorista_id || null,
+            sessao.device_uuid || 'PWA-CONDUTOR',
+            sessao.origem_rastreamento || 'celular',
+            sessao.origem_nome || null,
+            sessao.origem_lat || null,
+            sessao.origem_lng || null,
+            sessao.km_inicial || 0
+          ]);
+        } catch (e: any) {
+          if (e.message && e.message.includes('já está em trânsito com')) {
+            throw e;
+          }
+          console.warn('[D1ApiClient] Falha ao iniciar sessão de viatura no D1:', e);
         }
-        console.warn('[D1ApiClient] Falha ao iniciar sessão de viatura no D1:', e);
       }
-    }
-    localDb.iniciarSessaoViatura(sessao);
-    return sessao;
+      localDb.iniciarSessaoViatura(sessao);
+      return sessao;
+    };
+
+    const supabaseAction = async () => {
+      if (!isSupabaseConfigured || !supabase) return;
+      await supabase.from('sessoes_viatura').upsert([{
+        id: String(sessao.id),
+        tenant_id: String(sessao.tenant_id || 'tenant-pmcv'),
+        veiculo_id: String(sessao.veiculo_id),
+        motorista_id: sessao.motorista_id ? String(sessao.motorista_id) : null,
+        device_uuid: sessao.device_uuid || 'PWA-CONDUTOR',
+        origem_nome: sessao.origem_nome || null,
+        origem_lat: sessao.origem_lat || null,
+        origem_lng: sessao.origem_lng || null,
+        km_inicial: sessao.km_inicial || 0,
+        status: 'ativo',
+        status_sessao: 'em_andamento',
+        iniciado_em: sessao.iniciado_em || new Date().toISOString()
+      }]);
+    };
+
+    return await dbRouter.executeWrite(d1Action, supabaseAction);
   }
 
   public async liberarViaturaForcadaAdmin(veiculoId: string | number, motivo = 'Encerramento administrativo pelo CCO'): Promise<boolean> {
@@ -2519,56 +2543,92 @@ export class D1ApiClient {
   }
 
   public async encerrarSessaoViatura(sessaoId: string | number, dadosFinais: Partial<SessaoViatura>): Promise<SessaoViatura | null> {
-    const encerrado = localDb.encerrarSessaoViatura(sessaoId, dadosFinais);
-    if (this.isConfigured) {
-      try {
-        const sql = `
-          UPDATE sessoes_viatura SET 
-            status = 'finalizado',
-            finalizado_em = datetime('now'),
-            destino_nome = ?,
-            destino_lat = ?,
-            destino_lng = ?,
-            km_final = ?,
-            distancia_km = ?,
-            duracao_minutos = ?,
-            consumo_medio_kml = ?,
-            velocidade_maxima = ?,
-            tempo_parado_minutos = COALESCE(?, tempo_parado_minutos),
-            paradas_json = COALESCE(?, paradas_json),
-            temp_motor_max = COALESCE(?, temp_motor_max),
-            alerta_superaquecimento = COALESCE(?, alerta_superaquecimento),
-            rpm_maximo = COALESCE(?, rpm_maximo),
-            tensao_bateria_min = COALESCE(?, tensao_bateria_min),
-            trajeto_polilinha = COALESCE(?, trajeto_polilinha),
-            expurgo_status = COALESCE(?, expurgo_status, 'consolidado')
-          WHERE id = ? OR (veiculo_id = ? AND status = 'ativo');
-        `;
-        await this.executeD1Http(sql, [
-          dadosFinais.destino_nome || null,
-          dadosFinais.destino_lat || null,
-          dadosFinais.destino_lng || null,
-          dadosFinais.km_final || null,
-          dadosFinais.distancia_km || null,
-          dadosFinais.duracao_minutos || null,
-          dadosFinais.consumo_medio_kml || null,
-          dadosFinais.velocidade_maxima || null,
-          dadosFinais.tempo_parado_minutos ?? null,
-          dadosFinais.paradas_json ?? null,
-          dadosFinais.temp_motor_max ?? null,
-          dadosFinais.alerta_superaquecimento ?? null,
-          dadosFinais.rpm_maximo ?? null,
-          dadosFinais.tensao_bateria_min ?? null,
-          dadosFinais.trajeto_polilinha ?? null,
-          dadosFinais.expurgo_status ?? 'consolidado',
-          sessaoId,
-          dadosFinais.veiculo_id ? String(dadosFinais.veiculo_id) : (encerrado?.veiculo_id ? String(encerrado.veiculo_id) : null)
-        ]);
-      } catch (e) {
-        console.warn('[D1ApiClient] Falha ao encerrar sessão de viatura no D1:', e);
+    const d1Action = async () => {
+      const encerrado = localDb.encerrarSessaoViatura(sessaoId, dadosFinais);
+      if (this.isConfigured) {
+        try {
+          const sql = `
+            UPDATE sessoes_viatura SET 
+              status = 'finalizado',
+              finalizado_em = datetime('now'),
+              destino_nome = ?,
+              destino_lat = ?,
+              destino_lng = ?,
+              km_final = ?,
+              distancia_km = ?,
+              duracao_minutos = ?,
+              consumo_medio_kml = ?,
+              velocidade_maxima = ?,
+              tempo_parado_minutos = COALESCE(?, tempo_parado_minutos),
+              paradas_json = COALESCE(?, paradas_json),
+              temp_motor_max = COALESCE(?, temp_motor_max),
+              alerta_superaquecimento = COALESCE(?, alerta_superaquecimento),
+              rpm_maximo = COALESCE(?, rpm_maximo),
+              tensao_bateria_min = COALESCE(?, tensao_bateria_min),
+              trajeto_polilinha = COALESCE(?, trajeto_polilinha),
+              expurgo_status = COALESCE(?, expurgo_status, 'consolidado')
+            WHERE id = ? OR (veiculo_id = ? AND status = 'ativo');
+          `;
+          await this.executeD1Http(sql, [
+            dadosFinais.destino_nome || null,
+            dadosFinais.destino_lat || null,
+            dadosFinais.destino_lng || null,
+            dadosFinais.km_final || null,
+            dadosFinais.distancia_km || null,
+            dadosFinais.duracao_minutos || null,
+            dadosFinais.consumo_medio_kml || null,
+            dadosFinais.velocidade_maxima || null,
+            dadosFinais.tempo_parado_minutos ?? null,
+            dadosFinais.paradas_json ?? null,
+            dadosFinais.temp_motor_max ?? null,
+            dadosFinais.alerta_superaquecimento ?? null,
+            dadosFinais.rpm_maximo ?? null,
+            dadosFinais.tensao_bateria_min ?? null,
+            dadosFinais.trajeto_polilinha ?? null,
+            dadosFinais.expurgo_status ?? 'consolidado',
+            sessaoId,
+            dadosFinais.veiculo_id ? String(dadosFinais.veiculo_id) : (encerrado?.veiculo_id ? String(encerrado.veiculo_id) : null)
+          ]);
+        } catch (e) {
+          console.warn('[D1ApiClient] Falha ao encerrar sessão de viatura no D1:', e);
+        }
       }
-    }
-    return encerrado;
+      return encerrado;
+    };
+
+    const supabaseAction = async () => {
+      if (!isSupabaseConfigured || !supabase) return;
+      const agoraIso = new Date().toISOString();
+      const tempoParadoSegundos = dadosFinais.tempo_parado_minutos ? Math.round(Number(dadosFinais.tempo_parado_minutos) * 60) : 0;
+      const duracaoTotalSegundos = dadosFinais.duracao_minutos ? Math.round(Number(dadosFinais.duracao_minutos) * 60) : 0;
+      const tempoMovimentoSegundos = Math.max(0, duracaoTotalSegundos - tempoParadoSegundos);
+
+      await supabase.from('sessoes_viatura').update({
+        status: 'finalizado',
+        status_sessao: 'encerrada',
+        finalizado_em: agoraIso,
+        encerrado_em: agoraIso,
+        destino_nome: dadosFinais.destino_nome || null,
+        destino_lat: dadosFinais.destino_lat || null,
+        destino_lng: dadosFinais.destino_lng || null,
+        km_final: dadosFinais.km_final || null,
+        hodometro_final: dadosFinais.km_final || null,
+        distancia_km: dadosFinais.distancia_km || null,
+        distancia_total_km: dadosFinais.distancia_km || null,
+        duracao_minutos: dadosFinais.duracao_minutos || null,
+        tempo_movimento_segundos: tempoMovimentoSegundos,
+        tempo_parado_segundos: tempoParadoSegundos,
+        tempo_parado_minutos: dadosFinais.tempo_parado_minutos ?? null,
+        velocidade_maxima: dadosFinais.velocidade_maxima || null,
+        consumo_medio_kml: dadosFinais.consumo_medio_kml || null,
+        temp_motor_max: dadosFinais.temp_motor_max ?? null,
+        rpm_maximo: dadosFinais.rpm_maximo ?? null,
+        tensao_bateria_min: dadosFinais.tensao_bateria_min ?? null,
+        trajeto_polilinha: dadosFinais.trajeto_polilinha ?? null
+      }).eq('id', String(sessaoId));
+    };
+
+    return await dbRouter.executeWrite(d1Action, supabaseAction);
   }
 
   public async getSessaoAtivaMotorista(motoristaId: string | number): Promise<SessaoViatura | null> {
@@ -3828,6 +3888,7 @@ export class D1ApiClient {
     nivel_combustivel?: number;
     odometro_km?: number | null;
     dados_extras_json?: string | Record<string, any> | null;
+    evento_tipo?: string;
   }): Promise<boolean> {
     const pontoId = `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
     const payload = {
@@ -3853,27 +3914,49 @@ export class D1ApiClient {
       odometro_km: dados.odometro_km !== undefined && dados.odometro_km !== null ? Number(Number(dados.odometro_km).toFixed(2)) : null,
       dados_extras_json: dados.dados_extras_json
         ? (typeof dados.dados_extras_json === 'string' ? dados.dados_extras_json : JSON.stringify(dados.dados_extras_json))
-        : null
+        : null,
+      evento_tipo: dados.evento_tipo || 'TRACKING'
     };
 
-    try {
-      const res = await fetch(D1_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+    const d1Action = async (): Promise<boolean> => {
+      try {
+        const res = await fetch(D1_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
 
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.success) {
-        localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
-        return true;
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.success) {
+          localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
+          return true;
+        }
+      } catch (err) {
+        console.warn('[D1 API] Erro ao enviar telemetria:', err);
       }
-    } catch (err) {
-      console.warn('[D1 API] Erro ao enviar telemetria:', err);
-    }
 
-    localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
-    return false;
+      localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
+      return false;
+    };
+
+    const supabaseAction = async () => {
+      if (!isSupabaseConfigured || !supabase) return;
+      await supabase.from('historico_posicoes').insert([{
+        tenant_id: payload.tenant_id,
+        sessao_id: payload.sessao_id || null,
+        veiculo_id: payload.veiculo_id,
+        latitude: payload.latitude,
+        longitude: payload.longitude,
+        velocidade: payload.velocidade ?? 0,
+        rpm: payload.rpm ?? 0,
+        tensao_bateria: payload.tensao_bateria ?? 0,
+        temperatura_motor: payload.temperatura_motor ?? null,
+        ignicao: payload.ignicao === 1,
+        evento_tipo: payload.evento_tipo || 'TRACKING'
+      }]);
+    };
+
+    return await dbRouter.executeWrite(d1Action, supabaseAction);
   }
 
   /**
