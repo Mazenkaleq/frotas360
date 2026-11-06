@@ -963,6 +963,15 @@ class LocalD1Database {
     return res;
   }
 
+  limparSessoesViatura(veiculoId?: string | number): void {
+    if (veiculoId) {
+      this.sessoesViatura = this.sessoesViatura.filter(s => String(s.veiculo_id) !== String(veiculoId));
+    } else {
+      this.sessoesViatura = [];
+    }
+    this.save('frotas360_sessoes_viatura_v2', this.sessoesViatura);
+  }
+
   atualizarLocalizacaoVeiculo(veiculoId: string | number, latitude: number, longitude: number, velocidade = 0, rumo = 0): void {
     const v = this.veiculos.find(ve => String(ve.id) === String(veiculoId));
     if (v) {
@@ -3831,38 +3840,123 @@ export class D1ApiClient {
     return true;
   }
 
+  /**
+   * Limpeza simultânea Dual-Engine (Cloudflare D1 + Supabase PostgreSQL)
+   * Expurgando registros de telemetria (historico_posicoes) e corridas (sessoes_viatura)
+   * mantendo a integridade cadastral de veículos, condutores e entidades.
+   */
+  public async limparHistoricoTelemetriaDualEngine(params: {
+    tenantId: string | number;
+    veiculoId?: string | number;
+    escopo?: 'apenas_viatura' | 'todas_viaturas';
+  }): Promise<{ d1Success: boolean; supabaseSuccess: boolean; error?: string }> {
+    const tid = String(params.tenantId || this.getTenantAtivoId() || '');
+    const escopo = params.escopo || (params.veiculoId ? 'apenas_viatura' : 'todas_viaturas');
+    const veicId = params.veiculoId ? String(params.veiculoId) : undefined;
+
+    const d1Action = async () => {
+      if (!this.isConfigured) return true;
+
+      // 1. Deletar histórico de posições
+      let sqlPosicoes = '';
+      let paramsPosicoes: any[] = [];
+      if (escopo === 'apenas_viatura' && veicId) {
+        sqlPosicoes = 'DELETE FROM historico_posicoes WHERE veiculo_id = ?' + (tid ? ' AND tenant_id = ?;' : ';');
+        paramsPosicoes = tid ? [veicId, tid] : [veicId];
+      } else {
+        sqlPosicoes = tid ? 'DELETE FROM historico_posicoes WHERE tenant_id = ?;' : 'DELETE FROM historico_posicoes;';
+        paramsPosicoes = tid ? [tid] : [];
+      }
+      const resPos = await this.executeD1Http(sqlPosicoes, paramsPosicoes);
+      if (!resPos.success) {
+        throw new Error(`D1 historico_posicoes: ${resPos.error}`);
+      }
+
+      // 2. Deletar sessões de viatura
+      let sqlSessoes = '';
+      let paramsSessoes: any[] = [];
+      if (escopo === 'apenas_viatura' && veicId) {
+        sqlSessoes = 'DELETE FROM sessoes_viatura WHERE veiculo_id = ?' + (tid ? ' AND tenant_id = ?;' : ';');
+        paramsSessoes = tid ? [veicId, tid] : [veicId];
+      } else {
+        sqlSessoes = tid ? 'DELETE FROM sessoes_viatura WHERE tenant_id = ?;' : 'DELETE FROM sessoes_viatura;';
+        paramsSessoes = tid ? [tid] : [];
+      }
+      const resSes = await this.executeD1Http(sqlSessoes, paramsSessoes);
+      if (!resSes.success) {
+        throw new Error(`D1 sessoes_viatura: ${resSes.error}`);
+      }
+
+      return true;
+    };
+
+    const supabaseAction = async () => {
+      if (!isSupabaseConfigured || !supabase) return true;
+
+      // 1. Deletar histórico de posições no Supabase
+      let queryPos = supabase.from('historico_posicoes').delete();
+      if (escopo === 'apenas_viatura' && veicId) {
+        queryPos = queryPos.eq('veiculo_id', veicId);
+        if (tid) queryPos = queryPos.eq('tenant_id', tid);
+      } else if (tid) {
+        queryPos = queryPos.eq('tenant_id', tid);
+      } else {
+        queryPos = queryPos.neq('id', '00000000-0000-0000-0000-000000000000');
+      }
+      const { error: errPos } = await queryPos;
+      if (errPos) {
+        throw new Error(`Supabase historico_posicoes: ${errPos.message}`);
+      }
+
+      // 2. Deletar sessões de viatura no Supabase
+      let querySes = supabase.from('sessoes_viatura').delete();
+      if (escopo === 'apenas_viatura' && veicId) {
+        querySes = querySes.eq('veiculo_id', veicId);
+        if (tid) querySes = querySes.eq('tenant_id', tid);
+      } else if (tid) {
+        querySes = querySes.eq('tenant_id', tid);
+      } else {
+        querySes = querySes.neq('id', '00000000-0000-0000-0000-000000000000');
+      }
+      const { error: errSes } = await querySes;
+      if (errSes) {
+        throw new Error(`Supabase sessoes_viatura: ${errSes.message}`);
+      }
+
+      return true;
+    };
+
+    // Executa broadcast em ambos os bancos
+    const resultado = await dbRouter.executeBroadcast(d1Action, supabaseAction);
+
+    // Limpa cache local em memória e storage
+    if (escopo === 'apenas_viatura' && veicId) {
+      localDb.historico = localDb.historico.filter(h => String(h.veiculo_id) !== veicId);
+      localDb.limparSessoesViatura(veicId);
+    } else {
+      localDb.historico = [];
+      localDb.limparSessoesViatura();
+    }
+    localDb.save('frotas360_historico_v2', localDb.historico);
+
+    return {
+      d1Success: resultado.d1Success,
+      supabaseSuccess: resultado.supabaseSuccess,
+      error: resultado.error
+    };
+  }
+
   public async limparHistoricoPosicoes(params: {
     veiculoId?: string | number;
     tenantId: string | number;
     escopo: 'apenas_viatura' | 'todas_viaturas';
   }): Promise<boolean> {
-    let sql = '';
-    let sqlParams: any[] = [];
-
-    if (params.escopo === 'apenas_viatura' && params.veiculoId) {
-      sql = 'DELETE FROM historico_posicoes WHERE veiculo_id = ? AND tenant_id = ?;';
-      sqlParams = [String(params.veiculoId), String(params.tenantId)];
-    } else {
-      sql = 'DELETE FROM historico_posicoes WHERE tenant_id = ?;';
-      sqlParams = [String(params.tenantId)];
-    }
-
-    if (this.isConfigured) {
-      const res = await this.executeD1Http(sql, sqlParams);
-      if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
-      }
-    }
-
-    // Limpa o cache local em memória
-    if (params.escopo === 'apenas_viatura' && params.veiculoId) {
-      localDb.historico = localDb.historico.filter(h => String(h.veiculo_id) !== String(params.veiculoId));
-    } else {
-      localDb.historico = [];
-    }
-    localDb.save('frotas360_historico_v2', localDb.historico);
-
-    return true;
+    const res = await this.limparHistoricoTelemetriaDualEngine({
+      tenantId: params.tenantId,
+      veiculoId: params.veiculoId,
+      escopo: params.escopo
+    });
+    return res.d1Success;
   }
 
   /**
@@ -4477,3 +4571,4 @@ export const encerrarTurnoCondutor = (
   dadosFinais?: Partial<SessaoViatura>
 ) => d1Api.encerrarTurnoCondutor(veiculoId, motoristaId, dadosFinais);
 export const limparHistoricoPosicoes = (params: Parameters<typeof d1Api.limparHistoricoPosicoes>[0]) => d1Api.limparHistoricoPosicoes(params);
+export const limparHistoricoTelemetriaDualEngine = (params: Parameters<typeof d1Api.limparHistoricoTelemetriaDualEngine>[0]) => d1Api.limparHistoricoTelemetriaDualEngine(params);

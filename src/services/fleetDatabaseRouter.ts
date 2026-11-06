@@ -99,6 +99,56 @@ export class FleetDatabaseRouter {
   }
 
   /**
+   * Executa operação de limpeza ou transmissão síncrona em ambos os motores (Dual-Engine Broadcast/Wipe),
+   * aguardando e reportando o status tanto do Cloudflare D1 quanto do Supabase PostgreSQL.
+   */
+  public async executeBroadcast<T = any>(
+    d1Operation: () => Promise<T>,
+    supabaseOperation?: () => Promise<any>
+  ): Promise<{ d1: T; supabase?: any; d1Success: boolean; supabaseSuccess: boolean; error?: string }> {
+    let d1Result: T | undefined;
+    let d1Success = false;
+    let sbResult: any | undefined;
+    let supabaseSuccess = false;
+    let capturedError: string | undefined;
+
+    // Executa no D1
+    try {
+      d1Result = await d1Operation();
+      d1Success = true;
+    } catch (err: any) {
+      console.error('[FleetRouter Broadcast] Erro na execução no D1:', err);
+      capturedError = `D1: ${err?.message || err}`;
+    }
+
+    // Executa no Supabase se configurado
+    if (isSupabaseConfigured && supabaseOperation) {
+      try {
+        sbResult = await supabaseOperation();
+        supabaseSuccess = true;
+      } catch (err: any) {
+        console.error('[FleetRouter Broadcast] Erro na execução no Supabase:', err);
+        const sbErr = `Supabase: ${err?.message || err}`;
+        capturedError = capturedError ? `${capturedError} | ${sbErr}` : sbErr;
+      }
+    } else {
+      supabaseSuccess = true; // Supabase não habilitado/necessário
+    }
+
+    if (!d1Success && !supabaseSuccess) {
+      throw new Error(capturedError || 'Falha na execução em ambos os bancos (D1 e Supabase).');
+    }
+
+    return {
+      d1: d1Result as T,
+      supabase: sbResult,
+      d1Success,
+      supabaseSuccess,
+      error: capturedError
+    };
+  }
+
+  /**
    * Executa operação de leitura com comutação transparente e fallback resiliente
    */
   public async executeRead<T>(

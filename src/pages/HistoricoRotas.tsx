@@ -1881,21 +1881,31 @@ const HistoricoRotas: React.FC = () => {
 
   const executarLimpeza = async () => {
     if (!targetTid) return;
+
+    const confirmou = window.confirm(
+      "Atenção SuperAdmin: Esta ação irá zerar permanentemente todo o histórico de posições e sessões no Cloudflare D1 e no Supabase. Deseja continuar?"
+    );
+    if (!confirmou) return;
+
     try {
       setLimpandoHistorico(true);
-      await d1Api.limparHistoricoPosicoes({
+      const resultado = await d1Api.limparHistoricoTelemetriaDualEngine({
         veiculoId: escopoLimpeza === 'apenas_viatura' ? veiculoId : undefined,
         tenantId: targetTid,
         escopo: escopoLimpeza
       });
-      setSucessoMsg(
-        escopoLimpeza === 'apenas_viatura'
-          ? `Histórico de rotas da viatura ${veiculoAtual?.placa || ''} limpo com sucesso no Cloudflare D1!`
-          : 'Histórico de rotas de TODAS as viaturas da entidade zerado com sucesso no Cloudflare D1!'
-      );
+
+      const msgDetalhe = resultado.supabaseSuccess
+        ? 'Histórico de telemetria zerado com sucesso nos dois bancos (D1 + Supabase).'
+        : 'Histórico de telemetria zerado no Cloudflare D1 (Supabase offline ou não configurado).';
+
+      setSucessoMsg(msgDetalhe);
       setModalLimparAberto(false);
       await carregarHistorico();
-      setTimeout(() => setSucessoMsg(null), 5000);
+      if (veiculoId) {
+        await carregarSessoes(veiculoId);
+      }
+      setTimeout(() => setSucessoMsg(null), 6000);
     } catch (err: any) {
       alert(`Falha ao limpar histórico: ${err?.message || err}`);
     } finally {
@@ -1970,7 +1980,7 @@ const HistoricoRotas: React.FC = () => {
               <button
                 onClick={() => setModalLimparAberto(true)}
                 className="flex items-center gap-1.5 px-3 py-2 bg-red-600/15 hover:bg-red-600 text-red-400 hover:text-white rounded-xl border border-red-500/30 hover:border-red-500 text-xs font-bold transition-all shadow-md active:scale-95 cursor-pointer"
-                title="Exclusivo Superadmin: Limpar ou zerar histórico de posições no Cloudflare D1"
+                title="Exclusivo SuperAdmin: Limpar ou zerar histórico de posições e sessões (D1 + Supabase)"
               >
                 <Trash2 className="w-4 h-4" />
                 <span className="hidden sm:inline">Limpar Histórico</span>
@@ -2515,10 +2525,10 @@ const HistoricoRotas: React.FC = () => {
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <h3 className="text-base font-bold text-white">Limpar Histórico de Rotas</h3>
+                    <h3 className="text-base font-bold text-white">Limpar Histórico de Trajetos & Sessões</h3>
                     <span className="px-2 py-0.5 text-[10px] font-bold bg-red-600 text-white rounded-full uppercase">SUPERADMIN</span>
                   </div>
-                  <p className="text-xs text-slate-400">Gerenciamento administrativo do Cloudflare D1</p>
+                  <p className="text-xs text-slate-400">Expurgo Dual-Engine (Cloudflare D1 + Supabase PostgreSQL)</p>
                 </div>
               </div>
               <button 
@@ -2537,8 +2547,9 @@ const HistoricoRotas: React.FC = () => {
               <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs flex gap-3 items-start">
                 <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-amber-400"/>
                 <div>
-                  <p className="font-semibold text-amber-200">Atenção: Ação Irreversível</p>
-                  <p className="mt-0.5 text-slate-300">Os registros de telemetria e coordenadas de rota serão deletados permanentemente da tabela <code className="bg-slate-800 px-1 py-0.5 rounded text-amber-300">historico_posicoes</code> no banco Cloudflare D1.</p>
+                  <p className="font-semibold text-amber-200">Atenção SuperAdmin: Ação Irreversível</p>
+                  <p className="mt-0.5 text-slate-300">Os registros de telemetria e corridas serão expurgados permanentemente das tabelas <code className="bg-slate-800 px-1 py-0.5 rounded text-amber-300">historico_posicoes</code> e <code className="bg-slate-800 px-1 py-0.5 rounded text-amber-300">sessoes_viatura</code> no Cloudflare D1 e no Supabase PostgreSQL.</p>
+                  <p className="mt-1 text-[11px] text-slate-400">Veículos, condutores, secretarias e permissões serão 100% preservados.</p>
                 </div>
               </div>
 
