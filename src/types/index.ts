@@ -158,11 +158,14 @@ export interface Motorista {
   tenant_id: number | string;
   departamento_id?: number | string | null;
   nome: string;
+  nome_completo?: string; // Aliás / espelho de nome
   cpf: string;
+  cnh?: string; // Aliás de cnh_numero
   cnh_numero: string;
   cnh_categoria: string;
   cnh_validade: string;
   rfid_tag: string;
+  tag_rfid?: string; // Aliás de rfid_tag
   telefone: string;
   token_acesso?: string | null; // Token de autenticação rápida PWA sem atrito
   status: StatusEntidade;
@@ -181,12 +184,15 @@ export interface Veiculo {
   tenant_id: number | string;
   dispositivo_id?: number | string | null;
   motorista_id?: number | string | null;
+  motorista_padrao_id?: number | string | null; // Aliás / FK motorista padrão
   departamento_id?: number | string | null; // FK para unidades_departamentos
   numero_patrimonio?: string | null; // Tombamento público / Patrimônio
+  patrimonio_numero?: string | null; // Aliás de numero_patrimonio
   placa: string;
   marca: string;
   modelo: string;
   ano: number;
+  ano_fabricacao?: number; // Aliás de ano
   cor: string;
   chassi: string;
   renavam: string;
@@ -195,6 +201,7 @@ export interface Veiculo {
   consumo_medio_padrao?: number; // Aliás compatível para consumo_medio_kml
   preco_combustivel_atual?: number; // R$/L padrão do veículo (ex: 5.89)
   odometro_km: number;
+  odometro_atual_km?: number; // Aliás odometro_km
   horimetro_horas: number;
   status_operacional: StatusOperacionalVeiculo;
   status?: 'ativo' | 'inativo' | string;
@@ -215,16 +222,20 @@ export interface Veiculo {
   // Rastreamento Híbrido, Bluetooth & Telemetria Flexível
   fonte_dado?: FonteDadoPosicao; // 'celular' | 'obd_bluetooth' | 'obd2' | 'simulacao'
   tipo_fonte_rastreamento?: TipoFonteRastreamento; // 'celular' | 'obd_bluetooth' | 'obd2' | 'hibrido'
+  modalidade_rastreamento?: TipoFonteRastreamento | string; // Aliás de tipo_fonte_rastreamento
   precisao_gps?: number; // Metros
   capturado_em?: string; // ISO 8601 original do sensor/GPS
   sincronizado_em?: string; // ISO 8601 da gravação no D1
   nome_bluetooth?: string | null; // Apelido ou nome Bluetooth do leitor ELM327 (ex: OBDII)
+  bluetooth_nome_dispositivo?: string | null; // Aliás de nome_bluetooth
   uso_compartilhado?: boolean | number; // 1 = compartilhado entre servidores / condutores, 0 = exclusivo
+  viatura_compartilhada?: boolean | number; // Aliás de uso_compartilhado
   motorista_ativo_id?: string | number | null; // ID do condutor em turno
   motorista_ativo_nome?: string | null; // Nome do condutor em turno
   device_uuid_ativo?: string | null; // UUID do smartphone ativo no turno
   turno_iniciado_em?: string | null; // Data/hora do início da condução
   velocidade_minima_rastreio?: number; // km/h mínima para registrar pontos no histórico (ex: 1.5 a pé, 4.0 veículo)
+  velocidade_minima_corte?: number; // Aliás de velocidade_minima_rastreio
   foto_url?: string; // DataURL WebP ou URL da foto da viatura
   
   // Relações resolvidas em tempo de execução

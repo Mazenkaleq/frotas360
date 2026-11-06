@@ -98,9 +98,14 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         setDepartamentoId(veiculoParaEditar.departamento_id ? String(veiculoParaEditar.departamento_id) : '');
         setMotoristaId(veiculoParaEditar.motorista_id ? String(veiculoParaEditar.motorista_id) : '');
         setTipoFonte((veiculoParaEditar.tipo_fonte_rastreamento as TipoFonteRastreamento) || 'celular');
-        setNomeBluetooth(veiculoParaEditar.nome_bluetooth || 'OBDII');
-        setUsoCompartilhado(veiculoParaEditar.uso_compartilhado === 1 || veiculoParaEditar.uso_compartilhado === true);
-        setVelocidadeMinima(veiculoParaEditar.velocidade_minima_rastreio ?? 3.0);
+        setNomeBluetooth(veiculoParaEditar.bluetooth_nome_dispositivo || veiculoParaEditar.nome_bluetooth || 'OBDII');
+        setUsoCompartilhado(
+          veiculoParaEditar.viatura_compartilhada === 1 ||
+          veiculoParaEditar.viatura_compartilhada === true ||
+          veiculoParaEditar.uso_compartilhado === 1 ||
+          veiculoParaEditar.uso_compartilhado === true
+        );
+        setVelocidadeMinima(veiculoParaEditar.velocidade_minima_corte ?? veiculoParaEditar.velocidade_minima_rastreio ?? 3.0);
         setFotoUrl(veiculoParaEditar.foto_url || '');
         setImei(veiculoParaEditar.dispositivo?.imei || '');
         setModeloHardware(veiculoParaEditar.dispositivo?.modelo_hardware || 'Teltonika FMB920 4G');
@@ -197,8 +202,11 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         ultima_tensao_bateria: 14.2,
         odometro_km: veiculoParaEditar?.odometro_km || 0,
         nome_bluetooth: tipoFonteFinal === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : null,
+        bluetooth_nome_dispositivo: tipoFonteFinal === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : null,
         uso_compartilhado: usoCompartilhado ? 1 : 0,
+        viatura_compartilhada: usoCompartilhado ? 1 : 0,
         velocidade_minima_rastreio: Number(velocidadeMinima) || 3.0,
+        velocidade_minima_corte: Number(velocidadeMinima) || 3.0,
         foto_url: fotoUrl || undefined
       };
 

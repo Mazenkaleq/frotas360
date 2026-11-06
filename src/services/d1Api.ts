@@ -1654,12 +1654,84 @@ export class D1ApiClient {
         });
       }
 
-      for (const st of statements) {
-        const res = await this.executeD1Http(st.sql, st.params);
-        if (!res.success) {
-          throw new Error(`Cloudflare D1: ${res.error}`);
+      const d1Action = async () => {
+        for (const st of statements) {
+          const res = await this.executeD1Http(st.sql, st.params);
+          if (!res.success) {
+            throw new Error(`Cloudflare D1: ${res.error}`);
+          }
         }
-      }
+        return true;
+      };
+
+      const supabaseAction = async () => {
+        if (!isSupabaseConfigured || !supabase) return;
+        const payloadSupabase: Record<string, any> = {
+          id: String(veicId),
+          tenant_id: String(tid),
+          departamento_id: departamentoId ? String(departamentoId) : null,
+          motorista_id: motoristaId ? String(motoristaId) : null,
+          motorista_padrao_id: motoristaId ? String(motoristaId) : null,
+          placa,
+          chassi,
+          renavam,
+          marca,
+          modelo,
+          ano,
+          ano_fabricacao: ano,
+          cor,
+          tipo_combustivel: tipoCombustivel,
+          consumo_medio_kml: veiculoData.consumo_medio_kml !== undefined ? Number(veiculoData.consumo_medio_kml) : 12.0,
+          preco_combustivel_atual: veiculoData.preco_combustivel_atual !== undefined ? Number(veiculoData.preco_combustivel_atual) : 5.89,
+          numero_patrimonio: numeroPatrimonio,
+          patrimonio_numero: numeroPatrimonio,
+          status_operacional: 'parado_ligado',
+          status: 'ativo',
+          odometro_km: Number(veiculoData.odometro_km) || 0,
+          odometro_atual_km: Number(veiculoData.odometro_km) || 0,
+          hodometro_atual: Number(veiculoData.odometro_km) || 0,
+          modalidade_rastreamento: tipoFonte,
+          bluetooth_nome_dispositivo: veiculoData.bluetooth_nome_dispositivo || veiculoData.nome_bluetooth || (tipoFonte === 'obd_bluetooth' ? 'OBDII' : null),
+          viatura_compartilhada: veiculoData.viatura_compartilhada !== undefined ? (veiculoData.viatura_compartilhada ? 1 : 0) : (veiculoData.uso_compartilhado ? 1 : 0),
+          velocidade_minima_corte: veiculoData.velocidade_minima_corte !== undefined ? Number(veiculoData.velocidade_minima_corte) : (Number(veiculoData.velocidade_minima_rastreio) || 3.0),
+          foto_url: veiculoData.foto_url || null,
+          dispositivo_id: dispositivoId ? String(dispositivoId) : null,
+          ultima_latitude: veiculoData.ultima_latitude || 0,
+          ultima_longitude: veiculoData.ultima_longitude || 0,
+          ultima_velocidade: 0,
+          ultimo_rumo: 0,
+          ultima_ignicao: 1,
+          ultima_temperatura_motor: tipoFonte === 'celular' ? null : 84.0,
+          ultimo_rpm: tipoFonte === 'celular' ? null : 700,
+          ultima_tensao_bateria: tipoFonte === 'celular' ? null : 14.2,
+          ultima_atualizacao: new Date().toISOString(),
+          criado_em: new Date().toISOString(),
+          atualizado_em: new Date().toISOString()
+        };
+
+        const { error: sbVeicErr } = await supabase.from('veiculos').upsert([payloadSupabase], { onConflict: 'id' });
+        if (sbVeicErr) {
+          console.warn('[Supabase] Erro ao cadastrar veiculo:', sbVeicErr);
+        }
+
+        if (dispCriado) {
+          const payloadDisp = {
+            id: String(dispCriado.id),
+            tenant_id: String(tid),
+            veiculo_id: String(veicId),
+            protocolo: dispCriado.protocolo || 'pwa_gps',
+            status_conexao: 'conectado',
+            ultima_comunicacao: new Date().toISOString(),
+            criado_em: new Date().toISOString()
+          };
+          const { error: sbDispErr } = await supabase.from('dispositivos_rastreador').upsert([payloadDisp], { onConflict: 'id' });
+          if (sbDispErr) {
+            console.warn('[Supabase] Erro ao cadastrar dispositivo_rastreador:', sbDispErr);
+          }
+        }
+      };
+
+      await dbRouter.executeWrite(d1Action, supabaseAction);
     }
 
     const novoVeic: Veiculo = {
@@ -1731,77 +1803,125 @@ export class D1ApiClient {
     const dispositivoId = veiculoData.dispositivo_id || (tipoFonte === 'obd_bluetooth' ? `disp-obd-${id}` : (tipoFonte === 'celular' ? 'celular' : null));
 
     if (this.isConfigured) {
-      const sql = `
-        UPDATE veiculos SET 
-          placa = ?, marca = ?, modelo = ?, ano = ?, ano_fabricacao = ?, cor = ?,
-          tipo_combustivel = ?, consumo_medio_kml = ?, preco_combustivel_atual = ?,
-          numero_patrimonio = ?, patrimonio_numero = ?,
-          departamento_id = ?, motorista_id = ?, motorista_padrao_id = ?,
-          tipo_fonte_rastreamento = ?, fonte_dado = ?, dispositivo_id = COALESCE(?, dispositivo_id, 'celular'),
-          foto_url = CASE WHEN ? = 1 THEN ? ELSE foto_url END,
-          status = 'ativo',
-          sincronizado_em = datetime('now')
-        WHERE id = ?;
-      `;
-      const res = await this.executeD1Http(sql, [
-        placa,
-        marca,
-        modelo,
-        ano,
-        ano,
-        cor,
-        tipoCombustivel,
-        veiculoData.consumo_medio_kml !== undefined ? Number(veiculoData.consumo_medio_kml) : 12.0,
-        veiculoData.preco_combustivel_atual !== undefined ? Number(veiculoData.preco_combustivel_atual) : 5.89,
-        numeroPatrimonio,
-        numeroPatrimonio,
-        departamentoId,
-        motoristaId,
-        motoristaId,
-        tipoFonte,
-        fonteDado,
-        dispositivoId,
-        veiculoData.foto_url !== undefined ? 1 : 0,
-        veiculoData.foto_url || null,
-        id
-      ]);
-      if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
-      }
-
-      // Se houver dados de hardware do dispositivo cadastrado/atualizado OU se a modalidade for obd_bluetooth / obd2
-      if ((tipoFonte === 'obd_bluetooth' || tipoFonte === 'obd2' || tipoFonte === 'obd_4g' || (dispositivoData && dispositivoData.imei)) && tid) {
-        const dispImei = dispositivoData?.imei?.trim() || `OBD-${String(id).slice(-6).toUpperCase()}`;
-        const dispModelo = tipoFonte === 'obd_bluetooth' ? 'OBD2 Bluetooth (ELM327)' : (dispositivoData?.modelo_hardware || 'Rastreador OBD2 4G');
-        const dispProtocolo = tipoFonte === 'obd_bluetooth' ? 'pwa_gps' : (dispositivoData?.protocolo || 'teltonika');
-        const dispOperadora = tipoFonte === 'obd_bluetooth' ? 'Bluetooth BLE' : (dispositivoData?.operadora || 'Vivo M2M 4G LTE');
-
-        const sqlDispUpsert = `
-          INSERT INTO dispositivos_rastreador (
-            id, tenant_id, veiculo_id, imei, modelo_hardware, modelo_aparelho, operadora_chip, operadora, tipo_fonte,
-            status, status_conexao, protocolo, protocolo_comunicacao, porta_servidor, criado_em
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo', 'online', ?, ?, 5027, datetime('now'))
-          ON CONFLICT(id) DO UPDATE SET
-            veiculo_id = excluded.veiculo_id,
-            tipo_fonte = excluded.tipo_fonte,
-            modelo_hardware = excluded.modelo_hardware,
-            modelo_aparelho = excluded.modelo_aparelho;
+      const d1Action = async () => {
+        const sql = `
+          UPDATE veiculos SET 
+            placa = ?, marca = ?, modelo = ?, ano = ?, ano_fabricacao = ?, cor = ?,
+            tipo_combustivel = ?, consumo_medio_kml = ?, preco_combustivel_atual = ?,
+            numero_patrimonio = ?, patrimonio_numero = ?,
+            departamento_id = ?, motorista_id = ?, motorista_padrao_id = ?,
+            tipo_fonte_rastreamento = ?, fonte_dado = ?, dispositivo_id = COALESCE(?, dispositivo_id, 'celular'),
+            foto_url = CASE WHEN ? = 1 THEN ? ELSE foto_url END,
+            status = 'ativo',
+            sincronizado_em = datetime('now')
+          WHERE id = ?;
         `;
-        const dispId = dispositivoData?.id || veiculoData.dispositivo_id || `disp-${id}`;
-        await this.executeD1Http(sqlDispUpsert, [
-          dispId,
-          tid,
-          id,
-          dispImei,
-          dispModelo,
-          dispModelo,
-          dispOperadora,
-          dispOperadora,
+        const res = await this.executeD1Http(sql, [
+          placa,
+          marca,
+          modelo,
+          ano,
+          ano,
+          cor,
+          tipoCombustivel,
+          veiculoData.consumo_medio_kml !== undefined ? Number(veiculoData.consumo_medio_kml) : 12.0,
+          veiculoData.preco_combustivel_atual !== undefined ? Number(veiculoData.preco_combustivel_atual) : 5.89,
+          numeroPatrimonio,
+          numeroPatrimonio,
+          departamentoId,
+          motoristaId,
+          motoristaId,
           tipoFonte,
-          dispProtocolo,
-          dispProtocolo
+          fonteDado,
+          dispositivoId,
+          veiculoData.foto_url !== undefined ? 1 : 0,
+          veiculoData.foto_url || null,
+          id
         ]);
-      }
+        if (!res.success) {
+          throw new Error(`Cloudflare D1: ${res.error}`);
+        }
+
+        // Se houver dados de hardware do dispositivo cadastrado/atualizado OU se a modalidade for obd_bluetooth / obd2
+        if ((tipoFonte === 'obd_bluetooth' || tipoFonte === 'obd2' || tipoFonte === 'obd_4g' || (dispositivoData && dispositivoData.imei)) && tid) {
+          const dispImei = dispositivoData?.imei?.trim() || `OBD-${String(id).slice(-6).toUpperCase()}`;
+          const dispModelo = tipoFonte === 'obd_bluetooth' ? 'OBD2 Bluetooth (ELM327)' : (dispositivoData?.modelo_hardware || 'Rastreador OBD2 4G');
+          const dispProtocolo = tipoFonte === 'obd_bluetooth' ? 'pwa_gps' : (dispositivoData?.protocolo || 'teltonika');
+          const dispOperadora = tipoFonte === 'obd_bluetooth' ? 'Bluetooth BLE' : (dispositivoData?.operadora || 'Vivo M2M 4G LTE');
+
+          const sqlDispUpsert = `
+            INSERT INTO dispositivos_rastreador (
+              id, tenant_id, veiculo_id, imei, modelo_hardware, modelo_aparelho, operadora_chip, operadora, tipo_fonte,
+              status, status_conexao, protocolo, protocolo_comunicacao, porta_servidor, criado_em
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo', 'online', ?, ?, 5027, datetime('now'))
+            ON CONFLICT(id) DO UPDATE SET
+              veiculo_id = excluded.veiculo_id,
+              tipo_fonte = excluded.tipo_fonte,
+              modelo_hardware = excluded.modelo_hardware,
+              modelo_aparelho = excluded.modelo_aparelho;
+          `;
+          const dispId = dispositivoData?.id || veiculoData.dispositivo_id || `disp-${id}`;
+          await this.executeD1Http(sqlDispUpsert, [
+            dispId,
+            tid,
+            id,
+            dispImei,
+            dispModelo,
+            dispModelo,
+            dispOperadora,
+            dispOperadora,
+            tipoFonte,
+            dispProtocolo,
+            dispProtocolo
+          ]);
+        }
+        return true;
+      };
+
+      const supabaseAction = async () => {
+        if (!isSupabaseConfigured || !supabase) return;
+        const payloadSupabase: Record<string, any> = {
+          placa,
+          marca,
+          modelo,
+          ano,
+          ano_fabricacao: ano,
+          cor,
+          tipo_combustivel: tipoCombustivel,
+          consumo_medio_kml: veiculoData.consumo_medio_kml !== undefined ? Number(veiculoData.consumo_medio_kml) : 12.0,
+          preco_combustivel_atual: veiculoData.preco_combustivel_atual !== undefined ? Number(veiculoData.preco_combustivel_atual) : 5.89,
+          numero_patrimonio: numeroPatrimonio,
+          patrimonio_numero: numeroPatrimonio,
+          departamento_id: departamentoId ? String(departamentoId) : null,
+          motorista_id: motoristaId ? String(motoristaId) : null,
+          motorista_padrao_id: motoristaId ? String(motoristaId) : null,
+          modalidade_rastreamento: tipoFonte,
+          bluetooth_nome_dispositivo: veiculoData.bluetooth_nome_dispositivo || veiculoData.nome_bluetooth || (tipoFonte === 'obd_bluetooth' ? 'OBDII' : null),
+          viatura_compartilhada: veiculoData.viatura_compartilhada !== undefined ? (veiculoData.viatura_compartilhada ? 1 : 0) : (veiculoData.uso_compartilhado ? 1 : 0),
+          velocidade_minima_corte: veiculoData.velocidade_minima_corte !== undefined ? Number(veiculoData.velocidade_minima_corte) : (Number(veiculoData.velocidade_minima_rastreio) || 3.0),
+          status: 'ativo',
+          atualizado_em: new Date().toISOString()
+        };
+
+        if (veiculoData.foto_url !== undefined) {
+          payloadSupabase.foto_url = veiculoData.foto_url || null;
+        }
+        if (veiculoData.odometro_km !== undefined) {
+          payloadSupabase.odometro_km = Number(veiculoData.odometro_km);
+          payloadSupabase.odometro_atual_km = Number(veiculoData.odometro_km);
+          payloadSupabase.hodometro_atual = Number(veiculoData.odometro_km);
+        }
+        if (dispositivoId) {
+          payloadSupabase.dispositivo_id = String(dispositivoId);
+        }
+
+        const { error: sbErr } = await supabase.from('veiculos').update(payloadSupabase).eq('id', String(id));
+        if (sbErr) {
+          console.warn('[Supabase] Erro ao editar veiculo:', sbErr);
+        }
+      };
+
+      await dbRouter.executeWrite(d1Action, supabaseAction);
     }
 
     const velMinFinal = veiculoData.velocidade_minima_rastreio !== undefined 
@@ -1906,60 +2026,93 @@ export class D1ApiClient {
     }
   ): Promise<boolean> {
     if (this.isConfigured) {
-      try {
-        const sets: string[] = [];
-        const params: any[] = [];
+      const d1Action = async () => {
+        try {
+          const sets: string[] = [];
+          const params: any[] = [];
 
-        if (dados.status_operacional !== undefined) {
-          sets.push('status_operacional = ?');
-          params.push(dados.status_operacional);
+          if (dados.status_operacional !== undefined) {
+            sets.push('status_operacional = ?');
+            params.push(dados.status_operacional);
+          }
+          if (dados.status !== undefined) {
+            sets.push('status = ?');
+            params.push(dados.status);
+          }
+          if (dados.motorista_id !== undefined) {
+            sets.push('motorista_id = ?');
+            params.push(dados.motorista_id !== null ? String(dados.motorista_id) : null);
+            if (dados.motorista_id === null) {
+              sets.push('motorista_padrao_id = NULL');
+            }
+          }
+          if (dados.ultima_ignicao !== undefined) {
+            sets.push('ultima_ignicao = ?');
+            params.push(Number(dados.ultima_ignicao));
+          }
+          if (dados.ultimo_rpm !== undefined) {
+            sets.push('ultimo_rpm = ?');
+            params.push(Number(dados.ultimo_rpm));
+          }
+          if (dados.ultima_latitude !== undefined) {
+            sets.push('ultima_latitude = ?');
+            params.push(dados.ultima_latitude !== null ? Number(dados.ultima_latitude) : null);
+          }
+          if (dados.ultima_longitude !== undefined) {
+            sets.push('ultima_longitude = ?');
+            params.push(dados.ultima_longitude !== null ? Number(dados.ultima_longitude) : null);
+          }
+          if (dados.ultima_velocidade !== undefined) {
+            sets.push('ultima_velocidade = ?');
+            params.push(Number(dados.ultima_velocidade));
+          }
+          if (dados.ultimo_rumo !== undefined) {
+            sets.push('ultimo_rumo = ?');
+            params.push(Number(dados.ultimo_rumo));
+          }
+
+          sets.push("ultima_atualizacao = datetime('now')");
+          sets.push("sincronizado_em = datetime('now')");
+
+          params.push(String(veiculoId));
+
+          const sql = `UPDATE veiculos SET ${sets.join(', ')} WHERE id = ?;`;
+          await this.executeD1Http(sql, params);
+          return true;
+        } catch (err) {
+          console.warn('[D1ApiClient] Falha ao atualizarStatusVeiculo no D1:', err);
+          return false;
         }
-        if (dados.status !== undefined) {
-          sets.push('status = ?');
-          params.push(dados.status);
-        }
+      };
+
+      const supabaseAction = async () => {
+        if (!isSupabaseConfigured || !supabase) return;
+        const updateSb: Record<string, any> = {
+          atualizado_em: new Date().toISOString()
+        };
+        if (dados.status_operacional !== undefined) updateSb.status_operacional = dados.status_operacional;
+        if (dados.status !== undefined) updateSb.status = dados.status;
         if (dados.motorista_id !== undefined) {
-          sets.push('motorista_id = ?');
-          params.push(dados.motorista_id !== null ? String(dados.motorista_id) : null);
+          updateSb.motorista_id = dados.motorista_id !== null ? String(dados.motorista_id) : null;
           if (dados.motorista_id === null) {
-            sets.push('motorista_padrao_id = NULL');
+            updateSb.motorista_padrao_id = null;
           }
         }
-        if (dados.ultima_ignicao !== undefined) {
-          sets.push('ultima_ignicao = ?');
-          params.push(Number(dados.ultima_ignicao));
-        }
-        if (dados.ultimo_rpm !== undefined) {
-          sets.push('ultimo_rpm = ?');
-          params.push(Number(dados.ultimo_rpm));
-        }
-        if (dados.ultima_latitude !== undefined) {
-          sets.push('ultima_latitude = ?');
-          params.push(dados.ultima_latitude !== null ? Number(dados.ultima_latitude) : null);
-        }
-        if (dados.ultima_longitude !== undefined) {
-          sets.push('ultima_longitude = ?');
-          params.push(dados.ultima_longitude !== null ? Number(dados.ultima_longitude) : null);
-        }
-        if (dados.ultima_velocidade !== undefined) {
-          sets.push('ultima_velocidade = ?');
-          params.push(Number(dados.ultima_velocidade));
-        }
-        if (dados.ultimo_rumo !== undefined) {
-          sets.push('ultimo_rumo = ?');
-          params.push(Number(dados.ultimo_rumo));
-        }
+        if (dados.ultima_ignicao !== undefined) updateSb.ultima_ignicao = Number(dados.ultima_ignicao);
+        if (dados.ultimo_rpm !== undefined) updateSb.ultimo_rpm = Number(dados.ultimo_rpm);
+        if (dados.ultima_latitude !== undefined) updateSb.ultima_latitude = dados.ultima_latitude !== null ? Number(dados.ultima_latitude) : null;
+        if (dados.ultima_longitude !== undefined) updateSb.ultima_longitude = dados.ultima_longitude !== null ? Number(dados.ultima_longitude) : null;
+        if (dados.ultima_velocidade !== undefined) updateSb.ultima_velocidade = Number(dados.ultima_velocidade);
+        if (dados.ultimo_rumo !== undefined) updateSb.ultimo_rumo = Number(dados.ultimo_rumo);
+        updateSb.ultima_atualizacao = new Date().toISOString();
 
-        sets.push("ultima_atualizacao = datetime('now')");
-        sets.push("sincronizado_em = datetime('now')");
+        const { error } = await supabase.from('veiculos').update(updateSb).eq('id', String(veiculoId));
+        if (error) {
+          console.warn('[Supabase] Falha ao atualizarStatusVeiculo no Supabase:', error);
+        }
+      };
 
-        params.push(String(veiculoId));
-
-        const sql = `UPDATE veiculos SET ${sets.join(', ')} WHERE id = ?;`;
-        await this.executeD1Http(sql, params);
-      } catch (err) {
-        console.warn('[D1ApiClient] Falha ao atualizarStatusVeiculo no D1:', err);
-      }
+      await dbRouter.executeWrite(d1Action, supabaseAction);
     }
 
     if (dados.ultima_latitude !== undefined && dados.ultima_longitude !== undefined && dados.ultima_latitude !== null && dados.ultima_longitude !== null) {
@@ -2383,20 +2536,55 @@ export class D1ApiClient {
     };
 
     if (this.isConfigured) {
-      const sql = `
-        INSERT OR REPLACE INTO motoristas (
-          id, tenant_id, departamento_id, nome, nome_completo, cpf, cnh_numero, cnh,
-          cnh_categoria, categoria_cnh, cnh_validade, rfid_tag, tag_rfid, telefone, token_acesso, ativo, status, foto_url, criado_em
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'ativo', ?, datetime('now'));
-      `;
-      const res = await this.executeD1Http(sql, [
-        id, tid, departamentoId, nome, nome, cpf, cnhNumero, cnhNumero,
-        cnhCategoria, cnhCategoria, cnhValidade, rfidTag, rfidTag, telefone, tokenAcesso,
-        motoristaData.foto_url || null
-      ]);
-      if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
-      }
+      const d1Action = async () => {
+        const sql = `
+          INSERT OR REPLACE INTO motoristas (
+            id, tenant_id, departamento_id, nome, nome_completo, cpf, cnh_numero, cnh,
+            cnh_categoria, categoria_cnh, cnh_validade, rfid_tag, tag_rfid, telefone, token_acesso, ativo, status, foto_url, criado_em
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'ativo', ?, datetime('now'));
+        `;
+        const res = await this.executeD1Http(sql, [
+          id, tid, departamentoId, nome, nome, cpf, cnhNumero, cnhNumero,
+          cnhCategoria, cnhCategoria, cnhValidade, rfidTag, rfidTag, telefone, tokenAcesso,
+          motoristaData.foto_url || null
+        ]);
+        if (!res.success) {
+          throw new Error(`Cloudflare D1: ${res.error}`);
+        }
+        return true;
+      };
+
+      const supabaseAction = async () => {
+        if (!isSupabaseConfigured || !supabase) return;
+        const payloadSupabase = {
+          id: String(id),
+          tenant_id: String(tid),
+          departamento_id: departamentoId ? String(departamentoId) : null,
+          nome,
+          nome_completo: nome,
+          cpf,
+          cnh_numero: cnhNumero,
+          cnh: cnhNumero,
+          cnh_categoria: cnhCategoria,
+          cnh_validade: cnhValidade,
+          rfid_tag: rfidTag,
+          tag_rfid: rfidTag,
+          telefone,
+          token_acesso: tokenAcesso,
+          token_autenticacao: tokenAcesso,
+          status: 'ativo',
+          ativo: 1,
+          foto_url: motoristaData.foto_url || null,
+          criado_em: new Date().toISOString()
+        };
+
+        const { error } = await supabase.from('motoristas').upsert([payloadSupabase], { onConflict: 'id' });
+        if (error) {
+          console.warn('[Supabase] Erro ao salvar motorista:', error);
+        }
+      };
+
+      await dbRouter.executeWrite(d1Action, supabaseAction);
     }
 
     localDb.salvarMotorista(novo);
@@ -2816,19 +3004,41 @@ export class D1ApiClient {
     rumo = 0
   ): Promise<boolean> {
     if (this.isConfigured) {
-      try {
-        const sql = `
-          UPDATE veiculos
-          SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?,
-              ultima_ignicao = 1,
-              ultima_atualizacao = datetime('now'),
-              sincronizado_em = datetime('now')
-          WHERE id = ?;
-        `;
-        await this.executeD1Http(sql, [latitude, longitude, velocidade, rumo, veiculoId]);
-      } catch (e) {
-        console.warn('[D1ApiClient] Falha ao atualizar localização do veículo no D1:', e);
-      }
+      const d1Action = async () => {
+        try {
+          const sql = `
+            UPDATE veiculos
+            SET ultima_latitude = ?, ultima_longitude = ?, ultima_velocidade = ?, ultimo_rumo = ?,
+                ultima_ignicao = 1,
+                ultima_atualizacao = datetime('now'),
+                sincronizado_em = datetime('now')
+            WHERE id = ?;
+          `;
+          await this.executeD1Http(sql, [latitude, longitude, velocidade, rumo, veiculoId]);
+          return true;
+        } catch (e) {
+          console.warn('[D1ApiClient] Falha ao atualizar localização do veículo no D1:', e);
+          return false;
+        }
+      };
+
+      const supabaseAction = async () => {
+        if (!isSupabaseConfigured || !supabase) return;
+        const { error } = await supabase.from('veiculos').update({
+          ultima_latitude: Number(latitude),
+          ultima_longitude: Number(longitude),
+          ultima_velocidade: Number(velocidade),
+          ultimo_rumo: Number(rumo),
+          ultima_ignicao: 1,
+          ultima_atualizacao: new Date().toISOString(),
+          atualizado_em: new Date().toISOString()
+        }).eq('id', String(veiculoId));
+        if (error) {
+          console.warn('[Supabase] Falha ao atualizar localização do veículo:', error);
+        }
+      };
+
+      await dbRouter.executeWrite(d1Action, supabaseAction);
     }
     localDb.atualizarLocalizacaoVeiculo(veiculoId, latitude, longitude, velocidade, rumo);
     return true;
@@ -2845,24 +3055,59 @@ export class D1ApiClient {
       const telefone = (dados.telefone || '').trim();
       const departamentoId = dados.departamento_id || null;
 
-      const sql = `
-        UPDATE motoristas SET 
-          nome = ?, nome_completo = ?, cpf = ?, cnh_numero = ?, cnh = ?,
-          cnh_categoria = ?, categoria_cnh = ?, cnh_validade = ?, rfid_tag = ?,
-          tag_rfid = ?, telefone = ?, departamento_id = ?,
-          foto_url = CASE WHEN ? = 1 THEN ? ELSE foto_url END
-        WHERE id = ?;
-      `;
-      const res = await this.executeD1Http(sql, [
-        nome, nome, cpf, cnhNumero, cnhNumero, cnhCategoria, cnhCategoria,
-        cnhValidade, rfidTag, rfidTag, telefone, departamentoId,
-        dados.foto_url !== undefined ? 1 : 0,
-        dados.foto_url || null,
-        id
-      ]);
-      if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
-      }
+      const d1Action = async () => {
+        const sql = `
+          UPDATE motoristas SET 
+            nome = ?, nome_completo = ?, cpf = ?, cnh_numero = ?, cnh = ?,
+            cnh_categoria = ?, categoria_cnh = ?, cnh_validade = ?, rfid_tag = ?,
+            tag_rfid = ?, telefone = ?, departamento_id = ?,
+            foto_url = CASE WHEN ? = 1 THEN ? ELSE foto_url END
+          WHERE id = ?;
+        `;
+        const res = await this.executeD1Http(sql, [
+          nome, nome, cpf, cnhNumero, cnhNumero, cnhCategoria, cnhCategoria,
+          cnhValidade, rfidTag, rfidTag, telefone, departamentoId,
+          dados.foto_url !== undefined ? 1 : 0,
+          dados.foto_url || null,
+          id
+        ]);
+        if (!res.success) {
+          throw new Error(`Cloudflare D1: ${res.error}`);
+        }
+        return true;
+      };
+
+      const supabaseAction = async () => {
+        if (!isSupabaseConfigured || !supabase) return;
+        const updateSb: Record<string, any> = {};
+        if (dados.nome !== undefined) {
+          updateSb.nome = nome;
+          updateSb.nome_completo = nome;
+        }
+        if (dados.cpf !== undefined) updateSb.cpf = cpf;
+        if (dados.cnh_numero !== undefined || dados.cnh !== undefined) {
+          updateSb.cnh_numero = cnhNumero;
+          updateSb.cnh = cnhNumero;
+        }
+        if (dados.cnh_categoria !== undefined) updateSb.cnh_categoria = cnhCategoria;
+        if (dados.cnh_validade !== undefined) updateSb.cnh_validade = cnhValidade;
+        if (dados.rfid_tag !== undefined || dados.tag_rfid !== undefined) {
+          updateSb.rfid_tag = rfidTag;
+          updateSb.tag_rfid = rfidTag;
+        }
+        if (dados.telefone !== undefined) updateSb.telefone = telefone;
+        if (dados.departamento_id !== undefined) updateSb.departamento_id = departamentoId ? String(departamentoId) : null;
+        if (dados.foto_url !== undefined) updateSb.foto_url = dados.foto_url || null;
+        if (dados.status !== undefined) updateSb.status = dados.status;
+        if (dados.ativo !== undefined) updateSb.ativo = dados.ativo;
+
+        const { error } = await supabase.from('motoristas').update(updateSb).eq('id', String(id));
+        if (error) {
+          console.warn('[Supabase] Falha ao editar motorista:', error);
+        }
+      };
+
+      await dbRouter.executeWrite(d1Action, supabaseAction);
     }
     localDb.editarMotorista(id, dados);
     return true;
