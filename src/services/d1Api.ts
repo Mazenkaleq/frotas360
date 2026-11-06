@@ -40,6 +40,9 @@ import { telemetriaService } from './telemetriaService';
 import { dbRouter } from './fleetDatabaseRouter';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
+// Mapa de controle de contingência para modo Híbrido Automático (veiculo_id -> timestamp do último pacote 4G)
+const ultimosPacotes4GMap = new Map<string, number>();
+
 // Se estiver rodando nativo no Android (Capacitor), aponta sempre para a URL absoluta da Vercel de produção
 const isNativeApk = typeof Capacitor !== 'undefined' && (
   Capacitor.isNativePlatform() ||
@@ -2550,6 +2553,10 @@ export class D1ApiClient {
       const encerrado = localDb.encerrarSessaoViatura(sessaoId, dadosFinais);
       if (this.isConfigured) {
         try {
+          const distKmCalculada = dadosFinais.distancia_final_m !== undefined && dadosFinais.distancia_final_m !== null
+            ? Number((Number(dadosFinais.distancia_final_m) / 1000).toFixed(2))
+            : (dadosFinais.distancia_km ? Number(dadosFinais.distancia_km) : null);
+
           const sql = `
             UPDATE sessoes_viatura SET 
               status = 'finalizado',
@@ -2569,6 +2576,10 @@ export class D1ApiClient {
               rpm_maximo = COALESCE(?, rpm_maximo),
               tensao_bateria_min = COALESCE(?, tensao_bateria_min),
               trajeto_polilinha = COALESCE(?, trajeto_polilinha),
+              distancia_gps_m = COALESCE(?, distancia_gps_m),
+              distancia_obd_m = COALESCE(?, distancia_obd_m),
+              distancia_final_m = COALESCE(?, distancia_final_m),
+              qualidade_medicao = COALESCE(?, qualidade_medicao),
               expurgo_status = COALESCE(?, expurgo_status, 'consolidado')
             WHERE id = ? OR (veiculo_id = ? AND (status = 'ativo' OR status = 'em_andamento'));
           `;
@@ -2577,7 +2588,7 @@ export class D1ApiClient {
             dadosFinais.destino_lat || null,
             dadosFinais.destino_lng || null,
             dadosFinais.km_final || null,
-            dadosFinais.distancia_km || null,
+            distKmCalculada,
             dadosFinais.duracao_minutos || null,
             dadosFinais.consumo_medio_kml || null,
             dadosFinais.velocidade_maxima || null,
@@ -2588,6 +2599,10 @@ export class D1ApiClient {
             dadosFinais.rpm_maximo ?? null,
             dadosFinais.tensao_bateria_min ?? null,
             dadosFinais.trajeto_polilinha ?? null,
+            dadosFinais.distancia_gps_m !== undefined && dadosFinais.distancia_gps_m !== null ? Math.round(Number(dadosFinais.distancia_gps_m)) : null,
+            dadosFinais.distancia_obd_m !== undefined && dadosFinais.distancia_obd_m !== null ? Math.round(Number(dadosFinais.distancia_obd_m)) : null,
+            dadosFinais.distancia_final_m !== undefined && dadosFinais.distancia_final_m !== null ? Math.round(Number(dadosFinais.distancia_final_m)) : null,
+            dadosFinais.qualidade_medicao || null,
             dadosFinais.expurgo_status ?? 'consolidado',
             sessaoId,
             dadosFinais.veiculo_id ? String(dadosFinais.veiculo_id) : (encerrado?.veiculo_id ? String(encerrado.veiculo_id) : null)
@@ -2606,6 +2621,10 @@ export class D1ApiClient {
       const duracaoTotalSegundos = dadosFinais.duracao_minutos ? Math.round(Number(dadosFinais.duracao_minutos) * 60) : 0;
       const tempoMovimentoSegundos = Math.max(0, duracaoTotalSegundos - tempoParadoSegundos);
 
+      const distKmCalculada = dadosFinais.distancia_final_m !== undefined && dadosFinais.distancia_final_m !== null
+        ? Number((Number(dadosFinais.distancia_final_m) / 1000).toFixed(2))
+        : (dadosFinais.distancia_km ? Number(dadosFinais.distancia_km) : null);
+
       await supabase.from('sessoes_viatura').update({
         status: 'finalizado',
         status_sessao: 'encerrada',
@@ -2616,8 +2635,8 @@ export class D1ApiClient {
         destino_lng: dadosFinais.destino_lng || null,
         km_final: dadosFinais.km_final || null,
         hodometro_final: dadosFinais.km_final || null,
-        distancia_km: dadosFinais.distancia_km || null,
-        distancia_total_km: dadosFinais.distancia_km || null,
+        distancia_km: distKmCalculada,
+        distancia_total_km: distKmCalculada,
         duracao_minutos: dadosFinais.duracao_minutos || null,
         tempo_movimento_segundos: tempoMovimentoSegundos,
         tempo_parado_segundos: tempoParadoSegundos,
@@ -2627,7 +2646,11 @@ export class D1ApiClient {
         temp_motor_max: dadosFinais.temp_motor_max ?? null,
         rpm_maximo: dadosFinais.rpm_maximo ?? null,
         tensao_bateria_min: dadosFinais.tensao_bateria_min ?? null,
-        trajeto_polilinha: dadosFinais.trajeto_polilinha ?? null
+        trajeto_polilinha: dadosFinais.trajeto_polilinha ?? null,
+        distancia_gps_m: dadosFinais.distancia_gps_m !== undefined && dadosFinais.distancia_gps_m !== null ? Math.round(Number(dadosFinais.distancia_gps_m)) : null,
+        distancia_obd_m: dadosFinais.distancia_obd_m !== undefined && dadosFinais.distancia_obd_m !== null ? Math.round(Number(dadosFinais.distancia_obd_m)) : null,
+        distancia_final_m: dadosFinais.distancia_final_m !== undefined && dadosFinais.distancia_final_m !== null ? Math.round(Number(dadosFinais.distancia_final_m)) : null,
+        qualidade_medicao: dadosFinais.qualidade_medicao || null
       }).eq('id', String(sessaoId));
     };
 
@@ -3890,14 +3913,36 @@ export class D1ApiClient {
     tensao_bateria?: number;
     nivel_combustivel?: number;
     odometro_km?: number | null;
+    odometro_hardware?: number | null;
+    distancia_obd_m?: number | null;
+    tipo_hardware?: 'celular' | 'obd_bluetooth' | 'obd_4g' | 'hibrido' | string;
     dados_extras_json?: string | Record<string, any> | null;
     evento_tipo?: string;
   }): Promise<boolean> {
     const pontoId = `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
+    const veicIdStr = String(dados.veiculo_id);
+    const agora = Date.now();
+    const isOrigem4G = dados.tipo_hardware === 'obd_4g' || (dados.dispositivo_id && String(dados.dispositivo_id).startsWith('disp-4g'));
+
+    // Registro de telemetria 4G e contingência no modo Híbrido Automático
+    if (isOrigem4G) {
+      ultimosPacotes4GMap.set(veicIdStr, agora);
+    } else {
+      // Pacote originado do celular: no modo Híbrido, se recebemos sinal do 4G nos últimos 60s, prioriza o 4G
+      const ultimoSinal4G = ultimosPacotes4GMap.get(veicIdStr) || 0;
+      const veiculoCache = localDb.getVeiculos().find(v => String(v.id) === veicIdStr);
+      const isModoHibrido = veiculoCache?.tipo_fonte_rastreamento === 'hibrido';
+
+      if (isModoHibrido && (agora - ultimoSinal4G) < 60000) {
+        console.log(`[FusaoHibrida] Pacote do celular descartado para a viatura ${veicIdStr}: 4G ativo há ${(agora - ultimoSinal4G) / 1000}s`);
+        return true;
+      }
+    }
+
     const payload = {
       action: 'enviarTelemetriaPosicao',
       ponto_id: pontoId,
-      veiculo_id: String(dados.veiculo_id),
+      veiculo_id: veicIdStr,
       tenant_id: dados.tenant_id ? String(dados.tenant_id) : 'tenant-pmcv',
       dispositivo_id: dados.dispositivo_id || dados.device_uuid || 'app-condutor-apk',
       device_uuid: dados.device_uuid || 'app-condutor-apk',
@@ -3915,6 +3960,9 @@ export class D1ApiClient {
       tensao_bateria: dados.tensao_bateria ? Number(dados.tensao_bateria) : null,
       nivel_combustivel: dados.nivel_combustivel ? Number(dados.nivel_combustivel) : null,
       odometro_km: dados.odometro_km !== undefined && dados.odometro_km !== null ? Number(Number(dados.odometro_km).toFixed(2)) : null,
+      odometro_hardware: dados.odometro_hardware !== undefined && dados.odometro_hardware !== null ? Number(dados.odometro_hardware) : null,
+      distancia_obd_m: dados.distancia_obd_m !== undefined && dados.distancia_obd_m !== null ? Number(dados.distancia_obd_m) : null,
+      tipo_hardware: dados.tipo_hardware || (isOrigem4G ? 'obd_4g' : 'celular'),
       dados_extras_json: dados.dados_extras_json
         ? (typeof dados.dados_extras_json === 'string' ? dados.dados_extras_json : JSON.stringify(dados.dados_extras_json))
         : null,
@@ -3993,6 +4041,17 @@ export class D1ApiClient {
     motoristaId?: string | number | null,
     dadosFinais?: Partial<SessaoViatura>
   ): Promise<boolean> {
+    const sAtiva = localDb.getSessaoAtivaVeiculo(veiculoId);
+    const targetSessaoId = dadosFinais?.id || sAtiva?.id;
+
+    // Se houver dados de fechamento e uma sessão identificada, consolida nos dois bancos via encerrarSessaoViatura
+    if (targetSessaoId && dadosFinais) {
+      await this.encerrarSessaoViatura(targetSessaoId, {
+        ...dadosFinais,
+        veiculo_id: veiculoId
+      }).catch(err => console.warn('[D1 API] Falha na persistência dual ao encerrar sessão:', err));
+    }
+
     try {
       await fetch(D1_ENDPOINT, {
         method: 'POST',
@@ -4000,7 +4059,7 @@ export class D1ApiClient {
         body: JSON.stringify({
           action: 'encerrarTurnoCondutor',
           veiculo_id: String(veiculoId),
-          sessao_id: dadosFinais?.id,
+          sessao_id: targetSessaoId,
           ...dadosFinais
         })
       });
@@ -4009,7 +4068,6 @@ export class D1ApiClient {
     }
 
     localDb.finalizarTurno(veiculoId);
-    const sAtiva = localDb.getSessaoAtivaVeiculo(veiculoId);
     if (sAtiva) {
       localDb.encerrarSessaoViatura(sAtiva.id, {
         ...dadosFinais,

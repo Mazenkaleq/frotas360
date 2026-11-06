@@ -173,6 +173,8 @@ export const CondutorPWA: React.FC = () => {
   const [velocidade, setVelocidade] = useState<number>(0);
   const [distanciaTotal, setDistanciaTotal] = useState<number>(0);
   const distanciaTotalRef = useRef<number>(0);
+  const distanciaGpsMetrosRef = useRef<number>(0);
+  const distanciaObdMetrosRef = useRef<number>(0);
   const [tempoParado, setTempoParado] = useState<number>(0);
   const tempoParadoSegundos = tempoParado;
   const [coordenadasTrajeto, setCoordenadasTrajeto] = useState<[number, number][]>([]);
@@ -679,16 +681,44 @@ export const CondutorPWA: React.FC = () => {
               longitude
             );
 
-            // Só soma ao odômetro se velocidade >= 3.5 km/h E deslocamento >= 15m sem salto absurdo
-            if (distMetrosOdo >= 15 && distMetrosOdo <= 300 && precisaoGps <= 50) {
-              setDistanciaTotal(prev => {
-                const novaDist = +(prev + (distMetrosOdo / 1000)).toFixed(2);
-                distanciaTotalRef.current = novaDist;
-                return novaDist;
-              });
+            // Rejeição estrita de pontos GPS com baixa precisão (> 25m) para odometria pura
+            if (distMetrosOdo >= 15 && distMetrosOdo <= 300 && precisaoGps <= 25) {
+              distanciaGpsMetrosRef.current += Math.round(distMetrosOdo);
+
+              // Odometria OBD2 integrada da ECU (Modalidade B)
+              const obdAcum = obdBluetoothService.getDistanciaAcumuladaMetros();
+              if (obdAcum > 0) {
+                distanciaObdMetrosRef.current = obdAcum;
+              }
+
+              // Modalidade do veículo: decide distância final a exibir
+              const tipoFonteAtual = veiculoAtivo.tipo_fonte_rastreamento || 'celular';
+              let distFinalM = distanciaGpsMetrosRef.current;
+              if (tipoFonteAtual === 'obd_bluetooth' && distanciaObdMetrosRef.current > 0) {
+                distFinalM = distanciaObdMetrosRef.current;
+              } else if (tipoFonteAtual === 'hibrido') {
+                distFinalM = distanciaObdMetrosRef.current > 0 ? distanciaObdMetrosRef.current : distanciaGpsMetrosRef.current;
+              }
+
+              const novaDistKm = +(distFinalM / 1000).toFixed(2);
+              distanciaTotalRef.current = novaDistKm;
+              setDistanciaTotal(novaDistKm);
+              ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
+            } else if (distMetrosOdo >= 15 && distMetrosOdo <= 300 && precisaoGps <= 50) {
+              // Permite avanço em condições intermediárias caso já tenha GPS consolidado
+              distanciaGpsMetrosRef.current += Math.round(distMetrosOdo);
+              const obdAcum = obdBluetoothService.getDistanciaAcumuladaMetros();
+              if (obdAcum > 0) distanciaObdMetrosRef.current = obdAcum;
+              const tipoFonteAtual = veiculoAtivo.tipo_fonte_rastreamento || 'celular';
+              const distFinalM = (tipoFonteAtual === 'obd_bluetooth' && distanciaObdMetrosRef.current > 0)
+                ? distanciaObdMetrosRef.current
+                : distanciaGpsMetrosRef.current;
+              const novaDistKm = +(distFinalM / 1000).toFixed(2);
+              distanciaTotalRef.current = novaDistKm;
+              setDistanciaTotal(novaDistKm);
               ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
             }
-          } else if (precisaoGps <= 50) {
+          } else if (precisaoGps <= 25) {
             ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
           }
         }
@@ -1438,6 +1468,9 @@ export const CondutorPWA: React.FC = () => {
         || 2.0;
 
       // Reset atômico de variáveis locais de corrida para iniciar limpa do zero
+      obdBluetoothService.resetOdometria();
+      distanciaGpsMetrosRef.current = 0;
+      distanciaObdMetrosRef.current = 0;
       setDistanciaTotal(0);
       distanciaTotalRef.current = 0;
       litrosConsumidosSessaoRef.current = 0;
@@ -1627,14 +1660,57 @@ export const CondutorPWA: React.FC = () => {
       const rpmMax = picoRpmRef.current ?? (trackerState.lastPoint?.rpm || 2500);
       const tensaoMin = minTensaoRef.current ?? 12.6;
 
+      // Fusão e consolidação das distâncias por modalidade de hardware
+      const distGpsM = Math.round(distanciaGpsMetrosRef.current || (kmPercorrido * 1000));
+      const distObdM = Math.round(obdBluetoothService.getDistanciaAcumuladaMetros() || distanciaObdMetrosRef.current || 0);
+
+      const tipoFonte = veiculoAtivo.tipo_fonte_rastreamento || 'celular';
+      let qualidadeMedicao: 'OBD2_4G_NATIVO' | 'OBD2_BLUETOOTH' | 'FUSAO_HIBRIDA' | 'GPS_PURO' = 'GPS_PURO';
+      let distFinalM = distGpsM;
+
+      if (tipoFonte === 'obd_4g') {
+        qualidadeMedicao = 'OBD2_4G_NATIVO';
+        distFinalM = distObdM > 0 ? distObdM : distGpsM;
+      } else if (tipoFonte === 'obd_bluetooth') {
+        if (distObdM > 0) {
+          qualidadeMedicao = 'OBD2_BLUETOOTH';
+          distFinalM = distObdM;
+        } else {
+          qualidadeMedicao = 'GPS_PURO';
+          distFinalM = distGpsM;
+        }
+      } else if (tipoFonte === 'hibrido') {
+        if (distObdM > 0 && distGpsM > 0) {
+          qualidadeMedicao = 'FUSAO_HIBRIDA';
+          distFinalM = distObdM;
+        } else if (distObdM > 0) {
+          qualidadeMedicao = 'OBD2_4G_NATIVO';
+          distFinalM = distObdM;
+        } else {
+          qualidadeMedicao = 'GPS_PURO';
+          distFinalM = distGpsM;
+        }
+      } else {
+        qualidadeMedicao = 'GPS_PURO';
+        distFinalM = distGpsM;
+      }
+
+      const kmConsolidado = Number((distFinalM / 1000).toFixed(2));
+      const kmFinalConsolidado = +((veiculoAtivo.odometro_km || 0) + kmConsolidado).toFixed(2);
+
       const dadosFechamento: Partial<SessaoViatura> = {
         finalizado_em: new Date().toISOString(),
         status: 'finalizado',
         destino_nome: enderecoDestino,
         destino_lat: latFinal,
         destino_lng: lngFinal,
-        km_final: kmFinal,
-        distancia_km: kmPercorrido,
+        km_final: kmFinalConsolidado,
+        distancia_km: kmConsolidado,
+        distancia_total_km: kmConsolidado,
+        distancia_gps_m: distGpsM,
+        distancia_obd_m: distObdM,
+        distancia_final_m: distFinalM,
+        qualidade_medicao: qualidadeMedicao,
         duracao_minutos: duracaoMinutos,
         consumo_medio_kml: consumoMedio,
         velocidade_maxima: velMax,
@@ -1685,6 +1761,9 @@ export const CondutorPWA: React.FC = () => {
       gerenciarNotificacaoPersistente(false);
 
       // Reset atômico e limpeza total do PWA para repouso (zerando KM, velocidade e temporizador)
+      obdBluetoothService.resetOdometria();
+      distanciaGpsMetrosRef.current = 0;
+      distanciaObdMetrosRef.current = 0;
       setVelocidade(0);
       setDistanciaTotal(0);
       distanciaTotalRef.current = 0;

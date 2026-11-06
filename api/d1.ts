@@ -264,6 +264,10 @@ export default async function handler(req: Request) {
         destino_lng,
         km_final,
         distancia_km,
+        distancia_gps_m,
+        distancia_obd_m,
+        distancia_final_m,
+        qualidade_medicao,
         duracao_minutos,
         consumo_medio_kml,
         velocidade_maxima,
@@ -291,6 +295,10 @@ export default async function handler(req: Request) {
       `;
       const paramsVeiculo = [String(veiculo_id)];
 
+      const distKmCalculada = distancia_final_m !== undefined && distancia_final_m !== null
+        ? Number((Number(distancia_final_m) / 1000).toFixed(2))
+        : (distancia_km ? Number(distancia_km) : null);
+
       const sqlSessao = `
         UPDATE sessoes_viatura SET
           finalizado_em = datetime('now'),
@@ -307,15 +315,19 @@ export default async function handler(req: Request) {
           rpm_maximo = COALESCE(?, rpm_maximo),
           tensao_bateria_min = COALESCE(?, tensao_bateria_min),
           trajeto_polilinha = COALESCE(?, trajeto_polilinha),
+          distancia_gps_m = COALESCE(?, distancia_gps_m),
+          distancia_obd_m = COALESCE(?, distancia_obd_m),
+          distancia_final_m = COALESCE(?, distancia_final_m),
+          qualidade_medicao = COALESCE(?, qualidade_medicao),
           expurgo_status = 'consolidado'
-        WHERE (id = ? OR (veiculo_id = ? AND status = 'ativo'));
+        WHERE (id = ? OR (veiculo_id = ? AND (status = 'ativo' OR status = 'em_andamento')));
       `;
       const paramsSessao = [
         destino_nome || null,
         destino_lat ? Number(destino_lat) : null,
         destino_lng ? Number(destino_lng) : null,
         km_final ? Number(km_final) : null,
-        distancia_km ? Number(distancia_km) : null,
+        distKmCalculada,
         duracao_minutos ? Number(duracao_minutos) : null,
         consumo_medio_kml ? Number(consumo_medio_kml) : null,
         velocidade_maxima ? Number(velocidade_maxima) : null,
@@ -323,6 +335,10 @@ export default async function handler(req: Request) {
         rpm_maximo ? Number(rpm_maximo) : null,
         tensao_bateria_min ? Number(tensao_bateria_min) : null,
         trajeto_polilinha || null,
+        distancia_gps_m !== undefined && distancia_gps_m !== null ? Math.round(Number(distancia_gps_m)) : null,
+        distancia_obd_m !== undefined && distancia_obd_m !== null ? Math.round(Number(distancia_obd_m)) : null,
+        distancia_final_m !== undefined && distancia_final_m !== null ? Math.round(Number(distancia_final_m)) : null,
+        qualidade_medicao || null,
         sessao_id ? String(sessao_id) : '---',
         String(veiculo_id)
       ];

@@ -23,6 +23,7 @@ export interface ObdTelemetria {
   tensaoBateria: number;
   maf: number;
   nivelCombustivel: number;
+  distanciaAcumuladaMetros: number;
   status: 'desconectado' | 'conectando' | 'conectado_bluetooth' | 'emulado';
   conectado?: boolean;
   dispositivoNome: string | null;
@@ -66,6 +67,8 @@ class ObdBluetoothService {
   private ultimoPacoteRecebidoTime: number = Date.now();
   private tentativasReconexaoLoop: number = 0;
   private desconexaoAgendadaTimer: any = null;
+  private ultimoTimestampVelocidade: number = 0;
+  private distanciaAcumuladaMetros: number = 0;
 
   private telemetria: ObdTelemetria = {
     rpm: 0,
@@ -74,6 +77,7 @@ class ObdBluetoothService {
     tensaoBateria: 0,
     maf: 0,
     nivelCombustivel: 0,
+    distanciaAcumuladaMetros: 0,
     status: 'desconectado',
     conectado: false,
     dispositivoNome: null,
@@ -1045,7 +1049,18 @@ class ObdBluetoothService {
     if (matchVel) {
       const vel = parseInt(matchVel[1], 16);
       if (!isNaN(vel) && vel >= 0 && vel <= 255) {
+        const agora = Date.now();
+        if (this.ultimoTimestampVelocidade > 0 && agora > this.ultimoTimestampVelocidade) {
+          const deltaTSegundos = Math.min(5.0, (agora - this.ultimoTimestampVelocidade) / 1000);
+          // Integração numérica da velocidade da roda (PID 010D) em metros inteiros: Δs = (v / 3.6) * Δt
+          if (vel > 0) {
+            const deltaMetros = Math.round((vel / 3.6) * deltaTSegundos);
+            this.distanciaAcumuladaMetros += deltaMetros;
+          }
+        }
+        this.ultimoTimestampVelocidade = agora;
         this.telemetria.velocidade = vel;
+        this.telemetria.distanciaAcumuladaMetros = this.distanciaAcumuladaMetros;
         this.notify();
       }
     }
@@ -1102,12 +1117,46 @@ class ObdBluetoothService {
   public atualizarPidsReais(dados: Partial<ObdTelemetria>): void {
     if (!this.isConnected) return;
     if (typeof dados.rpm === 'number') this.telemetria.rpm = Math.max(0, dados.rpm);
-    if (typeof dados.velocidade === 'number') this.telemetria.velocidade = Math.max(0, dados.velocidade);
+    if (typeof dados.velocidade === 'number') {
+      const vel = Math.max(0, dados.velocidade);
+      const agora = Date.now();
+      if (this.ultimoTimestampVelocidade > 0 && agora > this.ultimoTimestampVelocidade) {
+        const deltaTSegundos = Math.min(5.0, (agora - this.ultimoTimestampVelocidade) / 1000);
+        if (vel > 0) {
+          const deltaMetros = Math.round((vel / 3.6) * deltaTSegundos);
+          this.distanciaAcumuladaMetros += deltaMetros;
+        }
+      }
+      this.ultimoTimestampVelocidade = agora;
+      this.telemetria.velocidade = vel;
+      this.telemetria.distanciaAcumuladaMetros = this.distanciaAcumuladaMetros;
+    }
+    if (typeof dados.distanciaAcumuladaMetros === 'number') {
+      this.distanciaAcumuladaMetros = Math.max(0, dados.distanciaAcumuladaMetros);
+      this.telemetria.distanciaAcumuladaMetros = this.distanciaAcumuladaMetros;
+    }
     if (typeof dados.temperaturaMotor === 'number') this.telemetria.temperaturaMotor = dados.temperaturaMotor;
     if (typeof dados.tensaoBateria === 'number') this.telemetria.tensaoBateria = dados.tensaoBateria;
     if (typeof dados.maf === 'number') this.telemetria.maf = dados.maf;
     if (typeof dados.nivelCombustivel === 'number') this.telemetria.nivelCombustivel = dados.nivelCombustivel;
     this.notify();
+  }
+
+  /**
+   * Reseta a odometria integrada acumulada da ECU (início de nova corrida/sessão)
+   */
+  public resetOdometria(): void {
+    this.distanciaAcumuladaMetros = 0;
+    this.ultimoTimestampVelocidade = Date.now();
+    this.telemetria.distanciaAcumuladaMetros = 0;
+    this.notify();
+  }
+
+  /**
+   * Obtém a distância acumulada integrada via ECU em metros
+   */
+  public getDistanciaAcumuladaMetros(): number {
+    return Math.round(this.distanciaAcumuladaMetros || 0);
   }
 
   public desconectar(): void {
@@ -1152,6 +1201,7 @@ class ObdBluetoothService {
       tensaoBateria: 0,
       maf: 0,
       nivelCombustivel: 0,
+      distanciaAcumuladaMetros: 0,
       status: 'desconectado',
       conectado: false,
       dispositivoNome: null,

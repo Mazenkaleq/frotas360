@@ -45,6 +45,8 @@ export type TipoFonteRastreamento = 'celular' | 'obd_bluetooth' | 'obd_4g' | 'ob
 
 export type FonteDadoPosicao = 'celular' | 'obd_bluetooth' | 'obd_4g' | 'obd2' | 'simulacao';
 
+export type QualidadeMedicaoOdometria = 'OBD2_4G_NATIVO' | 'OBD2_BLUETOOTH' | 'FUSAO_HIBRIDA' | 'GPS_PURO' | 'PADRAO_GPS';
+
 export type ProtocoloRastreador = 
   | 'gt06' 
   | 'h02' 
@@ -343,6 +345,11 @@ export interface SessaoViatura {
   km_final?: number;
   hodometro_final?: number;
   distancia_km?: number;
+  distancia_total_km?: number;
+  distancia_gps_m?: number;
+  distancia_obd_m?: number;
+  distancia_final_m?: number;
+  qualidade_medicao?: QualidadeMedicaoOdometria | string;
   duracao_minutos?: number;
   consumo_medio_kml?: number;
   velocidade_maxima?: number;

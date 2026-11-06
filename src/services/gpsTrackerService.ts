@@ -393,15 +393,28 @@ class GpsTrackerService {
     }
 
     const obdCheck = obdBluetoothService.getTelemetria();
-    const velObdCheck = (obdCheck.status === 'conectado_bluetooth' && obdCheck.velocidade > 0) ? obdCheck.velocidade : 0;
+    const isObdConectado = (obdCheck.status === 'conectado_bluetooth' || obdCheck.status === 'emulado');
+    const velObdCheck = isObdConectado ? (obdCheck.velocidade || 0) : 0;
 
     // Prioridade Absoluta: Sensor OBD2 da ECU (PID 010D) sobre o GPS
-    let velocidadeKmH = velObdCheck > 0 ? Math.round(velObdCheck) : Math.round(velocidadeGpsTratada);
+    // Se o OBD2 indicar 0 km/h com o veículo parado, trava oscilações e ruídos cinemáticos do GPS
+    let velocidadeKmH = isObdConectado
+      ? Math.round(velObdCheck)
+      : Math.round(velocidadeGpsTratada);
+
+    // Trava de oscilações de GPS: se o leitor OBD2 reportar velocidade 0 km/h,
+    // o veículo está comprovadamente estacionado, forçando velocidade 0 e bloqueando falso avanço
+    if (isObdConectado && velObdCheck === 0) {
+      velocidadeKmH = 0;
+    }
 
     let distFromLastMove = 0;
     if (this.lastMovementLat !== null && this.lastMovementLng !== null) {
       distFromLastMove = calcularDistanciaMetros(this.lastMovementLat, this.lastMovementLng, currentLat, currentLng);
-      if (distFromLastMove >= 15 && velocidadeKmH >= 4) {
+      // Trava oscilação do GPS: se OBD2 estiver conectado indicando 0 km/h, distFromLastMove é forçada a 0
+      if (isObdConectado && velObdCheck === 0) {
+        distFromLastMove = 0;
+      } else if (distFromLastMove >= 15 && velocidadeKmH >= 4) {
         this.lastMovementTime = now;
         this.lastMovementLat = currentLat;
         this.lastMovementLng = currentLng;

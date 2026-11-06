@@ -193,6 +193,10 @@ function normalizarRegistro(tabela, row, contexto = {}) {
         encerrado_em: r.finalizado_em || (r.status === 'finalizado' ? (r.criado_em || new Date().toISOString()) : null),
         hodometro_final: r.km_final ? Number(r.km_final) : null,
         distancia_total_km: r.distancia_km ? Number(r.distancia_km) : null,
+        distancia_gps_m: r.distancia_gps_m !== null && r.distancia_gps_m !== undefined ? Math.round(Number(r.distancia_gps_m)) : null,
+        distancia_obd_m: r.distancia_obd_m !== null && r.distancia_obd_m !== undefined ? Math.round(Number(r.distancia_obd_m)) : null,
+        distancia_final_m: r.distancia_final_m !== null && r.distancia_final_m !== undefined ? Math.round(Number(r.distancia_final_m)) : null,
+        qualidade_medicao: r.qualidade_medicao || null,
         tempo_movimento_segundos: r.duracao_minutos ? Math.round(Number(r.duracao_minutos) * 60) : 0,
         tempo_parado_segundos: r.tempo_parado_minutos ? Math.round(Number(r.tempo_parado_minutos) * 60) : 0
       };
