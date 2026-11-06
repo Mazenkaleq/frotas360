@@ -339,7 +339,9 @@ export interface SessaoViatura {
   destino_lat?: number;
   destino_lng?: number;
   km_inicial?: number;
+  hodometro_inicial?: number;
   km_final?: number;
+  hodometro_final?: number;
   distancia_km?: number;
   duracao_minutos?: number;
   consumo_medio_kml?: number;

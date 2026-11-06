@@ -2452,7 +2452,7 @@ export class D1ApiClient {
             SELECT s.id, s.motorista_id, m.nome AS motorista_nome, s.iniciado_em
             FROM sessoes_viatura s
             LEFT JOIN motoristas m ON m.id = s.motorista_id
-            WHERE s.veiculo_id = ? AND s.status = 'ativo'
+            WHERE s.veiculo_id = ? AND (s.status = 'ativo' OR s.status = 'em_andamento')
             LIMIT 1;
           `;
           const resCheck = await this.executeD1Http(sqlCheck, [String(sessao.veiculo_id)]);
@@ -2465,7 +2465,7 @@ export class D1ApiClient {
           }
 
           await this.executeD1Http(
-            `UPDATE sessoes_viatura SET status = 'finalizado', finalizado_em = datetime('now') WHERE (motorista_id = ? OR veiculo_id = ?) AND status = 'ativo';`,
+            `UPDATE sessoes_viatura SET status = 'finalizado', finalizado_em = datetime('now') WHERE (motorista_id = ? OR veiculo_id = ?) AND (status = 'ativo' OR status = 'em_andamento');`,
             [sessao.motorista_id, sessao.veiculo_id]
           );
           const sql = `
@@ -2499,20 +2499,23 @@ export class D1ApiClient {
 
     const supabaseAction = async () => {
       if (!isSupabaseConfigured || !supabase) return;
-      await supabase.from('sessoes_viatura').upsert([{
-        id: String(sessao.id),
-        tenant_id: String(sessao.tenant_id || 'tenant-pmcv'),
-        veiculo_id: String(sessao.veiculo_id),
-        motorista_id: sessao.motorista_id ? String(sessao.motorista_id) : null,
-        device_uuid: sessao.device_uuid || 'PWA-CONDUTOR',
-        origem_nome: sessao.origem_nome || null,
-        origem_lat: sessao.origem_lat || null,
-        origem_lng: sessao.origem_lng || null,
-        km_inicial: sessao.km_inicial || 0,
-        status: 'ativo',
-        status_sessao: 'em_andamento',
-        iniciado_em: sessao.iniciado_em || new Date().toISOString()
-      }]);
+      try {
+        const payloadSupabase = {
+          id: String(sessao.id),
+          tenant_id: String(sessao.tenant_id || 'tenants-cv-mt'),
+          veiculo_id: String(sessao.veiculo_id),
+          motorista_id: sessao.motorista_id ? String(sessao.motorista_id) : null,
+          iniciado_em: sessao.iniciado_em || new Date().toISOString(),
+          status_sessao: 'em_andamento',
+          hodometro_inicial: Number(sessao.hodometro_inicial || sessao.km_inicial || 0)
+        };
+        const { error } = await supabase.from('sessoes_viatura').upsert([payloadSupabase], { onConflict: 'id' });
+        if (error) {
+          console.warn('[Supabase] Erro ao gravar sessão de viatura:', error);
+        }
+      } catch (err) {
+        console.warn('[Supabase] Exceção ao gravar sessão de viatura:', err);
+      }
     };
 
     return await dbRouter.executeWrite(d1Action, supabaseAction);
@@ -2525,7 +2528,7 @@ export class D1ApiClient {
         const sqlSessao = `
           UPDATE sessoes_viatura 
           SET status = 'finalizado', finalizado_em = datetime('now'), paradas_json = ? 
-          WHERE veiculo_id = ? AND status = 'ativo';
+          WHERE veiculo_id = ? AND (status = 'ativo' OR status = 'em_andamento');
         `;
         const sqlVeiculo = `
           UPDATE veiculos 
@@ -2567,7 +2570,7 @@ export class D1ApiClient {
               tensao_bateria_min = COALESCE(?, tensao_bateria_min),
               trajeto_polilinha = COALESCE(?, trajeto_polilinha),
               expurgo_status = COALESCE(?, expurgo_status, 'consolidado')
-            WHERE id = ? OR (veiculo_id = ? AND status = 'ativo');
+            WHERE id = ? OR (veiculo_id = ? AND (status = 'ativo' OR status = 'em_andamento'));
           `;
           await this.executeD1Http(sql, [
             dadosFinais.destino_nome || null,
@@ -2634,7 +2637,7 @@ export class D1ApiClient {
   public async getSessaoAtivaMotorista(motoristaId: string | number): Promise<SessaoViatura | null> {
     if (this.isConfigured) {
       try {
-        const sql = `SELECT * FROM sessoes_viatura WHERE motorista_id = ? AND status = 'ativo' ORDER BY iniciado_em DESC LIMIT 1;`;
+        const sql = `SELECT * FROM sessoes_viatura WHERE motorista_id = ? AND (status = 'ativo' OR status = 'em_andamento') ORDER BY iniciado_em DESC LIMIT 1;`;
         const res = await this.executeD1Http<SessaoViatura>(sql, [motoristaId]);
         if (res.success && res.results && res.results.length > 0) {
           return res.results[0];
@@ -2649,7 +2652,7 @@ export class D1ApiClient {
   public async getSessaoAtivaVeiculo(veiculoId: string | number): Promise<SessaoViatura | null> {
     if (this.isConfigured) {
       try {
-        const sql = `SELECT * FROM sessoes_viatura WHERE veiculo_id = ? AND status = 'ativo' ORDER BY iniciado_em DESC LIMIT 1;`;
+        const sql = `SELECT * FROM sessoes_viatura WHERE veiculo_id = ? AND (status = 'ativo' OR status = 'em_andamento') ORDER BY iniciado_em DESC LIMIT 1;`;
         const res = await this.executeD1Http<SessaoViatura>(sql, [veiculoId]);
         if (res.success && res.results && res.results.length > 0) {
           return res.results[0];
@@ -2768,8 +2771,8 @@ export class D1ApiClient {
     if (this.isConfigured) {
       try {
         const sql = tid 
-          ? `SELECT * FROM sessoes_viatura WHERE status = 'ativo' AND tenant_id = ? ORDER BY iniciado_em DESC;`
-          : `SELECT * FROM sessoes_viatura WHERE status = 'ativo' ORDER BY iniciado_em DESC;`;
+          ? `SELECT * FROM sessoes_viatura WHERE (status = 'ativo' OR status = 'em_andamento') AND tenant_id = ? ORDER BY iniciado_em DESC;`
+          : `SELECT * FROM sessoes_viatura WHERE (status = 'ativo' OR status = 'em_andamento') ORDER BY iniciado_em DESC;`;
         const params = tid ? [tid] : [];
         const res = await this.executeD1Http<SessaoViatura>(sql, params);
         if (res.success && res.results) {
@@ -3926,6 +3929,8 @@ export class D1ApiClient {
           body: JSON.stringify(payload)
         });
 
+        console.log('[D1Telemetria] Enviando ponto:', pontoId, 'Status D1:', res?.status);
+
         const data = await res.json().catch(() => null);
         if (res.ok && data?.success) {
           localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
@@ -3941,19 +3946,40 @@ export class D1ApiClient {
 
     const supabaseAction = async () => {
       if (!isSupabaseConfigured || !supabase) return;
-      await supabase.from('historico_posicoes').insert([{
-        tenant_id: payload.tenant_id,
-        sessao_id: payload.sessao_id || null,
-        veiculo_id: payload.veiculo_id,
-        latitude: payload.latitude,
-        longitude: payload.longitude,
-        velocidade: payload.velocidade ?? 0,
-        rpm: payload.rpm ?? 0,
-        tensao_bateria: payload.tensao_bateria ?? 0,
-        temperatura_motor: payload.temperatura_motor ?? null,
-        ignicao: payload.ignicao === 1,
-        evento_tipo: payload.evento_tipo || 'TRACKING'
-      }]);
+      try {
+        let sessaoIdValida: string | null = null;
+        if (payload.sessao_id) {
+          const { data: sessaoExistente } = await supabase
+            .from('sessoes_viatura')
+            .select('id')
+            .eq('id', String(payload.sessao_id))
+            .maybeSingle();
+
+          if (sessaoExistente?.id) {
+            sessaoIdValida = String(sessaoExistente.id);
+          }
+        }
+
+        const { error } = await supabase.from('historico_posicoes').insert([{
+          tenant_id: String(payload.tenant_id || 'tenants-cv-mt'),
+          sessao_id: sessaoIdValida,
+          veiculo_id: String(payload.veiculo_id),
+          latitude: Number(payload.latitude),
+          longitude: Number(payload.longitude),
+          velocidade: Number(payload.velocidade || 0),
+          rpm: Number(payload.rpm || 0),
+          tensao_bateria: Number(payload.tensao_bateria || 0),
+          temperatura_motor: payload.temperatura_motor ? Number(payload.temperatura_motor) : null,
+          ignicao: Boolean(payload.ignicao),
+          evento_tipo: payload.evento_tipo || 'TRACKING'
+        }]);
+
+        if (error) {
+          console.warn('[SupabaseTelemetria] Erro ao inserir no historico_posicoes:', error);
+        }
+      } catch (err) {
+        console.warn('[SupabaseTelemetria] Exceção ao gravar telemetria:', err);
+      }
     };
 
     return await dbRouter.executeWrite(d1Action, supabaseAction);
