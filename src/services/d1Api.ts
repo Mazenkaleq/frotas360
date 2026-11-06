@@ -1469,92 +1469,176 @@ export class D1ApiClient {
 
   public async getVeiculos(departamentoId?: string | number | null, tenantId?: string | number): Promise<Veiculo[]> {
     const tid = tenantId || this.getTenantAtivoId();
-    if (this.isConfigured) {
-      try {
-        let sql = 'SELECT * FROM veiculos WHERE tenant_id = ?';
-        const params: any[] = [tid];
-        if (departamentoId) {
-          sql += ' AND departamento_id = ?';
-          params.push(departamentoId);
+
+    const d1Query = async (): Promise<Veiculo[]> => {
+      if (this.isConfigured) {
+        try {
+          let sql = 'SELECT * FROM veiculos WHERE tenant_id = ?';
+          const params: any[] = [tid];
+          if (departamentoId) {
+            sql += ' AND departamento_id = ?';
+            params.push(departamentoId);
+          }
+          sql += ' ORDER BY criado_em DESC;';
+
+          const res = await this.executeD1Http<any>(sql, params);
+          if (res.success) {
+            const rawVeics = res.results || [];
+            const [deps, mots, disps] = await Promise.all([
+              this.getDepartamentos(tid),
+              this.getMotoristas(tid),
+              this.getDispositivos(tid)
+            ]);
+
+            const veics: Veiculo[] = rawVeics.map(r => {
+              const dep = deps.find(d => String(d.id) === String(r.departamento_id));
+              const mot = mots.find(m => String(m.id) === String(r.motorista_id || r.motorista_padrao_id));
+              const disp = disps.find(d => String(d.id) === String(r.dispositivo_id) || String(d.veiculo_id) === String(r.id));
+              const tipoFonte = (r.tipo_fonte_rastreamento || 'obd2') as TipoFonteRastreamento;
+
+              return {
+                id: r.id,
+                tenant_id: r.tenant_id,
+                dispositivo_id: r.dispositivo_id || disp?.id || null,
+                motorista_id: r.motorista_id || r.motorista_padrao_id || null,
+                departamento_id: r.departamento_id || null,
+                numero_patrimonio: r.numero_patrimonio || r.patrimonio_numero || null,
+                placa: (r.placa || '').toUpperCase(),
+                marca: r.marca || '',
+                modelo: r.modelo || '',
+                ano: Number(r.ano || r.ano_fabricacao) || 2024,
+                cor: r.cor || 'Branco',
+                chassi: r.chassi || r.chassi_renavam || '',
+                renavam: r.renavam || r.chassi_renavam || '',
+                tipo_combustivel: r.tipo_combustivel || 'Diesel S10',
+                consumo_medio_kml: r.consumo_medio_kml != null ? Number(r.consumo_medio_kml) : 12.0,
+                preco_combustivel_atual: r.preco_combustivel_atual != null ? Number(r.preco_combustivel_atual) : 5.89,
+                odometro_km: Number(r.odometro_km || r.odometro_atual_km) || 0,
+                horimetro_horas: Number(r.horimetro_horas) || 0,
+                status_operacional: (r.status_operacional || 'desligado') as any,
+                ultima_latitude: Number(r.ultima_latitude) || 0,
+                ultima_longitude: Number(r.ultima_longitude) || 0,
+                ultima_velocidade: Number(r.ultima_velocidade) || 0,
+                ultimo_rumo: Number(r.ultimo_rumo) || 0,
+                ultima_ignicao: r.ultima_ignicao ? 1 : 0,
+                ultima_temperatura_motor: tipoFonte === 'celular' ? (r.ultima_temperatura_motor != null ? Number(r.ultima_temperatura_motor) : (undefined as any)) : Number(r.ultima_temperatura_motor ?? 84),
+                ultimo_rpm: tipoFonte === 'celular' ? (r.ultimo_rpm != null ? Number(r.ultimo_rpm) : (undefined as any)) : Number(r.ultimo_rpm ?? 700),
+                ultima_tensao_bateria: tipoFonte === 'celular' ? (r.ultima_tensao_bateria != null ? Number(r.ultima_tensao_bateria) : (undefined as any)) : Number(r.ultima_tensao_bateria ?? 14.2),
+                ultimo_nivel_combustivel: tipoFonte === 'celular' ? (r.ultimo_nivel_combustivel != null ? Number(r.ultimo_nivel_combustivel) : (undefined as any)) : (r.ultimo_nivel_combustivel != null ? Number(r.ultimo_nivel_combustivel) : 68),
+                ultimo_consumo_kml: tipoFonte === 'celular' ? (undefined as any) : (r.ultimo_consumo_kml != null ? Number(r.ultimo_consumo_kml) : 0),
+                ultimo_consumo_lh: tipoFonte === 'celular' ? (undefined as any) : (r.ultimo_consumo_lh != null ? Number(r.ultimo_consumo_lh) : 0),
+                tipo_fonte_rastreamento: tipoFonte,
+                fonte_dado: (r.fonte_dado || (tipoFonte === 'obd_bluetooth' ? 'obd_bluetooth' : (tipoFonte === 'celular' ? 'celular' : 'obd2'))) as FonteDadoPosicao,
+                precisao_gps: Number(r.precisao_gps) || (tipoFonte === 'celular' ? 5 : 2),
+                capturado_em: r.capturado_em || r.criado_em || new Date().toISOString(),
+                sincronizado_em: r.sincronizado_em || new Date().toISOString(),
+                ultima_atualizacao: r.ultima_atualizacao || 'Agora',
+                nome_bluetooth: r.nome_bluetooth || disp?.nome_bluetooth || null,
+                uso_compartilhado: r.uso_compartilhado !== undefined ? (Number(r.uso_compartilhado) ? 1 : 0) : 1,
+                motorista_ativo_id: r.motorista_ativo_id || null,
+                motorista_ativo_nome: r.motorista_ativo_nome || null,
+                device_uuid_ativo: r.device_uuid_ativo || null,
+                turno_iniciado_em: r.turno_iniciado_em || null,
+                velocidade_minima_rastreio: r.velocidade_minima_rastreio != null 
+                  ? Number(r.velocidade_minima_rastreio) 
+                  : (Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${r.id}`) : null) || 3.0),
+                foto_url: r.foto_url || undefined,
+                departamento: dep,
+                motorista: mot,
+                dispositivo: disp
+              };
+            });
+
+            localDb.setVeiculos(veics, tid);
+            return veics;
+          }
+        } catch (e) {
+          console.warn('[D1ApiClient] Falha ao carregar veículos do D1:', e);
         }
-        sql += ' ORDER BY criado_em DESC;';
-
-        const res = await this.executeD1Http<any>(sql, params);
-        if (res.success) {
-          const rawVeics = res.results || [];
-          const [deps, mots, disps] = await Promise.all([
-            this.getDepartamentos(tid),
-            this.getMotoristas(tid),
-            this.getDispositivos(tid)
-          ]);
-
-          const veics: Veiculo[] = rawVeics.map(r => {
-            const dep = deps.find(d => String(d.id) === String(r.departamento_id));
-            const mot = mots.find(m => String(m.id) === String(r.motorista_id || r.motorista_padrao_id));
-            const disp = disps.find(d => String(d.id) === String(r.dispositivo_id) || String(d.veiculo_id) === String(r.id));
-            const tipoFonte = (r.tipo_fonte_rastreamento || 'obd2') as TipoFonteRastreamento;
-
-            return {
-              id: r.id,
-              tenant_id: r.tenant_id,
-              dispositivo_id: r.dispositivo_id || disp?.id || null,
-              motorista_id: r.motorista_id || r.motorista_padrao_id || null,
-              departamento_id: r.departamento_id || null,
-              numero_patrimonio: r.numero_patrimonio || r.patrimonio_numero || null,
-              placa: (r.placa || '').toUpperCase(),
-              marca: r.marca || '',
-              modelo: r.modelo || '',
-              ano: Number(r.ano || r.ano_fabricacao) || 2024,
-              cor: r.cor || 'Branco',
-              chassi: r.chassi || r.chassi_renavam || '',
-              renavam: r.renavam || r.chassi_renavam || '',
-              tipo_combustivel: r.tipo_combustivel || 'Diesel S10',
-              consumo_medio_kml: r.consumo_medio_kml != null ? Number(r.consumo_medio_kml) : 12.0,
-              preco_combustivel_atual: r.preco_combustivel_atual != null ? Number(r.preco_combustivel_atual) : 5.89,
-              odometro_km: Number(r.odometro_km || r.odometro_atual_km) || 0,
-              horimetro_horas: Number(r.horimetro_horas) || 0,
-              status_operacional: (r.status_operacional || 'desligado') as any,
-              ultima_latitude: Number(r.ultima_latitude) || 0,
-              ultima_longitude: Number(r.ultima_longitude) || 0,
-              ultima_velocidade: Number(r.ultima_velocidade) || 0,
-              ultimo_rumo: Number(r.ultimo_rumo) || 0,
-              ultima_ignicao: r.ultima_ignicao ? 1 : 0,
-              ultima_temperatura_motor: tipoFonte === 'celular' ? (r.ultima_temperatura_motor != null ? Number(r.ultima_temperatura_motor) : (undefined as any)) : Number(r.ultima_temperatura_motor ?? 84),
-              ultimo_rpm: tipoFonte === 'celular' ? (r.ultimo_rpm != null ? Number(r.ultimo_rpm) : (undefined as any)) : Number(r.ultimo_rpm ?? 700),
-              ultima_tensao_bateria: tipoFonte === 'celular' ? (r.ultima_tensao_bateria != null ? Number(r.ultima_tensao_bateria) : (undefined as any)) : Number(r.ultima_tensao_bateria ?? 14.2),
-              ultimo_nivel_combustivel: tipoFonte === 'celular' ? (r.ultimo_nivel_combustivel != null ? Number(r.ultimo_nivel_combustivel) : (undefined as any)) : (r.ultimo_nivel_combustivel != null ? Number(r.ultimo_nivel_combustivel) : 68),
-              ultimo_consumo_kml: tipoFonte === 'celular' ? (undefined as any) : (r.ultimo_consumo_kml != null ? Number(r.ultimo_consumo_kml) : 0),
-              ultimo_consumo_lh: tipoFonte === 'celular' ? (undefined as any) : (r.ultimo_consumo_lh != null ? Number(r.ultimo_consumo_lh) : 0),
-              tipo_fonte_rastreamento: tipoFonte,
-              fonte_dado: (r.fonte_dado || (tipoFonte === 'obd_bluetooth' ? 'obd_bluetooth' : (tipoFonte === 'celular' ? 'celular' : 'obd2'))) as FonteDadoPosicao,
-              precisao_gps: Number(r.precisao_gps) || (tipoFonte === 'celular' ? 5 : 2),
-              capturado_em: r.capturado_em || r.criado_em || new Date().toISOString(),
-              sincronizado_em: r.sincronizado_em || new Date().toISOString(),
-              ultima_atualizacao: r.ultima_atualizacao || 'Agora',
-              nome_bluetooth: r.nome_bluetooth || disp?.nome_bluetooth || null,
-              uso_compartilhado: r.uso_compartilhado !== undefined ? (Number(r.uso_compartilhado) ? 1 : 0) : 1,
-              motorista_ativo_id: r.motorista_ativo_id || null,
-              motorista_ativo_nome: r.motorista_ativo_nome || null,
-              device_uuid_ativo: r.device_uuid_ativo || null,
-              turno_iniciado_em: r.turno_iniciado_em || null,
-              velocidade_minima_rastreio: r.velocidade_minima_rastreio != null 
-                ? Number(r.velocidade_minima_rastreio) 
-                : (Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${r.id}`) : null) || 3.0),
-              foto_url: r.foto_url || undefined,
-              departamento: dep,
-              motorista: mot,
-              dispositivo: disp
-            };
-          });
-
-          localDb.setVeiculos(veics, tid);
-          return veics;
-        }
-      } catch (e) {
-        console.warn('[D1ApiClient] Falha ao carregar veículos do D1:', e);
       }
-    }
-    return localDb.getVeiculos(departamentoId, tid);
+      return localDb.getVeiculos(departamentoId, tid);
+    };
+
+    const supabaseQuery = async (): Promise<Veiculo[]> => {
+      if (!isSupabaseConfigured || !supabase) return d1Query();
+      let query = supabase.from('veiculos').select('*');
+      if (tid) query = query.eq('tenant_id', String(tid));
+      if (departamentoId) query = query.eq('departamento_id', String(departamentoId));
+      query = query.order('criado_em', { ascending: false });
+
+      const { data, error } = await query;
+      if (error || !data) {
+        throw new Error(error?.message || 'Falha ao consultar veiculos no Supabase');
+      }
+
+      const [deps, mots, disps] = await Promise.all([
+        this.getDepartamentos(tid),
+        this.getMotoristas(tid),
+        this.getDispositivos(tid)
+      ]);
+
+      const veics: Veiculo[] = data.map((r: any) => {
+        const dep = deps.find(d => String(d.id) === String(r.departamento_id));
+        const mot = mots.find(m => String(m.id) === String(r.motorista_id || r.motorista_padrao_id));
+        const disp = disps.find(d => String(d.id) === String(r.dispositivo_id) || String(d.veiculo_id) === String(r.id));
+        const tipoFonte = (r.modalidade_rastreamento || r.tipo_fonte_rastreamento || 'obd2') as TipoFonteRastreamento;
+
+        return {
+          id: r.id,
+          tenant_id: r.tenant_id,
+          dispositivo_id: r.dispositivo_id || disp?.id || null,
+          motorista_id: r.motorista_id || r.motorista_padrao_id || null,
+          departamento_id: r.departamento_id || null,
+          numero_patrimonio: r.numero_patrimonio || r.patrimonio_numero || null,
+          placa: (r.placa || '').toUpperCase(),
+          marca: r.marca || '',
+          modelo: r.modelo || '',
+          ano: Number(r.ano || r.ano_fabricacao) || 2024,
+          cor: r.cor || 'Branco',
+          chassi: r.chassi || '',
+          renavam: r.renavam || '',
+          tipo_combustivel: r.tipo_combustivel || 'Diesel S10',
+          consumo_medio_kml: r.consumo_medio_kml != null ? Number(r.consumo_medio_kml) : 12.0,
+          preco_combustivel_atual: r.preco_combustivel_atual != null ? Number(r.preco_combustivel_atual) : 5.89,
+          odometro_km: Number(r.odometro_km || r.odometro_atual_km || r.hodometro_atual) || 0,
+          horimetro_horas: Number(r.horimetro_horas || r.horimetro_atual) || 0,
+          status_operacional: (r.status_operacional || 'desligado') as any,
+          ultima_latitude: Number(r.ultima_latitude) || 0,
+          ultima_longitude: Number(r.ultima_longitude) || 0,
+          ultima_velocidade: Number(r.ultima_velocidade) || 0,
+          ultimo_rumo: Number(r.ultimo_rumo) || 0,
+          ultima_ignicao: r.ultima_ignicao ? 1 : 0,
+          ultima_temperatura_motor: r.ultima_temperatura_motor != null ? Number(r.ultima_temperatura_motor) : (tipoFonte === 'celular' ? (undefined as any) : 84),
+          ultimo_rpm: r.ultimo_rpm != null ? Number(r.ultimo_rpm) : (tipoFonte === 'celular' ? (undefined as any) : 700),
+          ultima_tensao_bateria: r.ultima_tensao_bateria != null ? Number(r.ultima_tensao_bateria) : (tipoFonte === 'celular' ? (undefined as any) : 14.2),
+          ultimo_nivel_combustivel: r.ultimo_nivel_combustivel != null ? Number(r.ultimo_nivel_combustivel) : 68,
+          ultimo_consumo_kml: r.ultimo_consumo_kml != null ? Number(r.ultimo_consumo_kml) : 0,
+          ultimo_consumo_lh: r.ultimo_consumo_lh != null ? Number(r.ultimo_consumo_lh) : 0,
+          tipo_fonte_rastreamento: tipoFonte,
+          fonte_dado: (tipoFonte === 'obd_bluetooth' ? 'obd_bluetooth' : (tipoFonte === 'celular' ? 'celular' : 'obd2')) as FonteDadoPosicao,
+          precisao_gps: tipoFonte === 'celular' ? 5 : 2,
+          capturado_em: r.atualizado_em || r.criado_em || new Date().toISOString(),
+          sincronizado_em: r.atualizado_em || new Date().toISOString(),
+          ultima_atualizacao: r.ultima_atualizacao || 'Agora',
+          nome_bluetooth: r.bluetooth_nome_dispositivo || disp?.nome_bluetooth || null,
+          uso_compartilhado: r.viatura_compartilhada !== undefined ? (Number(r.viatura_compartilhada) ? 1 : 0) : 1,
+          motorista_ativo_id: r.motorista_ativo_id || null,
+          motorista_ativo_nome: r.motorista_ativo_nome || null,
+          device_uuid_ativo: r.device_uuid_ativo || null,
+          turno_iniciado_em: r.turno_iniciado_em || null,
+          velocidade_minima_rastreio: r.velocidade_minima_corte != null ? Number(r.velocidade_minima_corte) : 3.0,
+          foto_url: r.foto_url || undefined,
+          departamento: dep,
+          motorista: mot,
+          dispositivo: disp
+        };
+      });
+
+      localDb.setVeiculos(veics, tid);
+      return veics;
+    };
+
+    return await dbRouter.executeRead(d1Query, supabaseQuery);
   }
 
   public async cadastrarVeiculoComRastreador(

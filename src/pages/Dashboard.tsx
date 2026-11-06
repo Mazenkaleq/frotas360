@@ -975,6 +975,8 @@ export const Dashboard: React.FC = () => {
           onClose={() => setVeicEditando(null)}
           onSuccess={(v) => {
             setVeicEditando(null);
+            // Atualiza imediatamente o estado do veículo no useStore para refletir no CardViatura sem precisar de refresh
+            setVeiculos((veiculos || []).map(item => String(item.id) === String(v.id) ? { ...item, ...v } : item));
             selecionarVeiculo(v.id);
           }}
         />

@@ -231,13 +231,13 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
       if (veiculoParaEditar) {
         await d1Api.editarVeiculo(veiculoParaEditar.id, veiculoPayload, dispositivoPayload);
         await inicializar();
-        setSucesso(`Viatura ${veiculoPayload.placa} atualizada com sucesso no D1!`);
+        setSucesso("Viatura atualizada com sucesso!");
         if (onSuccess) {
           onSuccess({ ...veiculoParaEditar, ...veiculoPayload, foto_url: fotoUrl || undefined } as Veiculo);
         }
         setTimeout(() => {
           onClose();
-        }, 1200);
+        }, 1000);
         return;
       }
 
@@ -941,9 +941,9 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
               )}
               <span>
                 {salvando 
-                  ? 'Gravando no Cloudflare D1...' 
+                  ? 'Gravando Informações...' 
                   : veiculoParaEditar 
-                  ? 'Salvar Alterações no D1' 
+                  ? 'Salvar Informações' 
                   : 'Gravar Cadastro Unificado'}
               </span>
             </button>

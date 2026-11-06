@@ -545,7 +545,7 @@ export const Veiculos: React.FC = () => {
           }}
           onSuccess={(v) => {
             if (veicEditando) {
-              setMensagem(`Viatura ${v.placa} (${v.modelo}) atualizada com sucesso no Cloudflare D1!`);
+              setMensagem(`Viatura ${v.placa} (${v.modelo}) atualizada com sucesso!`);
             } else {
               handleSucessoCadastro(v);
             }
