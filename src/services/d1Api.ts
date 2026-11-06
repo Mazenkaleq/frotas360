@@ -2048,17 +2048,48 @@ export class D1ApiClient {
   }
 
   public async excluirVeiculo(id: string | number): Promise<boolean> {
-    if (this.isConfigured) {
-      // 1. Excluir rastreadores vinculados
-      await this.executeD1Http('DELETE FROM dispositivos_rastreador WHERE veiculo_id = ?;', [id]);
-      // 2. Excluir veículo
-      const res = await this.executeD1Http('DELETE FROM veiculos WHERE id = ?;', [id]);
-      if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
+    const d1Action = async (): Promise<boolean> => {
+      if (this.isConfigured) {
+        // 1. Excluir rastreadores vinculados
+        await this.executeD1Http('DELETE FROM dispositivos_rastreador WHERE veiculo_id = ?;', [id]);
+        // 2. Excluir veículo
+        const res = await this.executeD1Http('DELETE FROM veiculos WHERE id = ?;', [id]);
+        if (!res.success) {
+          throw new Error(`Cloudflare D1: ${res.error}`);
+        }
       }
-    }
+      return true;
+    };
+
+    const supabaseAction = async (): Promise<boolean> => {
+      if (!supabase) return false;
+      try {
+        // 1. Desvincular ou excluir dispositivos associados ao veículo no Supabase
+        await supabase
+          .from('dispositivos_rastreador')
+          .delete()
+          .eq('veiculo_id', String(id));
+
+        // 2. Excluir o veículo no Supabase
+        const { error: erroSupabase } = await supabase
+          .from('veiculos')
+          .delete()
+          .eq('id', String(id));
+
+        if (erroSupabase) {
+          console.warn('[Supabase excluirVeiculo] Erro ao excluir veículo:', erroSupabase);
+          throw erroSupabase;
+        }
+        return true;
+      } catch (err) {
+        console.warn('[Supabase excluirVeiculo] Exceção na exclusão:', err);
+        throw err;
+      }
+    };
+
+    const sucesso = await dbRouter.executeWrite(d1Action, supabaseAction);
     localDb.excluirVeiculo(id);
-    return true;
+    return sucesso;
   }
 
   public async salvarVeiculo(veiculo: Veiculo): Promise<Veiculo> {

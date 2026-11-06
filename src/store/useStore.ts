@@ -588,13 +588,19 @@ export const useStore = create<AppState>((set, get) => ({
 
   excluirVeiculo: async (id: string | number) => {
     try {
+      // Atualização otimista imediata no estado local do Zustand
+      const { veiculos: prevVeiculos, veiculoSelecionadoId } = get();
+      set({
+        veiculos: (prevVeiculos || []).filter(v => String(v.id) !== String(id)),
+        veiculoSelecionadoId: String(veiculoSelecionadoId) === String(id) ? null : veiculoSelecionadoId
+      });
+
       await d1Api.excluirVeiculo(id);
-      const { departamentoSelecionadoId, veiculoSelecionadoId, tenantAtivoId, tenantAtual } = get();
+      const { departamentoSelecionadoId, tenantAtivoId, tenantAtual } = get();
       const tid = tenantAtivoId || tenantAtual?.id;
-      const veiculos = await d1Api.getVeiculos(departamentoSelecionadoId, tid);
+      const veiculosAtualizados = await d1Api.getVeiculos(departamentoSelecionadoId, tid);
       set({ 
-        veiculos: veiculos || [],
-        veiculoSelecionadoId: String(veiculoSelecionadoId) === String(id) ? (veiculos?.[0]?.id || null) : veiculoSelecionadoId
+        veiculos: veiculosAtualizados || []
       });
       return true;
     } catch (e) {

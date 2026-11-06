@@ -30,6 +30,7 @@ import { QRCodeViaturaModal } from '../components/QRCodeViaturaModal';
 export const Veiculos: React.FC = () => {
   const { 
     veiculos, 
+    setVeiculos,
     tenantAtual, 
     tenantAtivoId, 
     usuarioAtual,
@@ -103,15 +104,19 @@ export const Veiculos: React.FC = () => {
 
   const confirmarExclusao = async () => {
     if (!veicExcluindo) return;
+    const veiculoIdExcluir = veicExcluindo.id;
+    const placaExcluir = veicExcluindo.placa;
     try {
       setExcluindo(true);
-      await storeExcluirVeiculo(veicExcluindo.id);
-      setMensagem(`Viatura ${veicExcluindo.placa} excluída com sucesso do Cloudflare D1!`);
+      // Atualização imediata do estado de veículos na interface
+      setVeiculos((veiculos || []).filter(v => v.id !== veiculoIdExcluir && v.placa !== placaExcluir));
+      await storeExcluirVeiculo(veiculoIdExcluir);
+      setMensagem(`Viatura ${placaExcluir} excluída com sucesso!`);
       setVeicExcluindo(null);
       setTimeout(() => setMensagem(null), 5000);
     } catch (err: any) {
-      console.error('Erro ao excluir veículo no D1:', err);
-      setErro(`Falha ao excluir no Cloudflare D1: ${err.message || 'Erro inesperado'}`);
+      console.error('Erro ao excluir veículo:', err);
+      setErro(`Falha ao excluir viatura: ${err.message || 'Erro inesperado'}`);
     } finally {
       setExcluindo(false);
     }
@@ -503,13 +508,13 @@ export const Veiculos: React.FC = () => {
                 <AlertTriangle className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white">Excluir Veículo</h3>
-                <p className="text-xs text-slate-400">Esta ação executará um DELETE no Cloudflare D1</p>
+                <h3 className="text-base font-bold text-white">Excluir Viatura</h3>
+                <p className="text-xs text-slate-400">Esta ação excluirá o registro permanentemente</p>
               </div>
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              Deseja realmente excluir permanentemente a viatura <strong className="text-white">{veicExcluindo.placa}</strong> ({veicExcluindo.modelo})? Quaisquer dispositivos ou rastreadores vinculados a este veículo também serão desvinculados no D1.
+              Deseja realmente excluir permanentemente a viatura <strong className="text-white">{veicExcluindo.placa}</strong>? Esta ação não poderá ser desfeita.
             </p>
 
             <div className="flex items-center justify-end gap-3 pt-2">
@@ -527,7 +532,7 @@ export const Veiculos: React.FC = () => {
                 disabled={excluindo}
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-lg shadow-rose-900/30 transition-all cursor-pointer"
               >
-                {excluindo ? 'Excluindo...' : 'Sim, Excluir no D1'}
+                {excluindo ? 'Excluindo...' : 'Sim, Excluir Viatura'}
               </button>
             </div>
           </div>
