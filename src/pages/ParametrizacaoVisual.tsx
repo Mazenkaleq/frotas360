@@ -1,3 +1,7 @@
+function CloudLightningIcon(props: any) {
+  return <Database {...props} />;
+}
+
 import React, { useState, useEffect } from 'react';
 import { 
   Palette, 
@@ -10,8 +14,13 @@ import {
   ShieldAlert, 
   Layers,
   Globe,
-  Sliders
+  Sliders,
+  Database,
+  Server,
+  Cpu
 } from 'lucide-react';
+import { dbRouter, DatabaseProvider } from '../services/fleetDatabaseRouter';
+import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
 import { usePermission } from '../hooks/usePermission';
 
@@ -83,6 +92,27 @@ export const ParametrizacaoVisual: React.FC = () => {
       }));
     }
   }, [parametrizacao]);
+
+  const { usuarioAtual } = useStore();
+  const [provedorDb, setProvedorDb] = useState<DatabaseProvider>(() => dbRouter.getActiveProvider());
+
+  useEffect(() => {
+    const handleDbChange = () => setProvedorDb(dbRouter.getActiveProvider());
+    window.addEventListener('frotas360-db-provider-changed', handleDbChange);
+    return () => window.removeEventListener('frotas360-db-provider-changed', handleDbChange);
+  }, []);
+
+  const handleTrocarProvedor = (novo: DatabaseProvider) => {
+    dbRouter.setProvider(novo);
+    setProvedorDb(novo);
+    const nomes: Record<DatabaseProvider, string> = {
+      d1: 'Cloudflare D1',
+      dual: 'Dual-Engine (D1 + Supabase)',
+      supabase: 'Supabase PostgreSQL'
+    };
+    setMensagem(`Motor de dados alterado para: ${nomes[novo]}`);
+    setTimeout(() => setMensagem(null), 4000);
+  };
 
   const [salvando, setSalvando] = useState(false);
   const [mensagem, setMensagem] = useState<string | null>(null);
@@ -223,6 +253,105 @@ export const ParametrizacaoVisual: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Painel de Formulários */}
         <div className="lg:col-span-7 space-y-6">
+          {/* 🎛️ Motor de Dados & Persistência (Chave Comutadora) */}
+          <div className="bg-slate-900/60 p-6 rounded-2xl border border-slate-800 backdrop-blur-md space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-sky-500/10 border border-sky-500/30 rounded-xl text-sky-400">
+                  <Database className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-white flex items-center gap-2">
+                    <span>Motor de Dados & Persistência</span>
+                    <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-brand-primary/20 text-brand-primary border border-brand-primary/30">
+                      Chave Comutadora
+                    </span>
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Selecione o provedor de banco de dados ativo para leitura e espelhamento em tempo real
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              {/* Opção 1: Cloudflare D1 */}
+              <button
+                type="button"
+                onClick={() => handleTrocarProvedor('d1')}
+                className={`p-4 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
+                  provedorDb === 'd1'
+                    ? 'bg-sky-500/15 border-sky-500/60 shadow-lg shadow-sky-500/10 text-white'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <CloudLightningIcon className="w-4 h-4 text-sky-400" />
+                    <span className="text-xs font-bold uppercase tracking-wider">Cloudflare D1</span>
+                  </div>
+                  {provedorDb === 'd1' && <Check className="w-4 h-4 text-sky-400" />}
+                </div>
+                <p className="text-[11px] leading-relaxed opacity-80">
+                  SQLite distribuído na borda da Cloudflare. Alta velocidade e ultrabaixa latência.
+                </p>
+                <div className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-800 w-fit">
+                  db: 'd1'
+                </div>
+              </button>
+
+              {/* Opção 2: Dual-Engine */}
+              <button
+                type="button"
+                onClick={() => handleTrocarProvedor('dual')}
+                className={`p-4 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
+                  provedorDb === 'dual'
+                    ? 'bg-amber-500/15 border-amber-500/60 shadow-lg shadow-amber-500/10 text-white'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Server className="w-4 h-4 text-amber-400" />
+                    <span className="text-xs font-bold uppercase tracking-wider">Dual-Engine</span>
+                  </div>
+                  {provedorDb === 'dual' && <Check className="w-4 h-4 text-amber-400" />}
+                </div>
+                <p className="text-[11px] leading-relaxed opacity-80">
+                  D1 primário com espelhamento assíncrono transparente para o Supabase PostgreSQL.
+                </p>
+                <div className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-800 w-fit text-amber-300">
+                  db: 'dual' (Recomendado)
+                </div>
+              </button>
+
+              {/* Opção 3: Supabase */}
+              <button
+                type="button"
+                onClick={() => handleTrocarProvedor('supabase')}
+                className={`p-4 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
+                  provedorDb === 'supabase'
+                    ? 'bg-emerald-500/15 border-emerald-500/60 shadow-lg shadow-emerald-500/10 text-white'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Cpu className="w-4 h-4 text-emerald-400" />
+                    <span className="text-xs font-bold uppercase tracking-wider">Supabase</span>
+                  </div>
+                  {provedorDb === 'supabase' && <Check className="w-4 h-4 text-emerald-400" />}
+                </div>
+                <p className="text-[11px] leading-relaxed opacity-80">
+                  PostgreSQL nativo com fallback automático para Cloudflare D1 em caso de oscilação.
+                </p>
+                <div className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-800 w-fit text-emerald-300">
+                  db: 'supabase'
+                </div>
+              </button>
+            </div>
+          </div>
+
           {/* Identidade da Marca */}
           <div className="bg-slate-900/60 p-6 rounded-2xl border border-slate-800 backdrop-blur-md space-y-5">
             <div className="flex items-center gap-2 pb-3 border-b border-slate-800">

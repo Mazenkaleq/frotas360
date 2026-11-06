@@ -48,7 +48,15 @@ export class FleetDatabaseRouter {
   public setActiveProvider(provider: DatabaseProvider): void {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(PROVIDER_STORAGE_KEY, provider);
+      window.dispatchEvent(new Event('frotas360-db-provider-changed'));
     }
+  }
+
+  /**
+   * Alias de conveniência
+   */
+  public setProvider(provider: DatabaseProvider): void {
+    this.setActiveProvider(provider);
   }
 
   /**
