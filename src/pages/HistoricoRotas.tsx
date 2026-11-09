@@ -307,7 +307,7 @@ interface DossieDadosDia {
   origem: string;
   destino: string;
   motorista: { nome: string; cpf: string; cnh: string; lotacao: string; foto?: string | null };
-  viatura: { placa: string; modelo: string; ano: string; chassi: string; orgao: string; foto?: string | null };
+  viatura: { placa: string; modelo: string; ano: string; chassi: string; orgao: string; foto?: string | null; tipoCombustivel?: string | null };
   inicio: string;
   fim: string;
   distanciaKm: number;
@@ -569,7 +569,9 @@ const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
                 </div>
               </div>
               <div>
-                <div className="text-[9px] text-slate-500 uppercase font-semibold">Preço do Litro</div>
+                <div className="text-[9px] text-slate-500 uppercase font-semibold">
+                  Preço do Litro {dia.viatura.tipoCombustivel ? `(${dia.viatura.tipoCombustivel.toUpperCase()})` : ''}
+                </div>
                 <div className="text-xs font-bold text-slate-600 mt-0.5">
                   Ref.: R$ {formatarNumeroSeguro(dia?.precoLitro ?? dia?.precoCombustivelAtual, 2, '5,85')}/L
                 </div>
@@ -1819,7 +1821,8 @@ const HistoricoRotas: React.FC = () => {
             ano: String(sessDia[0]?.veiculo_ano || veiculoAtual?.ano || '2024'),
             chassi: sessDia[0]?.veiculo_chassi || veiculoAtual?.chassi || 'Conforme Registro Geral',
             orgao: sessDia[0]?.veiculo_departamento_nome || veiculoAtual?.departamento?.nome || 'Gabinete / Secretaria',
-            foto: sessDia[0]?.veiculo_foto_url || veiculoAtual?.foto_url || null
+            foto: sessDia[0]?.veiculo_foto_url || veiculoAtual?.foto_url || null,
+            tipoCombustivel: (sessDia[0] as any)?.tipo_combustivel || veiculoAtual?.tipo_combustivel || null
           },
           inicio: !isNaN(inicioMs) ? fmtDataHora(inicioMs) : `${dataExtenso} 08:00`,
           fim: !isNaN(fimMs) ? fmtDataHora(fimMs) : `${dataExtenso} 18:00`,
@@ -2284,7 +2287,7 @@ const HistoricoRotas: React.FC = () => {
             R$ {formatarNumeroSeguro(custoGasto, 2, '0,00')}
           </div>
           <div className="text-[10px] text-slate-500 mt-1 truncate">
-            Base R$ {formatarNumeroSeguro(precoLitro, 2, '5,89')}/L
+            Base R$ {formatarNumeroSeguro(precoLitro, 2, '5,89')}/L {veiculoAtual?.tipo_combustivel ? `(${veiculoAtual.tipo_combustivel.toUpperCase()})` : ''}
           </div>
         </div>
 
