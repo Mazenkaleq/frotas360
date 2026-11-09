@@ -4198,6 +4198,7 @@ export class D1ApiClient {
           const tenantSeguro = (p as any).tenant_id || v?.tenant_id || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
           const sessaoSegura = p.sessao_id && sessoesValidas.has(String(p.sessao_id)) ? String(p.sessao_id) : null;
           const ignicaoNum = Number(p.velocidade || 0) > 0 || Number(p.rpm || 0) > 400 ? 1 : (p.ignicao ? 1 : 0);
+          const odometroKmVeic = Number(v?.odometro_km || (p as any).odometro_km || 0);
           const pAny = p as any;
           const dataHoraCriado = pAny.data_hora_gps || pAny.data_hora || (pAny.timestamp ? new Date(pAny.timestamp).toISOString() : new Date().toISOString());
 
@@ -4213,8 +4214,12 @@ export class D1ApiClient {
             tensao_bateria: p.tensao_bateria !== undefined && p.tensao_bateria !== null ? Number(p.tensao_bateria) : null,
             temperatura_motor: p.temperatura_motor !== undefined && p.temperatura_motor !== null ? Number(p.temperatura_motor) : null,
             ignicao: Boolean(ignicaoNum === 1),
+            precisao_gps: p.precisao_gps !== undefined && p.precisao_gps !== null ? Number(p.precisao_gps) : (p.precisao !== undefined && p.precisao !== null ? Number(p.precisao) : null),
+            distancia_percorrida_m: p.distancia_percorrida_m !== undefined && p.distancia_percorrida_m !== null ? Number(p.distancia_percorrida_m) : null,
+            odometro_km: p.odometro_km !== undefined && p.odometro_km !== null ? Number(Number(p.odometro_km).toFixed(2)) : (odometroKmVeic || null),
             evento_tipo: 'rastreamento_batch',
-            criado_em: dataHoraCriado
+            criado_em: dataHoraCriado,
+            capturado_em: dataHoraCriado
           };
         });
 
@@ -4451,8 +4456,12 @@ export class D1ApiClient {
             tensao_bateria: dadosAny.tensao_bateria !== undefined && dadosAny.tensao_bateria !== null ? Number(dadosAny.tensao_bateria) : null,
             temperatura_motor: dadosAny.temperatura_motor !== undefined && dadosAny.temperatura_motor !== null ? Number(dadosAny.temperatura_motor) : null,
             ignicao: Boolean(ignicaoNum === 1),
+            precisao_gps: dadosAny.precisao_gps !== undefined && dadosAny.precisao_gps !== null ? Number(dadosAny.precisao_gps) : (precisao !== undefined && precisao !== null ? Number(precisao) : null),
+            distancia_percorrida_m: dadosAny.distancia_percorrida_m !== undefined && dadosAny.distancia_percorrida_m !== null ? Number(dadosAny.distancia_percorrida_m) : null,
+            odometro_km: dadosAny.odometro_km !== undefined && dadosAny.odometro_km !== null ? Number(Number(dadosAny.odometro_km).toFixed(2)) : (odometroKm || null),
             evento_tipo: 'posicao_real',
-            criado_em: dataHoraCriado
+            criado_em: dataHoraCriado,
+            capturado_em: dataHoraCriado
           });
 
         if (insErr) {
@@ -4533,6 +4542,8 @@ export class D1ApiClient {
     nivel_combustivel?: number;
     odometro_km?: number | null;
     odometro_hardware?: number | null;
+    precisao_gps?: number | null;
+    distancia_percorrida_m?: number | null;
     distancia_obd_m?: number | null;
     tipo_hardware?: 'celular' | 'obd_bluetooth' | 'obd_4g' | 'hibrido' | string;
     dados_extras_json?: string | Record<string, any> | null;
@@ -4580,6 +4591,8 @@ export class D1ApiClient {
       nivel_combustivel: dados.nivel_combustivel ? Number(dados.nivel_combustivel) : null,
       odometro_km: dados.odometro_km !== undefined && dados.odometro_km !== null ? Number(Number(dados.odometro_km).toFixed(2)) : null,
       odometro_hardware: dados.odometro_hardware !== undefined && dados.odometro_hardware !== null ? Number(dados.odometro_hardware) : null,
+      precisao_gps: dados.precisao_gps !== undefined && dados.precisao_gps !== null ? Number(dados.precisao_gps) : null,
+      distancia_percorrida_m: dados.distancia_percorrida_m !== undefined && dados.distancia_percorrida_m !== null ? Number(dados.distancia_percorrida_m) : null,
       distancia_obd_m: dados.distancia_obd_m !== undefined && dados.distancia_obd_m !== null ? Number(dados.distancia_obd_m) : null,
       tipo_hardware: dados.tipo_hardware || (isOrigem4G ? 'obd_4g' : 'celular'),
       dados_extras_json: dados.dados_extras_json
@@ -4638,7 +4651,12 @@ export class D1ApiClient {
           tensao_bateria: payload.tensao_bateria !== null && payload.tensao_bateria !== undefined ? Number(payload.tensao_bateria) : null,
           temperatura_motor: payload.temperatura_motor !== null && payload.temperatura_motor !== undefined ? Number(payload.temperatura_motor) : null,
           ignicao: Boolean(payload.ignicao),
-          evento_tipo: payload.evento_tipo || 'TRACKING'
+          precisao_gps: payload.precisao_gps !== null && payload.precisao_gps !== undefined ? Number(payload.precisao_gps) : null,
+          distancia_percorrida_m: payload.distancia_percorrida_m !== null && payload.distancia_percorrida_m !== undefined ? Number(payload.distancia_percorrida_m) : null,
+          odometro_km: payload.odometro_km !== null && payload.odometro_km !== undefined ? Number(Number(payload.odometro_km).toFixed(2)) : null,
+          evento_tipo: payload.evento_tipo || 'TRACKING',
+          criado_em: new Date().toISOString(),
+          capturado_em: new Date().toISOString()
         }]);
 
         if (errPos) {

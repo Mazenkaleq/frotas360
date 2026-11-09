@@ -41,6 +41,20 @@ const PROPRIEDADES_COMBUSTIVEL: Record<string, { razaoEstequiometrica: number; d
   flex: { razaoEstequiometrica: 13.2, densidadeGPorL: 760 }
 };
 
+/**
+ * Calcula a distância em metros entre duas coordenadas geográficas via fórmula de Haversine
+ */
+export function calcularHaversineMetros(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371e3; // Raio da Terra em metros
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 100) / 100;
+}
+
 class TelemetriaService {
   private static instance: TelemetriaService;
 
@@ -214,9 +228,9 @@ class TelemetriaService {
         }
 
         if (Notification.permission === 'granted') {
-          const titulo = 'Frotas-360 - Rastreamento Ativo';
+          const titulo = 'Frotas-360 • Monitoramento Ativo';
           const opcoes: any = {
-            body: 'Telemetria e rota sendo registradas em tempo real.',
+            body: 'Trajeto e telemetria da viatura sendo sincronizados.',
             icon: '/pwa-192x192.png',
             badge: '/pwa-192x192.png',
             tag: 'frotas360-foreground-tracking',

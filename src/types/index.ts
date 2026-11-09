@@ -318,6 +318,8 @@ export interface PontoOfflineFila {
   velocidade: number;
   rumo?: number;
   precisao?: number;
+  precisao_gps?: number;
+  distancia_percorrida_m?: number;
   ignicao?: boolean | number;
   temperatura_motor?: number;
   rpm?: number;

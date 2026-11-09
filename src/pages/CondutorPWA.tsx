@@ -28,7 +28,7 @@ import {
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
-import { telemetriaService } from '../services/telemetriaService';
+import { telemetriaService, calcularHaversineMetros } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
@@ -200,6 +200,7 @@ export const CondutorPWA: React.FC = () => {
   const picoVelocidadeRef = useRef<number>(0);
   const litrosConsumidosSessaoRef = useRef<number>(0);
   const ultimoConsumoTimestampRef = useRef<number>(Date.now());
+  const ultimaCoordenadaHaversineRef = useRef<{ lat: number; lng: number } | null>(null);
 
   // Monitoramento autônomo de repouso prolongado, corte de ignição e inatividade (Watchdog Auto-Stop)
   const inicioRepousoRef = useRef<number | null>(null);
@@ -765,6 +766,31 @@ export const CondutorPWA: React.FC = () => {
             const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
             const tenantIdFinal = veiculoAtivo.tenant_id || sessaoAtiva.tenant_id || motorista.tenant_id;
 
+            // 0. Cálculo contínuo de Haversine em metros e anti-drift
+            let deltaMetrosCalculado = 0;
+            if (ultimaCoordenadaHaversineRef.current) {
+              const hDist = calcularHaversineMetros(
+                ultimaCoordenadaHaversineRef.current.lat,
+                ultimaCoordenadaHaversineRef.current.lng,
+                latEnvio,
+                lngEnvio
+              );
+              // Filtro de ruído anti-drift: se a distância for inferior a 2 metros e a velocidade for 0, atribui 0.00
+              if (hDist < 2 && velKmH === 0) {
+                deltaMetrosCalculado = 0.00;
+              } else {
+                deltaMetrosCalculado = hDist;
+                ultimaCoordenadaHaversineRef.current = { lat: latEnvio, lng: lngEnvio };
+              }
+            } else {
+              deltaMetrosCalculado = 0.00;
+              ultimaCoordenadaHaversineRef.current = { lat: latEnvio, lng: lngEnvio };
+            }
+
+            const odoBase = Number(veiculoAtivo.odometro_km) || 0;
+            const odoAtual = +(odoBase + distanciaTotalRef.current).toFixed(2);
+            const precisaoGpsSegura = Math.round((precisaoGps || 5) * 10) / 10;
+
             if (deveGravarHistorico) {
               const novoPontoOffline: PontoOfflineFila = {
                 id: pontoFilaId,
@@ -778,7 +804,10 @@ export const CondutorPWA: React.FC = () => {
                 longitude: lngEnvio,
                 velocidade: velKmH,
                 rumo: heading || 0,
-                precisao: precisaoGps,
+                precisao: precisaoGpsSegura,
+                precisao_gps: precisaoGpsSegura,
+                distancia_percorrida_m: deltaMetrosCalculado,
+                odometro_km: odoAtual,
                 ignicao: 1,
                 rpm: obdLive.rpm > 0 ? obdLive.rpm : undefined,
                 temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
@@ -793,10 +822,6 @@ export const CondutorPWA: React.FC = () => {
             }
 
             try {
-              // Durante corrida ativa, sempre envia a telemetria viva para atualizar a tabela veiculos e CCO
-              const odoBase = Number(veiculoAtivo.odometro_km) || 0;
-              const odoAtual = +(odoBase + distanciaTotalRef.current).toFixed(2);
-
               // 1. Acúmulo de consumo real de combustível em litros segundo a segundo
               const conexaoObdAtiva = obdLive.status === 'conectado_bluetooth' && obdLive.rpm > 0;
               const intervaloSegundos = Math.max(0.5, Math.min(10, (agora - (ultimoConsumoTimestampRef.current || agora)) / 1000));
@@ -856,6 +881,8 @@ export const CondutorPWA: React.FC = () => {
                 tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
                 nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
                 odometro_km: odoAtual,
+                precisao_gps: precisaoGpsSegura,
+                distancia_percorrida_m: deltaMetrosCalculado,
                 dados_extras_json: dadosExtrasPayload,
                 status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
                 gravar_historico: deveGravarHistorico || isPrimeiroPonto
@@ -942,6 +969,8 @@ export const CondutorPWA: React.FC = () => {
         tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
         nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
         odometro_km: odoAtualHb,
+        precisao_gps: 5.0,
+        distancia_percorrida_m: 0.00,
         dados_extras_json: {
           nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
           consumo_instantaneo_kml: Number(consumoInstantaneoHb.toFixed(1)),
