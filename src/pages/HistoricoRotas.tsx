@@ -1168,9 +1168,20 @@ const HistoricoRotas: React.FC = () => {
         const sessaoIndexMap = new Map<string, number>();
         let proximoSessaoIdx = 0;
 
-        segmentosProcessados.forEach((seg) => {
-          const coordsSeg = (seg?.coordenadas || []).filter((c: any) => Array.isArray(c) && c.length >= 2);
-          if (coordsSeg.length < 2) return;
+        for (const seg of segmentosProcessados) {
+          let coordsSeg = (seg?.coordenadas || []).filter((c: any) => Array.isArray(c) && c.length >= 2);
+          if (coordsSeg.length < 2) continue;
+
+          // Se o segmento for 'original' (falha no matching OSRM ou trecho rural), aplica suavização Catmull-Rom para não cortar quarteirões
+          if (seg.tipo !== 'rua' && coordsSeg.length >= 2) {
+            try {
+              const coordsFormatadas = coordsSeg.map(c => ({ lat: c[0], lng: c[1] }));
+              const suavizados = SnapToRoadService.suavizarCatmullRom(coordsFormatadas, 4);
+              coordsSeg = suavizados.map(p => [p.lat, p.lng] as [number, number]);
+            } catch (e) {
+              console.warn('[HistoricoRotas] Falha ao suavizar segmento:', e);
+            }
+          }
 
           totalPontosValidos += coordsSeg.length;
           if (!primeiroPonto) primeiroPonto = coordsSeg[0];
@@ -1201,7 +1212,7 @@ const HistoricoRotas: React.FC = () => {
               lineJoin: 'round'
             }).addTo(routeLayerGroup);
           } else {
-            // Trecho de trilha original ou sinal fraco: linha tracejada amarela (#f59e0b, dashArray: '6, 8')
+            // Trecho de trilha suavizada/rural ou sinal fraco: linha tracejada amarela (#f59e0b, dashArray: '6, 8')
             L.polyline(coordsSeg, {
               color: '#f59e0b',
               weight: 4,
@@ -1211,7 +1222,7 @@ const HistoricoRotas: React.FC = () => {
               lineJoin: 'round'
             }).addTo(routeLayerGroup);
           }
-        });
+        }
 
         const getIconeStatus = (texto: string, cor: string) => L.divIcon({
           className: 'marker-badge-trajeto',
@@ -1329,13 +1340,17 @@ const HistoricoRotas: React.FC = () => {
         if (cancelado) return;
         routeLayerGroup.clearLayers();
 
-        // Desenha a polilinha direta das coordenadas brutas sem travar a interface
+        // Desenha a polilinha das coordenadas brutas com suavização Catmull-Rom para eliminar cantos cortados
         const coordsBrutas: [number, number][] = (historico || [])
           .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)) && (Number(p.latitude) !== 0 || Number(p.longitude) !== 0))
           .map(p => [Number(p.latitude), Number(p.longitude)]);
 
         if (coordsBrutas.length > 0) {
-          L.polyline(coordsBrutas, { color: '#0284c7', weight: 5, opacity: 0.9 }).addTo(routeLayerGroup);
+          const coordsParaSuavizar = coordsBrutas.map(c => ({ lat: c[0], lng: c[1] }));
+          const coordsSuavizadas = SnapToRoadService.suavizarCatmullRom(coordsParaSuavizar, 4);
+          const coordsRender: [number, number][] = coordsSuavizadas.map(p => [p.lat, p.lng]);
+
+          L.polyline(coordsRender, { color: '#0284c7', weight: 5, opacity: 0.9, lineCap: 'round', lineJoin: 'round' }).addTo(routeLayerGroup);
 
           const getIconeStatus = (texto: string, cor: string) => L.divIcon({
             className: 'marker-badge-trajeto',
