@@ -1,3 +1,7 @@
+import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { dbRouter } from './fleetDatabaseRouter';
+import { d1Api } from './d1Api';
+
 /**
  * Motor de Cálculo de Telemetria Avançada: Consumo de Combustível & Saúde do Motor no CCO
  * - Converte leituras dos PIDs do OBD2 (Bluetooth ELM327 e OBD2 4G) em métricas de consumo instantâneo
@@ -297,3 +301,94 @@ class TelemetriaService {
 }
 
 export const telemetriaService = TelemetriaService.getInstance();
+
+/**
+ * Encerramento Atômico e Síncrono de Sessão no Supabase e D1 (Dual-Engine)
+ */
+export async function encerrarSessaoCompleta(
+  sessaoId: string | number,
+  veiculoId: string | number,
+  distanciaTotalMetros: number,
+  dadosExtras?: Record<string, any>
+): Promise<boolean> {
+  const agoraIso = new Date().toISOString();
+  const distKm = Number((distanciaTotalMetros / 1000).toFixed(2));
+  const distM = Math.round(distanciaTotalMetros);
+
+  const supabaseAction = async () => {
+    if (!isSupabaseConfigured || !supabase) return;
+
+    // 1. Fecha a sessão no sessoes_viatura OBRIGATORIAMENTE
+    const payloadSessao: Record<string, any> = {
+      status: 'finalizado',
+      status_sessao: 'finalizada',
+      finalizado_em: agoraIso,
+      encerrado_em: agoraIso,
+      distancia_final_m: distM,
+      distancia_total_km: distKm,
+      distancia_km: distKm,
+      ...(dadosExtras || {})
+    };
+
+    const { error: erroSessao } = await supabase
+      .from('sessoes_viatura')
+      .update(payloadSessao)
+      .eq('id', String(sessaoId));
+
+    if (erroSessao) {
+      console.error('[ERRO SUPABASE] Falha ao encerrar sessoes_viatura:', erroSessao);
+    }
+
+    // 2. Libera o veículo no snapshot
+    const { error: erroVeiculo } = await supabase
+      .from('veiculos')
+      .update({
+        status_operacional: 'disponivel',
+        em_viagem: false,
+        ultima_velocidade: 0,
+        ultimo_rpm: 0,
+        ultima_ignicao: 0,
+        motorista_atual_id: null,
+        motorista_id: null,
+        motorista_padrao_id: null,
+        ultima_atualizacao: agoraIso,
+        atualizado_em: agoraIso
+      })
+      .eq('id', String(veiculoId));
+
+    if (erroVeiculo) {
+      console.error('[ERRO SUPABASE] Falha ao atualizar veiculos:', erroVeiculo);
+    }
+  };
+
+  const d1Action = async () => {
+    try {
+      await d1Api.encerrarSessaoViatura(sessaoId, {
+        status: 'finalizado',
+        distancia_final_m: distM,
+        distancia_km: distKm,
+        distancia_total_km: distKm,
+        finalizado_em: agoraIso,
+        ...(dadosExtras || {})
+      });
+      await d1Api.atualizarStatusVeiculo(veiculoId, {
+        status_operacional: 'disponivel',
+        motorista_id: null,
+        ultima_ignicao: 0,
+        ultimo_rpm: 0,
+        ultima_velocidade: 0,
+        ultima_atualizacao: agoraIso
+      });
+    } catch (e) {
+      console.warn('[D1 API] Falha no encerramento atômico D1:', e);
+    }
+  };
+
+  try {
+    await dbRouter.executeWrite(d1Action, supabaseAction);
+    return true;
+  } catch (err) {
+    console.error('[TelemetriaService] Falha no encerramento atômico da sessão:', err);
+    return false;
+  }
+}

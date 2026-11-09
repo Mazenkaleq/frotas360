@@ -4758,15 +4758,38 @@ export class D1ApiClient {
     const supabaseEncerramento = async () => {
       if (!isSupabaseConfigured || !supabase) return true;
       try {
+        const agoraIso = new Date().toISOString();
+        if (targetSessaoId) {
+          const distKmCalc = dadosFinais?.distancia_final_m !== undefined && dadosFinais?.distancia_final_m !== null
+            ? Number((Number(dadosFinais.distancia_final_m) / 1000).toFixed(2))
+            : (dadosFinais?.distancia_km ? Number(dadosFinais.distancia_km) : null);
+          const distMCalc = dadosFinais?.distancia_final_m !== undefined && dadosFinais?.distancia_final_m !== null
+            ? Math.round(Number(dadosFinais.distancia_final_m))
+            : (distKmCalc ? Math.round(distKmCalc * 1000) : 0);
+
+          await supabase.from('sessoes_viatura').update({
+            status: 'finalizado',
+            status_sessao: 'finalizada',
+            finalizado_em: agoraIso,
+            encerrado_em: agoraIso,
+            distancia_final_m: distMCalc,
+            distancia_total_km: distKmCalc,
+            distancia_km: distKmCalc,
+            ...(dadosFinais || {})
+          }).eq('id', String(targetSessaoId));
+        }
+
         await supabase.from('veiculos').update({
           status_operacional: 'disponivel',
+          em_viagem: false,
           motorista_id: null,
           motorista_padrao_id: null,
+          motorista_atual_id: null,
           ultima_ignicao: 0,
           ultima_velocidade: 0,
           ultimo_rpm: 0,
-          atualizado_em: new Date().toISOString(),
-          ultima_atualizacao: new Date().toISOString()
+          atualizado_em: agoraIso,
+          ultima_atualizacao: agoraIso
         }).eq('id', String(veiculoId));
       } catch (e) {
         console.warn('[Supabase] Erro ao atualizar status veiculo ao encerrar turno:', e);

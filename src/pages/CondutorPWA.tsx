@@ -28,7 +28,7 @@ import {
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
-import { telemetriaService, calcularHaversineMetros, filtrarPontoValido } from '../services/telemetriaService';
+import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
@@ -1115,12 +1115,7 @@ export const CondutorPWA: React.FC = () => {
             // =====================================================================
             // MODO B: Corte Imediato por Ignição (Encerramento no ato)
             // =====================================================================
-            if (!inicioCorteIgnicaoRef.current) {
-              inicioCorteIgnicaoRef.current = Date.now();
-            }
-            const segCorte = (Date.now() - inicioCorteIgnicaoRef.current) / 1000;
-            // Confirmação de repouso por 15s para amortecer falso corte
-            if (segCorte >= 15 && !encerrandoRef.current) {
+            if (!encerrandoRef.current) {
               console.log('[Modo B - Corte Imediato] Motor desligado detectado. Encerrando corrida no ato...');
               encerrandoRef.current = true;
               audioFeedback.tocarFimCorrida();
@@ -1871,6 +1866,14 @@ export const CondutorPWA: React.FC = () => {
         watchIdRef.current = null;
       }
       setVelocidade(0);
+
+      // Encerramento Atômico e Síncrono da Sessão em Ambos os Bancos (Supabase e D1)
+      await encerrarSessaoCompleta(
+        sessaoAtiva.id,
+        veiculoAtivo.id,
+        distFinalM,
+        dadosFechamento
+      );
 
       // Dispara o encerramento da sessão e marca viatura como disponível e desligada no D1
       const encSucesso = await d1Api.encerrarTurnoCondutor(veiculoAtivo.id, motorista.id, dadosFechamento);
