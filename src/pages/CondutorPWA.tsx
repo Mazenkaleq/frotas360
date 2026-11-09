@@ -208,6 +208,7 @@ export const CondutorPWA: React.FC = () => {
   const inicioInatividadeParadoRef = useRef<number | null>(null);
   const ultimaPosicaoWatchdogRef = useRef<{ lat: number; lng: number } | null>(null);
   const encerrandoRef = useRef<boolean>(false);
+  const emParadaTemporariaModoARef = useRef<boolean>(false);
 
   // Notificação Persistente de Foreground / Background Tracking
   const notifPersistenteRef = useRef<any>(null);
@@ -1071,14 +1072,15 @@ export const CondutorPWA: React.FC = () => {
       if (sessaoAtiva) {
         descarregarFilaOffline();
 
-        // 3. Automação Zero Toque e Watchdog de Encerramento Automático (Auto-Stop)
+        // 3. Automação Zero Toque, Modo de Operação (Modo A vs Modo B) e Watchdog de Encerramento Automático
         const configAtual = parametrizacaoRef.current;
-        const rawTol = configAtual?.tempo_tolerancia_desligado_minutos;
+        const modoEncerramento = (configAtual?.modo_encerramento_viagem as 'MODO_A_PARADAS' | 'MODO_B_IMEDIATO') || 'MODO_B_IMEDIATO';
+        const rawTol = configAtual?.tolerancia_motor_desligado_minutos ?? configAtual?.tempo_tolerancia_desligado_minutos;
 
         // Se for exatamente 0 ou string "0", assume 0 estrito
-        const tempoTolerancia = (rawTol !== undefined && rawTol !== null && !isNaN(Number(rawTol)))
+        const tempoToleranciaMinutos = (rawTol !== undefined && rawTol !== null && !isNaN(Number(rawTol)))
           ? Number(rawTol)
-          : 0;
+          : (modoEncerramento === 'MODO_A_PARADAS' ? 10 : 0);
 
         // Leitura em tempo real direta do serviço (evita valores congelados no React State)
         const telemetriaAoVivo = obdBluetoothService.getTelemetria();
@@ -1100,35 +1102,88 @@ export const CondutorPWA: React.FC = () => {
         const alternadorInativo = tensaoReal > 0 && tensaoReal <= 12.5;
 
         // Condição de ignição desligada ou desconexão OBD
-        const corteIgnicaoOuDesconexao = (
-          (obdDesconectado || rpmReal === 0 || alternadorInativo) &&
-          veiculoParadoOuRuidoGps
+        const motorDesligado = veiculoParadoOuRuidoGps && !motorComprovadamenteLigado && (
+          obdDesconectado || rpmReal === 0 || alternadorInativo ||
+          tempoSemRespostaObdMs > 8000
         );
 
         // =========================================================================
-        // GATILHO 1: Corte de Ignição / Desconexão OBD-II (Contagem Regressiva 45s)
+        // MÁQUINA DE ESTADOS: MODO A (PARADAS UNIFICADAS) vs MODO B (CORTE IMEDIATO)
         // =========================================================================
-        if (corteIgnicaoOuDesconexao) {
-          if (!inicioCorteIgnicaoRef.current) {
-            inicioCorteIgnicaoRef.current = Date.now();
+        if (sessaoAtiva && motorDesligado) {
+          if (modoEncerramento === 'MODO_B_IMEDIATO' || tempoToleranciaMinutos === 0) {
+            // =====================================================================
+            // MODO B: Corte Imediato por Ignição (Encerramento no ato)
+            // =====================================================================
+            if (!inicioCorteIgnicaoRef.current) {
+              inicioCorteIgnicaoRef.current = Date.now();
+            }
+            const segCorte = (Date.now() - inicioCorteIgnicaoRef.current) / 1000;
+            // Confirmação de repouso por 15s para amortecer falso corte
+            if (segCorte >= 15 && !encerrandoRef.current) {
+              console.log('[Modo B - Corte Imediato] Motor desligado detectado. Encerrando corrida no ato...');
+              encerrandoRef.current = true;
+              audioFeedback.tocarFimCorrida();
+              gerenciarNotificacaoPersistente(false);
+              handleEncerrarTurno(true, false).catch((err) => {
+                console.error('[Modo B] Falha ao encerrar turno:', err);
+                encerrandoRef.current = false;
+              });
+              return;
+            }
+          } else {
+            // =====================================================================
+            // MODO A: Rota Unificada (Agrupa paradas rápidas no mesmo Dossiê)
+            // =====================================================================
+            if (!inicioRepousoRef.current) {
+              inicioRepousoRef.current = Date.now();
+              console.log(`[Modo A - Parada Temporária] Motor desligado. Tolerância iniciada: ${tempoToleranciaMinutos} minutos.`);
+              emParadaTemporariaModoARef.current = true;
+
+              // Atualiza status do veículo como 'parado_ligado' mantendo em_viagem e condutor vinculado
+              if (veiculoAtivo) {
+                setVeiculoAtivo(prev => prev ? {
+                  ...prev,
+                  status_operacional: 'parado_ligado',
+                  ultima_ignicao: 0,
+                  ultimo_rpm: 0
+                } : null);
+
+                d1Api.atualizarStatusVeiculo(veiculoAtivo.id, {
+                  status_operacional: 'parado_ligado',
+                  ultima_ignicao: 0,
+                  ultimo_rpm: 0,
+                  ultima_atualizacao: new Date().toISOString()
+                }).catch(() => {});
+              }
+            }
+
+            const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
+            if (minutosRepouso >= tempoToleranciaMinutos && !encerrandoRef.current) {
+              console.log(`[Modo A - Tolerância Expirada] Tempo de parada (${tempoToleranciaMinutos} min) esgotado sem religamento. Encerrando sessão...`);
+              encerrandoRef.current = true;
+              emParadaTemporariaModoARef.current = false;
+              audioFeedback.tocarFimCorrida();
+              gerenciarNotificacaoPersistente(false);
+              handleEncerrarTurno(true, false).catch((err) => {
+                console.error('[Modo A] Falha ao encerrar turno após tolerância:', err);
+                encerrandoRef.current = false;
+              });
+              return;
+            }
           }
-          const segCorte = (Date.now() - inicioCorteIgnicaoRef.current) / 1000;
-          if (segCorte >= 45 && velAtualNum < 2.0 && !encerrandoRef.current) {
-            console.log('[Watchdog Auto-Stop] Gatilho 1 atingido (Corte de ignição / desconexão > 45s). Encerrando sessão...');
-            encerrandoRef.current = true;
-            audioFeedback.tocarFimCorrida();
-            handleEncerrarTurno(true, false).catch((err) => {
-              console.error('[Watchdog Auto-Stop] Falha ao auto-encerrar por corte de ignição:', err);
-              encerrandoRef.current = false;
-            });
-            return;
-          }
-        } else {
+        } else if (sessaoAtiva && !motorDesligado) {
+          // Motor ligado / religado: cancela temporizadores de parada
           inicioCorteIgnicaoRef.current = null;
+          if (inicioRepousoRef.current || emParadaTemporariaModoARef.current) {
+            console.log('[Modo A - Retomada] Motor religado! Retomando sessão unificada corrente.');
+            inicioRepousoRef.current = null;
+            emParadaTemporariaModoARef.current = false;
+          }
         }
 
         // =========================================================================
-        // GATILHO 2: Inatividade Prolongada Estacionado (3 minutos a 0 km/h sem deslocamento)
+        // GATILHO DE SEGURANÇA: Inatividade Absoluta Estacionado (30 minutos a 0 km/h)
         // =========================================================================
         const pontoAtualRef = ultimaPosicaoGravadaRef.current;
         if (velAtualNum < 0.5) {
@@ -1154,13 +1209,14 @@ export const CondutorPWA: React.FC = () => {
               inicioInatividadeParadoRef.current = Date.now();
             }
             const segInatividade = (Date.now() - inicioInatividadeParadoRef.current) / 1000;
-            if (segInatividade >= 180 && !encerrandoRef.current) { // 3 minutos
-              console.log('[Watchdog Auto-Stop] Gatilho 2 atingido (Veículo estacionado a 0 km/h por mais de 3 min). Encerrando sessão...');
+            // Tolerância máxima de segurança de inatividade: 30 minutos (1800s) para não fechar paradas legítimas
+            if (segInatividade >= 1800 && !encerrandoRef.current) {
+              console.log('[Watchdog Inatividade] Veículo estático por mais de 30 minutos contínuos. Encerrando sessão...');
               encerrandoRef.current = true;
               audioFeedback.tocarFimCorrida();
               gerenciarNotificacaoPersistente(false);
               handleEncerrarTurno(true, false).catch((err) => {
-                console.error('[Watchdog Auto-Stop] Falha ao auto-encerrar por inatividade:', err);
+                console.error('[Watchdog Inatividade] Falha ao auto-encerrar:', err);
                 encerrandoRef.current = false;
               });
               return;
@@ -1171,46 +1227,6 @@ export const CondutorPWA: React.FC = () => {
           if (pontoAtualRef) {
             ultimaPosicaoWatchdogRef.current = { lat: pontoAtualRef.lat, lng: pontoAtualRef.lng };
           }
-        }
-
-        // Fallback Legado do Desligamento Configurável
-        const motorDesligado = veiculoParadoOuRuidoGps && !motorComprovadamenteLigado && (
-          (rpmReal === 0 && tempoSemRespostaObdMs > 8000) ||
-          tempoSemRespostaObdMs > 12000 ||
-          (alternadorInativo && tempoSemRespostaObdMs > 6000)
-        );
-
-        if (sessaoAtiva && motorDesligado) {
-          if (tempoTolerancia === 0) {
-            if (!encerrandoRef.current) {
-              console.log('[Zero-Touch Direto] Desligamento confirmado (Tolerância = 0). Encerrando turno imediatamente...');
-              encerrandoRef.current = true;
-              audioFeedback.tocarFimCorrida();
-
-              handleEncerrarTurno(true, false)
-                .then(() => {
-                  console.log('[Zero-Touch Direto] Turno encerrado com sucesso.');
-                })
-                .catch((err) => {
-                  console.error('[Zero-Touch Direto] Falha ao encerrar:', err);
-                  encerrandoRef.current = false;
-                });
-            }
-          } else {
-            if (!inicioRepousoRef.current) {
-              inicioRepousoRef.current = Date.now();
-            }
-            const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
-            if (minutosRepouso >= tempoTolerancia && !encerrandoRef.current) {
-              encerrandoRef.current = true;
-              audioFeedback.tocarFimCorrida();
-              handleEncerrarTurno(true, false).catch(() => {
-                encerrandoRef.current = false;
-              });
-            }
-          }
-        } else if (sessaoAtiva && !motorDesligado) {
-          inicioRepousoRef.current = null;
         }
       }
     }, 4000);

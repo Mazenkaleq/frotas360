@@ -2545,7 +2545,9 @@ export class D1ApiClient {
             ...dados,
             tempo_alerta_parada_minutos: Number(dados?.tempo_alerta_parada_minutos ?? 10),
             modo_operacao_corridas: (dados?.modo_operacao_corridas as any) || 'hibrido',
-            tempo_tolerancia_desligado_minutos: Number(dados?.tempo_tolerancia_desligado_minutos ?? 10)
+            tempo_tolerancia_desligado_minutos: Number(dados?.tempo_tolerancia_desligado_minutos ?? 10),
+            modo_encerramento_viagem: dados?.modo_encerramento_viagem || 'MODO_B_IMEDIATO',
+            tolerancia_motor_desligado_minutos: Number(dados?.tolerancia_motor_desligado_minutos ?? dados?.tempo_tolerancia_desligado_minutos ?? 10)
           };
           localDb.salvarParametrizacao(normalizado);
           return normalizado;
@@ -2559,7 +2561,9 @@ export class D1ApiClient {
       ...local,
       tempo_alerta_parada_minutos: Number(local?.tempo_alerta_parada_minutos ?? 10),
       modo_operacao_corridas: (local?.modo_operacao_corridas as any) || 'hibrido',
-      tempo_tolerancia_desligado_minutos: Number(local?.tempo_tolerancia_desligado_minutos ?? 10)
+      tempo_tolerancia_desligado_minutos: Number(local?.tempo_tolerancia_desligado_minutos ?? 10),
+      modo_encerramento_viagem: local?.modo_encerramento_viagem || 'MODO_B_IMEDIATO',
+      tolerancia_motor_desligado_minutos: Number(local?.tolerancia_motor_desligado_minutos ?? local?.tempo_tolerancia_desligado_minutos ?? 10)
     };
   }
 
@@ -2568,7 +2572,9 @@ export class D1ApiClient {
       ...dados,
       tempo_alerta_parada_minutos: Number(dados.tempo_alerta_parada_minutos ?? localDb.getParametrizacao().tempo_alerta_parada_minutos ?? 10),
       modo_operacao_corridas: dados.modo_operacao_corridas ?? localDb.getParametrizacao().modo_operacao_corridas ?? 'hibrido',
-      tempo_tolerancia_desligado_minutos: Number(dados.tempo_tolerancia_desligado_minutos ?? localDb.getParametrizacao().tempo_tolerancia_desligado_minutos ?? 10)
+      tempo_tolerancia_desligado_minutos: Number(dados.tempo_tolerancia_desligado_minutos ?? localDb.getParametrizacao().tempo_tolerancia_desligado_minutos ?? 10),
+      modo_encerramento_viagem: dados.modo_encerramento_viagem ?? localDb.getParametrizacao().modo_encerramento_viagem ?? 'MODO_B_IMEDIATO',
+      tolerancia_motor_desligado_minutos: Number(dados.tolerancia_motor_desligado_minutos ?? dados.tempo_tolerancia_desligado_minutos ?? localDb.getParametrizacao().tolerancia_motor_desligado_minutos ?? 10)
     });
     if (this.isConfigured) {
       try {

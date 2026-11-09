@@ -17,7 +17,8 @@ import {
   Sliders,
   Database,
   Server,
-  Cpu
+  Cpu,
+  Clock
 } from 'lucide-react';
 import { dbRouter, DatabaseProvider } from '../services/fleetDatabaseRouter';
 import { useStore } from '../store/useStore';
@@ -72,7 +73,9 @@ export const ParametrizacaoVisual: React.FC = () => {
   const [formData, setFormData] = useState({
     tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos ?? 10),
     modo_operacao_corridas: parametrizacao?.modo_operacao_corridas || 'hibrido',
-    tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10)
+    tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10),
+    modo_encerramento_viagem: (parametrizacao?.modo_encerramento_viagem as 'MODO_A_PARADAS' | 'MODO_B_IMEDIATO') || 'MODO_B_IMEDIATO',
+    tolerancia_motor_desligado_minutos: Number(parametrizacao?.tolerancia_motor_desligado_minutos ?? parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10)
   });
 
   useEffect(() => {
@@ -88,7 +91,9 @@ export const ParametrizacaoVisual: React.FC = () => {
         ...prev,
         tempo_alerta_parada_minutos: Number(parametrizacao?.tempo_alerta_parada_minutos ?? 10),
         modo_operacao_corridas: parametrizacao?.modo_operacao_corridas || 'hibrido',
-        tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10)
+        tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10),
+        modo_encerramento_viagem: (parametrizacao?.modo_encerramento_viagem as 'MODO_A_PARADAS' | 'MODO_B_IMEDIATO') || 'MODO_B_IMEDIATO',
+        tolerancia_motor_desligado_minutos: Number(parametrizacao?.tolerancia_motor_desligado_minutos ?? parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10)
       }));
     }
   }, [parametrizacao]);
@@ -155,7 +160,9 @@ export const ParametrizacaoVisual: React.FC = () => {
         modo_padrao_tema: modoPadraoTema,
         tempo_alerta_parada_minutos: formData.tempo_alerta_parada_minutos,
         modo_operacao_corridas: formData.modo_operacao_corridas || 'hibrido',
-        tempo_tolerancia_desligado_minutos: Number(formData.tempo_tolerancia_desligado_minutos ?? 10)
+        tempo_tolerancia_desligado_minutos: Number(formData.tempo_tolerancia_desligado_minutos ?? 10),
+        modo_encerramento_viagem: formData.modo_encerramento_viagem || 'MODO_B_IMEDIATO',
+        tolerancia_motor_desligado_minutos: Number(formData.tolerancia_motor_desligado_minutos ?? formData.tempo_tolerancia_desligado_minutos ?? 10)
       });
 
       if (ok) {
@@ -178,7 +185,9 @@ export const ParametrizacaoVisual: React.FC = () => {
       setFormData({
         tempo_alerta_parada_minutos: 10,
         modo_operacao_corridas: 'hibrido',
-        tempo_tolerancia_desligado_minutos: 10
+        tempo_tolerancia_desligado_minutos: 10,
+        modo_encerramento_viagem: 'MODO_B_IMEDIATO',
+        tolerancia_motor_desligado_minutos: 10
       });
       setMensagem('Configurações padrão restauradas.');
       setTimeout(() => setMensagem(null), 4000);
@@ -429,48 +438,125 @@ export const ParametrizacaoVisual: React.FC = () => {
                 </p>
               </div>
 
-              {/* Modo de Operação de Corridas (Zero-Touch) */}
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-slate-300">
-                  Modo de Operação de Corridas
-                </label>
-                <select
-                  name="modo_operacao_corridas"
-                  value={formData.modo_operacao_corridas || 'hibrido'}
-                  onChange={(e) => setFormData({ ...formData, modo_operacao_corridas: e.target.value as any })}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white"
-                >
-                  <option value="hibrido">Híbrido (Manual + Zero-Touch Automático) [Recomendado]</option>
-                  <option value="automatico">100% Automático Zero-Touch (Ignora botões manuais)</option>
-                  <option value="manual">Manual Tradicional (Apenas botões do condutor)</option>
-                </select>
-                <p className="text-xs text-slate-400">
-                  Controla se o início e término de corridas dependem do condutor ou da ignição/deslocamento.
-                </p>
-              </div>
+              {/* Modo de Operação de Corridas */}
+              <div className="space-y-4 pt-2 border-t border-slate-800">
+                <div className="flex items-center justify-between">
+                  <label className="text-sm font-bold text-white flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-sky-400" />
+                    Modo de Operação de Corridas (Encerramento de Sessão)
+                  </label>
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-sky-300 border border-slate-700">
+                    {formData.modo_encerramento_viagem === 'MODO_A_PARADAS' ? 'Modo A Ativo' : 'Modo B Ativo'}
+                  </span>
+                </div>
 
-              {/* Tolerância para Encerramento com Motor Desligado */}
-              <div className="space-y-2">
-                <label className="text-sm font-medium text-slate-300">
-                  Tolerância com Motor Desligado (Minutos)
-                </label>
-                <select
-                  name="tempo_tolerancia_desligado_minutos"
-                  value={formData.tempo_tolerancia_desligado_minutos ?? 10}
-                  onChange={(e) => setFormData({ ...formData, tempo_tolerancia_desligado_minutos: Number(e.target.value) })}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white text-sm focus:outline-none focus:border-sky-500"
-                >
-                  <option value={0}>0 minutos (Encerramento Imediato ao Desligar Motor)</option>
-                  <option value={5}>5 minutos (Paradas curtas)</option>
-                  <option value={10}>10 minutos (Padrão com Tolerância)</option>
-                  <option value={15}>15 minutos (Serviços e protocolos)</option>
-                  <option value={20}>20 minutos (Atendimentos externos)</option>
-                  <option value={30}>30 minutos (Paradas operacionais longas)</option>
-                  <option value={60}>60 minutos (Máxima tolerância)</option>
-                </select>
-                <p className="text-xs text-slate-400">
-                  Com 0 minutos, a corrida encerra e consolida no D1 assim que o motorista desliga o veículo. Com tolerância &gt; 0, aguarda o tempo configurado antes de finalizar.
-                </p>
+                {/* Chave Seletora Operacional: Modo A vs Modo B */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div
+                    onClick={() => setFormData(prev => ({ ...prev, modo_encerramento_viagem: 'MODO_A_PARADAS' }))}
+                    className={`cursor-pointer p-4 rounded-xl border transition-all ${
+                      formData.modo_encerramento_viagem === 'MODO_A_PARADAS'
+                        ? 'bg-sky-500/10 border-sky-500 ring-1 ring-sky-500/50 shadow-lg shadow-sky-500/10'
+                        : 'bg-slate-800/40 border-slate-750 hover:bg-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <input
+                        type="radio"
+                        name="modo_encerramento_viagem"
+                        checked={formData.modo_encerramento_viagem === 'MODO_A_PARADAS'}
+                        onChange={() => setFormData(prev => ({ ...prev, modo_encerramento_viagem: 'MODO_A_PARADAS' }))}
+                        className="mt-1 text-sky-500 focus:ring-sky-500"
+                      />
+                      <div className="space-y-1">
+                        <span className="text-sm font-bold text-white block">
+                          Modo A: Rota Unificada (Agrupa paradas rápidas no mesmo Dossiê)
+                        </span>
+                        <p className="text-xs text-slate-400 leading-relaxed">
+                          Ao desligar o motor (<span className="text-slate-300 font-mono">RPM = 0</span>), o sistema registra evento de <strong className="text-amber-400">PARADA</strong> e aguarda a tolerância configurada. Ao religar dentro do prazo, mantém a <strong className="text-sky-300">mesma sessão contínua</strong> sem fragmentar o dossiê.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    onClick={() => setFormData(prev => ({ ...prev, modo_encerramento_viagem: 'MODO_B_IMEDIATO' }))}
+                    className={`cursor-pointer p-4 rounded-xl border transition-all ${
+                      formData.modo_encerramento_viagem === 'MODO_B_IMEDIATO'
+                        ? 'bg-emerald-500/10 border-emerald-500 ring-1 ring-emerald-500/50 shadow-lg shadow-emerald-500/10'
+                        : 'bg-slate-800/40 border-slate-750 hover:bg-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <input
+                        type="radio"
+                        name="modo_encerramento_viagem"
+                        checked={formData.modo_encerramento_viagem === 'MODO_B_IMEDIATO'}
+                        onChange={() => setFormData(prev => ({ ...prev, modo_encerramento_viagem: 'MODO_B_IMEDIATO' }))}
+                        className="mt-1 text-emerald-500 focus:ring-emerald-500"
+                      />
+                      <div className="space-y-1">
+                        <span className="text-sm font-bold text-white block">
+                          Modo B: Corte por Ignição (Encerra a cada desligamento do motor)
+                        </span>
+                        <p className="text-xs text-slate-400 leading-relaxed">
+                          Desligou o motor (<span className="text-slate-300 font-mono">RPM = 0</span>), encerra e consolida a corrida no ato, tocando beep de conclusão e liberando a viatura. Ao religar, abre uma nova corrida com novo ID de sessão.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-slate-300">
+                      Gatilho de Disparo de Início/Fim
+                    </label>
+                    <select
+                      name="modo_operacao_corridas"
+                      value={formData.modo_operacao_corridas || 'hibrido'}
+                      onChange={(e) => setFormData({ ...formData, modo_operacao_corridas: e.target.value as any })}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white text-sm"
+                    >
+                      <option value="hibrido">Híbrido (Manual + Zero-Touch Automático) [Recomendado]</option>
+                      <option value="automatico">100% Automático Zero-Touch (Ignora botões manuais)</option>
+                      <option value="manual">Manual Tradicional (Apenas botões do condutor)</option>
+                    </select>
+                    <p className="text-xs text-slate-400">
+                      Controla se o início e término de corridas dependem do condutor ou da ignição/deslocamento.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium text-slate-300">
+                      Tolerância de Parada do Modo A (Minutos)
+                    </label>
+                    <select
+                      name="tempo_tolerancia_desligado_minutos"
+                      value={formData.tempo_tolerancia_desligado_minutos ?? 10}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setFormData({
+                          ...formData,
+                          tempo_tolerancia_desligado_minutos: val,
+                          tolerancia_motor_desligado_minutos: val
+                        });
+                      }}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-lg p-2.5 text-white text-sm focus:outline-none focus:border-sky-500"
+                    >
+                      <option value={0}>0 minutos (Sem tolerância)</option>
+                      <option value={5}>5 minutos (Paradas curtas / semáforo / abastecimento)</option>
+                      <option value={10}>10 minutos (Padrão recomendado para fiscalização)</option>
+                      <option value={15}>15 minutos (Serviços e protocolos externos)</option>
+                      <option value={20}>20 minutos (Atendimentos operacionais)</option>
+                      <option value={30}>30 minutos (Paradas operacionais longas)</option>
+                      <option value={60}>60 minutos (Máxima tolerância do turno)</option>
+                    </select>
+                    <p className="text-xs text-slate-400">
+                      Tempo máximo em que a viatura pode permanecer com motor desligado no Modo A antes do encerramento definitivo automático.
+                    </p>
+                  </div>
+                </div>
               </div>
             </div>
           </div>

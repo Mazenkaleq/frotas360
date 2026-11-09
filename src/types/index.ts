@@ -436,6 +436,8 @@ export interface ParametrizacaoSistema {
   tempo_alerta_parada_minutos?: number;
   modo_operacao_corridas?: 'manual' | 'automatico' | 'hibrido';
   tempo_tolerancia_desligado_minutos?: number;
+  modo_encerramento_viagem?: 'MODO_A_PARADAS' | 'MODO_B_IMEDIATO';
+  tolerancia_motor_desligado_minutos?: number;
   atualizado_em: string;
 }
 
