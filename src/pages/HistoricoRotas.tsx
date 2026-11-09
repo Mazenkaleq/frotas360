@@ -38,7 +38,7 @@ import { d1Api } from '../services/d1Api';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { RouteMatchingService, formatarNumeroSeguro, extrairDataSegura } from '../services/routeMatchingService';
 import { SnapToRoadService } from '../services/snapToRoadService';
-import { formatarDistanciaLegivel, obterPartesDistanciaLegivel } from '../utils/formatters';
+import { formatarDistanciaDisplay, formatarDistanciaLegivel, obterPartesDistanciaLegivel } from '../utils/formatters';
 
 // ============================================================================
 // PARADAS / OCIOSIDADE
@@ -2088,8 +2088,9 @@ const HistoricoRotas: React.FC = () => {
                     const numCorrida = String(sessoes.length - idx).padStart(2, '0');
                     const iniHora = extrairHoraSegura(s?.iniciado_em);
                     const fimHora = s?.finalizado_em ? extrairHoraSegura(s.finalizado_em) : 'em andamento';
-                    const infoDist = s?.distancia_km !== undefined && s?.distancia_km !== null
-                      ? ` (${formatarDistanciaLegivel(s.distancia_km, 'km')})`
+                    const kmVal = s?.distancia_km ?? (s as any)?.distancia_total_km;
+                    const infoDist = kmVal !== undefined && kmVal !== null
+                      ? ` (${formatarDistanciaDisplay(kmVal).textoCompleto})`
                       : '';
                     
                     let condutorNome = '';
@@ -2214,10 +2215,10 @@ const HistoricoRotas: React.FC = () => {
             </span>
           </div>
           {(() => {
-            const partesDist = obterPartesDistanciaLegivel(distanciaKm, 'km');
+            const distInfo = formatarDistanciaDisplay(distanciaKm);
             return (
               <div className="text-xl font-black font-mono text-white">
-                {partesDist.valor} <span className="text-xs font-normal text-slate-400">{partesDist.unidade}</span>
+                {distInfo.valor} <span className="text-xs font-normal text-slate-400">{distInfo.unidade}</span>
               </div>
             );
           })()}

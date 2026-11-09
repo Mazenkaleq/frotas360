@@ -40,6 +40,7 @@ import { getFullVersionString } from '../version';
 import { ClusterAnalogico } from '../components/telemetria/ClusterAnalogico';
 import { audioFeedback } from '../utils/audioFeedback';
 import { dbRouter } from '../services/fleetDatabaseRouter';
+import { formatarDistanciaDisplay } from '../utils/formatters';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
@@ -2393,13 +2394,20 @@ export const CondutorPWA: React.FC = () => {
                   <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
                     <MapPin className="w-3 h-3 text-sky-400" /> Corrida Atual
                   </span>
-                  <div className="font-mono text-3xl font-black text-sky-400 mt-0.5 tracking-tight">
-                    {distanciaTotal.toFixed(2)}
-                    <span className="text-xs font-normal text-slate-400 ml-1">km</span>
-                  </div>
-                  <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">
-                    Distância Percorrida
-                  </span>
+                  {(() => {
+                    const distInfo = formatarDistanciaDisplay(distanciaTotal);
+                    return (
+                      <div className="flex flex-col items-center justify-center mt-0.5">
+                        <div className="flex items-baseline justify-center gap-1">
+                          <span className="font-mono text-3xl font-black text-sky-400 tracking-tight">{distInfo.valor}</span>
+                          <span className="text-xs font-semibold text-slate-400">{distInfo.unidade}</span>
+                        </div>
+                        <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">
+                          Distância Percorrida
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Consumo */}
