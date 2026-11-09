@@ -201,14 +201,19 @@ export const CondutorPWA: React.FC = () => {
   const litrosConsumidosSessaoRef = useRef<number>(0);
   const ultimoConsumoTimestampRef = useRef<number>(Date.now());
 
-  // Monitoramento autônomo de repouso prolongado (> 7 minutos parado e desligado)
+  // Monitoramento autônomo de repouso prolongado, corte de ignição e inatividade (Watchdog Auto-Stop)
   const inicioRepousoRef = useRef<number | null>(null);
+  const inicioCorteIgnicaoRef = useRef<number | null>(null);
+  const inicioInatividadeParadoRef = useRef<number | null>(null);
+  const ultimaPosicaoWatchdogRef = useRef<{ lat: number; lng: number } | null>(null);
   const encerrandoRef = useRef<boolean>(false);
 
   // Notificação Persistente de Foreground / Background Tracking
   const notifPersistenteRef = useRef<any>(null);
   const gerenciarNotificacaoPersistente = async (ativo: boolean, placa?: string) => {
     try {
+      await telemetriaService.gerenciarForegroundNotification(ativo, placa);
+
       if (typeof window === 'undefined') return;
       if (!('Notification' in window)) return;
 
@@ -217,11 +222,13 @@ export const CondutorPWA: React.FC = () => {
           await Notification.requestPermission().catch(() => {});
         }
         if (Notification.permission === 'granted') {
+          const tituloNotif = 'Frotas-360 - Rastreamento Ativo';
+          const corpoNotif = 'Telemetria e rota sendo registradas em tempo real.';
           // Exibe ou atualiza notificação persistente via Service Worker ou Notification API
           if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
             const reg = await navigator.serviceWorker.ready;
-            reg.showNotification('Frotas 360 - Telemetria Ativa', {
-              body: `Viatura ${placa || 'Operacional'} em monitoramento contínuo (OBD2 + GPS)`,
+            reg.showNotification(tituloNotif, {
+              body: corpoNotif,
               icon: '/pwa-192x192.png',
               badge: '/pwa-192x192.png',
               tag: 'frotas360-foreground-tracking',
@@ -229,8 +236,8 @@ export const CondutorPWA: React.FC = () => {
               silent: true
             } as any).catch(() => {});
           } else if (!notifPersistenteRef.current) {
-            notifPersistenteRef.current = new Notification('Frotas 360 - Telemetria Ativa', {
-              body: `Viatura ${placa || 'Operacional'} em monitoramento contínuo (OBD2 + GPS)`,
+            notifPersistenteRef.current = new Notification(tituloNotif, {
+              body: corpoNotif,
               icon: '/pwa-192x192.png',
               tag: 'frotas360-foreground-tracking',
               silent: true
@@ -253,11 +260,12 @@ export const CondutorPWA: React.FC = () => {
     }
   };
 
-  // Screen WakeLock para iPhone (iOS Safari) e dispositivos móveis (mantém a tela acesa no suporte)
+  // Screen WakeLock para manter a CPU e sensores ativos durante tela apagada ou em suporte
   const wakeLockRef = useRef<any>(null);
 
   const solicitarWakeLock = async () => {
     try {
+      await telemetriaService.ativarWakeLock();
       if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
         wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
         console.log('[CondutorPWA] Screen WakeLock ativado com sucesso.');
@@ -268,6 +276,7 @@ export const CondutorPWA: React.FC = () => {
   };
 
   const liberarWakeLock = async () => {
+    await telemetriaService.liberarWakeLock();
     if (wakeLockRef.current) {
       try {
         await wakeLockRef.current.release();
@@ -598,7 +607,6 @@ export const CondutorPWA: React.FC = () => {
       (pos) => {
         const { latitude, longitude, speed, heading } = pos.coords;
         const agora = Date.now();
-
         // 1. Leitura bruta de velocidade do GPS e do OBD2 com Deadband (3.5 km/h) e Spike Filter (160 km/h)
         const velGpsBruta = (speed !== null && !isNaN(speed) && speed >= 0) ? +(speed * 3.6).toFixed(1) : 0;
         const obdLive = obdBluetoothService.getTelemetria();
@@ -1011,42 +1019,114 @@ export const CondutorPWA: React.FC = () => {
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('online', handleOnline);
 
-    // Tentativa periódica de descarregar fila offline a cada 6 segundos (retentativa contínua resiliente)
+    // Tentativa periódica de descarregar fila offline a cada 4 segundos (retentativa contínua resiliente)
     const syncInterval = setInterval(() => {
       if (sessaoAtiva) {
         descarregarFilaOffline();
 
-        // 3. Automação Zero Toque: Leitura do valor atualizado via REF (evita stale closure)
+        // 3. Automação Zero Toque e Watchdog de Encerramento Automático (Auto-Stop)
         const configAtual = parametrizacaoRef.current;
         const rawTol = configAtual?.tempo_tolerancia_desligado_minutos;
 
         // Se for exatamente 0 ou string "0", assume 0 estrito
         const tempoTolerancia = (rawTol !== undefined && rawTol !== null && !isNaN(Number(rawTol)))
           ? Number(rawTol)
-          : 0; // Fallback seguro agora é 0 (imediato)
+          : 0;
 
         // Leitura em tempo real direta do serviço (evita valores congelados no React State)
         const telemetriaAoVivo = obdBluetoothService.getTelemetria();
         const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
         
-        // RPM real (se não recebe pacotes há mais de 4s, o motor com certeza foi desligado)
+        // RPM real (se não recebe pacotes há mais de 4s, o motor foi desligado ou OBD desconectou)
         const rpmReal = tempoSemRespostaObdMs > 4000 ? 0 : Number(telemetriaAoVivo.rpm || obdData.rpm || 0);
         
         // Tensão real do alternador/bateria
         const tensaoReal = Number(telemetriaAoVivo.tensaoBateria || obdData.tensaoBateria || 0);
 
-        // Veículo parado ou apenas oscilação de GPS parado (< 5 km/h)
-        const veiculoParadoOuRuidoGps = Number(velocidade || 0) < 5;
+        // Velocidade atual do veículo
+        const velAtualNum = Number(velocidade || 0);
+        const veiculoParadoOuRuidoGps = velAtualNum < 2.0;
 
-        // BUILD-178 - Regra Blindada de Auditoria Anti-Falso Positivo:
-        // 1. Motor inquestionavelmente LIGADO se RPM indicar rotação de combustão
+        // Status de conectividade OBD
+        const obdDesconectado = !obdBluetoothService.isConnectedDevice() && telemetriaAoVivo.status !== 'conectado_bluetooth';
         const motorComprovadamenteLigado = rpmReal >= 400;
-
-        // 2. Tensão de repouso automotivo: alternador inativo ocorre tipicamente abaixo de 12.5V (e não 13.3V)
         const alternadorInativo = tensaoReal > 0 && tensaoReal <= 12.5;
 
-        // 3. Critério estrito de ignição desligada:
-        // O motor só é considerado desligado se NÃO houver RPM de combustão E (a ECU parou de responder há mais de 10s OU a tensão caiu abaixo de 12.5V)
+        // Condição de ignição desligada ou desconexão OBD
+        const corteIgnicaoOuDesconexao = (
+          (obdDesconectado || rpmReal === 0 || alternadorInativo) &&
+          veiculoParadoOuRuidoGps
+        );
+
+        // =========================================================================
+        // GATILHO 1: Corte de Ignição / Desconexão OBD-II (Contagem Regressiva 45s)
+        // =========================================================================
+        if (corteIgnicaoOuDesconexao) {
+          if (!inicioCorteIgnicaoRef.current) {
+            inicioCorteIgnicaoRef.current = Date.now();
+          }
+          const segCorte = (Date.now() - inicioCorteIgnicaoRef.current) / 1000;
+          if (segCorte >= 45 && velAtualNum < 2.0 && !encerrandoRef.current) {
+            console.log('[Watchdog Auto-Stop] Gatilho 1 atingido (Corte de ignição / desconexão > 45s). Encerrando sessão...');
+            encerrandoRef.current = true;
+            audioFeedback.tocarFimCorrida();
+            handleEncerrarTurno(true, false).catch((err) => {
+              console.error('[Watchdog Auto-Stop] Falha ao auto-encerrar por corte de ignição:', err);
+              encerrandoRef.current = false;
+            });
+            return;
+          }
+        } else {
+          inicioCorteIgnicaoRef.current = null;
+        }
+
+        // =========================================================================
+        // GATILHO 2: Inatividade Prolongada Estacionado (3 minutos a 0 km/h sem deslocamento)
+        // =========================================================================
+        const pontoAtualRef = ultimaPosicaoGravadaRef.current;
+        if (velAtualNum < 0.5) {
+          let semDeslocamento = true;
+          if (ultimaPosicaoWatchdogRef.current && pontoAtualRef) {
+            const deslocamentoM = calcularDistanciaMetros(
+              ultimaPosicaoWatchdogRef.current.lat,
+              ultimaPosicaoWatchdogRef.current.lng,
+              pontoAtualRef.lat,
+              pontoAtualRef.lng
+            );
+            if (deslocamentoM > 20) {
+              semDeslocamento = false;
+              ultimaPosicaoWatchdogRef.current = { lat: pontoAtualRef.lat, lng: pontoAtualRef.lng };
+              inicioInatividadeParadoRef.current = Date.now();
+            }
+          } else if (pontoAtualRef) {
+            ultimaPosicaoWatchdogRef.current = { lat: pontoAtualRef.lat, lng: pontoAtualRef.lng };
+          }
+
+          if (semDeslocamento) {
+            if (!inicioInatividadeParadoRef.current) {
+              inicioInatividadeParadoRef.current = Date.now();
+            }
+            const segInatividade = (Date.now() - inicioInatividadeParadoRef.current) / 1000;
+            if (segInatividade >= 180 && !encerrandoRef.current) { // 3 minutos
+              console.log('[Watchdog Auto-Stop] Gatilho 2 atingido (Veículo estacionado a 0 km/h por mais de 3 min). Encerrando sessão...');
+              encerrandoRef.current = true;
+              audioFeedback.tocarFimCorrida();
+              gerenciarNotificacaoPersistente(false);
+              handleEncerrarTurno(true, false).catch((err) => {
+                console.error('[Watchdog Auto-Stop] Falha ao auto-encerrar por inatividade:', err);
+                encerrandoRef.current = false;
+              });
+              return;
+            }
+          }
+        } else {
+          inicioInatividadeParadoRef.current = null;
+          if (pontoAtualRef) {
+            ultimaPosicaoWatchdogRef.current = { lat: pontoAtualRef.lat, lng: pontoAtualRef.lng };
+          }
+        }
+
+        // Fallback Legado do Desligamento Configurável
         const motorDesligado = veiculoParadoOuRuidoGps && !motorComprovadamenteLigado && (
           (rpmReal === 0 && tempoSemRespostaObdMs > 8000) ||
           tempoSemRespostaObdMs > 12000 ||
@@ -1070,7 +1150,6 @@ export const CondutorPWA: React.FC = () => {
                 });
             }
           } else {
-            // Contagem de repouso para tolerâncias > 0 min
             if (!inicioRepousoRef.current) {
               inicioRepousoRef.current = Date.now();
             }
@@ -1087,7 +1166,7 @@ export const CondutorPWA: React.FC = () => {
           inicioRepousoRef.current = null;
         }
       }
-    }, 6000);
+    }, 4000);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);

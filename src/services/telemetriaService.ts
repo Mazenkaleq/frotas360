@@ -162,6 +162,91 @@ class TelemetriaService {
     };
     return JSON.stringify(payload);
   }
+
+  // =========================================================================
+  // GESTÃO DE FOREGROUND SERVICE, NOTIFICAÇÃO CONTÍNUA E WAKELOCK (TELA APAGADA)
+  // =========================================================================
+  private wakeLockSentinel: any = null;
+  private notifAtiva: any = null;
+
+  /**
+   * Solicita WakeLock da tela / CPU para evitar suspensão profunda do dispositivo móvel
+   */
+  public async ativarWakeLock(): Promise<boolean> {
+    try {
+      if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
+        this.wakeLockSentinel = await (navigator as any).wakeLock.request('screen');
+        this.wakeLockSentinel.addEventListener('release', () => {
+          this.wakeLockSentinel = null;
+        });
+        return true;
+      }
+    } catch (e) {
+      console.warn('[TelemetriaService] WakeLock não concedido pelo SO:', e);
+    }
+    return false;
+  }
+
+  /**
+   * Libera o WakeLock do sistema
+   */
+  public async liberarWakeLock(): Promise<void> {
+    if (this.wakeLockSentinel) {
+      try {
+        await this.wakeLockSentinel.release();
+      } catch (e) {}
+      this.wakeLockSentinel = null;
+    }
+  }
+
+  /**
+   * Gerencia notificação persistente de Foreground Service para garantir execução com tela apagada
+   */
+  public async gerenciarForegroundNotification(ativo: boolean, placa?: string): Promise<void> {
+    if (typeof window === 'undefined') return;
+
+    try {
+      if (!('Notification' in window)) return;
+
+      if (ativo) {
+        if (Notification.permission === 'default') {
+          await Notification.requestPermission().catch(() => {});
+        }
+
+        if (Notification.permission === 'granted') {
+          const titulo = 'Frotas-360 - Rastreamento Ativo';
+          const opcoes: any = {
+            body: 'Telemetria e rota sendo registradas em tempo real.',
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
+            tag: 'frotas360-foreground-tracking',
+            renotify: false,
+            silent: true,
+            requireInteraction: true
+          };
+
+          if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+            const reg = await navigator.serviceWorker.ready;
+            await reg.showNotification(titulo, opcoes);
+          } else if (!this.notifAtiva) {
+            this.notifAtiva = new Notification(titulo, opcoes);
+          }
+        }
+      } else {
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.ready;
+          const notifs = await reg.getNotifications({ tag: 'frotas360-foreground-tracking' });
+          notifs.forEach(n => n.close());
+        }
+        if (this.notifAtiva) {
+          this.notifAtiva.close();
+          this.notifAtiva = null;
+        }
+      }
+    } catch (err) {
+      console.warn('[TelemetriaService] Falha ao gerenciar foreground notification:', err);
+    }
+  }
 }
 
 export const telemetriaService = TelemetriaService.getInstance();
