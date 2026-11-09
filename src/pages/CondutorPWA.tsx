@@ -1004,7 +1004,7 @@ export const CondutorPWA: React.FC = () => {
           descarregarFilaOffline();
         }
       }).catch(() => {});
-    }, 4000);
+    }, 1500);
 
     return () => {
       clearInterval(heartbeatTimer);
@@ -1067,7 +1067,7 @@ export const CondutorPWA: React.FC = () => {
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('online', handleOnline);
 
-    // Tentativa periódica de descarregar fila offline a cada 4 segundos (retentativa contínua resiliente)
+    // Loop de sincronização e watchdog de alta reatividade (1.5s) para resposta rápida de ignição
     const syncInterval = setInterval(() => {
       if (sessaoAtiva) {
         descarregarFilaOffline();
@@ -1086,8 +1086,8 @@ export const CondutorPWA: React.FC = () => {
         const telemetriaAoVivo = obdBluetoothService.getTelemetria();
         const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
         
-        // RPM real (se não recebe pacotes há mais de 4s, o motor foi desligado ou OBD desconectou)
-        const rpmReal = tempoSemRespostaObdMs > 4000 ? 0 : Number(telemetriaAoVivo.rpm || obdData.rpm || 0);
+        // RPM real (se não recebe pacotes há mais de 2.5s, o motor foi desligado ou OBD desconectou)
+        const rpmReal = tempoSemRespostaObdMs > 2500 ? 0 : Number(telemetriaAoVivo.rpm || obdData.rpm || 0);
         
         // Tensão real do alternador/bateria
         const tensaoReal = Number(telemetriaAoVivo.tensaoBateria || obdData.tensaoBateria || 0);
@@ -1104,7 +1104,7 @@ export const CondutorPWA: React.FC = () => {
         // Condição de ignição desligada ou desconexão OBD
         const motorDesligado = veiculoParadoOuRuidoGps && !motorComprovadamenteLigado && (
           obdDesconectado || rpmReal === 0 || alternadorInativo ||
-          tempoSemRespostaObdMs > 8000
+          tempoSemRespostaObdMs > 3000
         );
 
         // =========================================================================
@@ -1113,23 +1113,31 @@ export const CondutorPWA: React.FC = () => {
         if (sessaoAtiva && motorDesligado) {
           if (modoEncerramento === 'MODO_B_IMEDIATO' || tempoToleranciaMinutos === 0) {
             // =====================================================================
-            // MODO B: Corte Imediato por Ignição (Encerramento no ato)
+            // MODO B: Corte Imediato por Ignição (Debounce estrito de 3 segundos)
             // =====================================================================
-            if (!encerrandoRef.current) {
-              console.log('[Modo B - Corte Imediato] Motor desligado detectado. Encerrando corrida no ato...');
-              encerrandoRef.current = true;
-              audioFeedback.tocarFimCorrida();
-              gerenciarNotificacaoPersistente(false);
-              handleEncerrarTurno(true, false).catch((err) => {
-                console.error('[Modo B] Falha ao encerrar turno:', err);
-                encerrandoRef.current = false;
-              });
-              return;
+            if (!inicioCorteIgnicaoRef.current) {
+              inicioCorteIgnicaoRef.current = Date.now();
+              console.log('[Modo B - Watchdog] Possível corte de ignição detectado (RPM=0). Iniciando debounce de 3 segundos...');
+            } else {
+              const decorridoCorteMs = Date.now() - inicioCorteIgnicaoRef.current;
+              if (decorridoCorteMs >= 3000 && !encerrandoRef.current) {
+                console.log(`[Modo B - Corte Imediato] Motor permaneceu desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s. Encerrando corrida no ato...`);
+                encerrandoRef.current = true;
+                audioFeedback.tocarFimCorrida();
+                gerenciarNotificacaoPersistente(false);
+                handleEncerrarTurno(true, false).catch((err) => {
+                  console.error('[Modo B] Falha ao encerrar turno:', err);
+                  encerrandoRef.current = false;
+                  inicioCorteIgnicaoRef.current = null;
+                });
+                return;
+              }
             }
           } else {
             // =====================================================================
             // MODO A: Rota Unificada (Agrupa paradas rápidas no mesmo Dossiê)
             // =====================================================================
+            inicioCorteIgnicaoRef.current = null;
             if (!inicioRepousoRef.current) {
               inicioRepousoRef.current = Date.now();
               console.log(`[Modo A - Parada Temporária] Motor desligado. Tolerância iniciada: ${tempoToleranciaMinutos} minutos.`);
@@ -1224,7 +1232,7 @@ export const CondutorPWA: React.FC = () => {
           }
         }
       }
-    }, 4000);
+    }, 1500);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -1717,7 +1725,7 @@ export const CondutorPWA: React.FC = () => {
     try {
       setEncerrando(true);
 
-      // 1. Obtém a coordenada real de Destino com GPS de alta precisão
+      // 1. Obtém a coordenada real de Destino com GPS
       let latFinal = veiculoAtivo.ultima_latitude || 0;
       let lngFinal = veiculoAtivo.ultima_longitude || 0;
       try {
@@ -1725,8 +1733,8 @@ export const CondutorPWA: React.FC = () => {
           if (navigator.geolocation) {
             navigator.geolocation.getCurrentPosition(resolve, reject, {
               enableHighAccuracy: true,
-              timeout: 10000,
-              maximumAge: 0
+              timeout: 1500, // Timeout curto (1.5s) para encerramento veloz
+              maximumAge: 10000
             });
           } else {
             reject(new Error('GPS indisponível'));
@@ -1760,8 +1768,16 @@ export const CondutorPWA: React.FC = () => {
         console.warn('[CondutorPWA] Falha ao enviar ponto final de telemetria:', e);
       }
 
-      // 3. Geocodificação reversa real do Destino
-      const enderecoDestino = await obterEnderecoReverso(latFinal, lngFinal);
+      // 3. Geocodificação reversa do Destino (com timeout rápido para não reter encerramento imediato)
+      let enderecoDestino = 'Destino Registrado';
+      try {
+        enderecoDestino = await Promise.race([
+          obterEnderecoReverso(latFinal, lngFinal),
+          new Promise<string>((_, reject) => setTimeout(() => reject(new Error('Timeout reverso')), 1200))
+        ]);
+      } catch (e) {
+        enderecoDestino = `Lat: ${latFinal.toFixed(4)}, Lng: ${lngFinal.toFixed(4)}`;
+      }
 
       // 4. Atualiza sessoes_viatura (finalizado_em: datetime('now'), status: 'finalizado')
       const inicioTime = new Date(sessaoAtiva.iniciado_em).getTime();

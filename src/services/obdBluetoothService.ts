@@ -917,24 +917,24 @@ class ObdBluetoothService {
 
     try {
       if (this.modoConexao === 'spp') {
-        // 1. RPM do Motor (PID 010C) - Aguarda resposta completa sem truncar o buffer
-        const respRpm = await this.enviarComandoSerial('010C', 1000);
+        // 1. RPM do Motor (PID 010C) - Aguarda resposta sem truncar o buffer
+        const respRpm = await this.enviarComandoSerial('010C', 600);
         this.processarRespostaELM(respRpm, '010C');
 
         if (!this.isConnected) return;
 
         // 2. Tensão da Bateria / Alternador (ATRV diretamente no ELM327 ou PID 0142 da ECU)
-        const respBat = await this.enviarComandoSerial('ATRV', 800);
+        const respBat = await this.enviarComandoSerial('ATRV', 500);
         this.processarRespostaELM(respBat, 'ATRV');
         if (this.telemetria.tensaoBateria <= 0) {
-          const resp0142 = await this.enviarComandoSerial('0142', 900);
+          const resp0142 = await this.enviarComandoSerial('0142', 600);
           this.processarRespostaELM(resp0142, '0142');
         }
 
         if (!this.isConnected) return;
 
         // 3. Velocidade Real da ECU (PID 010D)
-        const respVel = await this.enviarComandoSerial('010D', 900);
+        const respVel = await this.enviarComandoSerial('010D', 600);
         this.processarRespostaELM(respVel, '010D');
 
         if (!this.isConnected) return;
@@ -1008,7 +1008,7 @@ class ObdBluetoothService {
     // Se a ECU retornar NO DATA / UNABLE TO CONNECT no comando de RPM, contabiliza motor possivelmente desligado
     if (comandoEnviado === '010C' && (upper.includes('NO DATA') || upper.includes('UNABLE TO CONNECT') || upper.includes('ERROR'))) {
       this.falhasRpmConsecutivas++;
-      if (this.falhasRpmConsecutivas >= 4) {
+      if (this.falhasRpmConsecutivas >= 2) {
         this.telemetria.rpm = 0;
         this.telemetria.velocidade = 0;
         this.notify();
