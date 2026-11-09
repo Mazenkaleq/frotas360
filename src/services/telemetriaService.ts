@@ -55,6 +55,39 @@ export function calcularHaversineMetros(lat1: number, lon1: number, lat2: number
   return Math.round(R * c * 100) / 100;
 }
 
+/**
+ * Filtro de validação de ponto GPS com trava estrita anti-teletransporte e anti-drift
+ */
+export function filtrarPontoValido(
+  novoPonto: { lat: number; lng: number; acuracia: number },
+  ultimoPontoValido: { lat: number; lng: number; timestamp: number } | null
+): boolean {
+  // Acurácia mínima de satélite
+  if (!novoPonto.acuracia || novoPonto.acuracia <= 0 || novoPonto.acuracia > 20) {
+    return false;
+  }
+
+  if (!ultimoPontoValido) return true;
+
+  const deltaTempoSeg = Math.max((Date.now() - ultimoPontoValido.timestamp) / 1000, 1);
+  const deltaMetros = calcularHaversineMetros(
+    ultimoPontoValido.lat,
+    ultimoPontoValido.lng,
+    novoPonto.lat,
+    novoPonto.lng
+  );
+
+  // Trava física: se a velocidade do salto for superior a 130 km/h (36 m/s), é ruído de antena/cache
+  const velocidadeSaltoKmh = (deltaMetros / deltaTempoSeg) * 3.6;
+  if (deltaMetros > 50 && velocidadeSaltoKmh > 130) {
+    console.warn(`[Anti-Drift] Salto descartado: ${deltaMetros.toFixed(1)}m em ${deltaTempoSeg.toFixed(1)}s (${velocidadeSaltoKmh.toFixed(1)} km/h)`);
+    return false;
+  }
+
+  // Se o deslocamento for zero, não acumular distância artificial
+  return true;
+}
+
 class TelemetriaService {
   private static instance: TelemetriaService;
 

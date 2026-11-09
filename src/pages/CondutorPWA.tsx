@@ -28,7 +28,7 @@ import {
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
-import { telemetriaService, calcularHaversineMetros } from '../services/telemetriaService';
+import { telemetriaService, calcularHaversineMetros, filtrarPontoValido } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
@@ -607,7 +607,23 @@ export const CondutorPWA: React.FC = () => {
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
         const { latitude, longitude, speed, heading } = pos.coords;
+        const precisaoGps = typeof pos.coords.accuracy === 'number' ? pos.coords.accuracy : 999;
         const agora = Date.now();
+
+        // 0. Trava Estrita Anti-Teletransporte e Filtragem de Antena/Cache
+        const pontoValido = filtrarPontoValido(
+          { lat: latitude, lng: longitude, acuracia: precisaoGps },
+          ultimoPontoCalculoVelRef.current ? {
+            lat: ultimoPontoCalculoVelRef.current.lat,
+            lng: ultimoPontoCalculoVelRef.current.lng,
+            timestamp: ultimoPontoCalculoVelRef.current.time
+          } : null
+        );
+
+        if (!pontoValido) {
+          return;
+        }
+
         // 1. Leitura bruta de velocidade do GPS e do OBD2 com Deadband (3.5 km/h) e Spike Filter (160 km/h)
         const velGpsBruta = (speed !== null && !isNaN(speed) && speed >= 0) ? +(speed * 3.6).toFixed(1) : 0;
         const obdLive = obdBluetoothService.getTelemetria();
@@ -624,7 +640,7 @@ export const CondutorPWA: React.FC = () => {
           if (dtSeg > 0 && dtSeg < 3) {
             const velCalculada = (distM / dtSeg) * 3.6;
             const deltaVelPorSeg = Math.abs(velGpsBruta - ultimaVelocidadeRef.current) / Math.max(0.5, dtSeg);
-            if (velGpsBruta > 160 || velCalculada > 160 || (velObd === 0 && deltaVelPorSeg > 35)) {
+            if (velGpsBruta > 130 || velCalculada > 130 || (velObd === 0 && deltaVelPorSeg > 35)) {
               console.warn('[CondutorPWA] Spike de GPS descartado (ruído de antena):', { velGpsBruta, velCalculada: Math.round(velCalculada), distM: Math.round(distM), dtSeg });
               return;
             }
@@ -681,8 +697,6 @@ export const CondutorPWA: React.FC = () => {
         } : null);
 
         // 4. Acúmulo de distância percorrida na corrida atual com Trava Estrita de Odômetro Parado
-        const precisaoGps = typeof pos.coords.accuracy === 'number' ? pos.coords.accuracy : 999;
-
         if (velKmH >= 3.5) {
           if (ultimaPosicaoOdometroRef.current) {
             const distMetrosOdo = calcularDistanciaMetros(
@@ -926,10 +940,14 @@ export const CondutorPWA: React.FC = () => {
 
       const latEnvio = ultimaPosicaoGravadaRef.current?.lat
         ?? ultimoPontoCalculoVelRef.current?.lat
-        ?? Number(veiculoAtivo.ultima_latitude || -15.5458);
+        ?? null;
       const lngEnvio = ultimaPosicaoGravadaRef.current?.lng
         ?? ultimoPontoCalculoVelRef.current?.lng
-        ?? Number(veiculoAtivo.ultima_longitude || -54.2966);
+        ?? null;
+
+      if (latEnvio === null || lngEnvio === null) {
+        return;
+      }
 
       const isPrimeiroPonto = !ultimaPosicaoGravadaRef.current;
       if (isPrimeiroPonto) {

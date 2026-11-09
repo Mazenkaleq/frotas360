@@ -1,11 +1,11 @@
 import { PontoOfflineFila, TipoFonteRastreamento } from '../types';
 import { d1Api } from './d1Api';
 import { obdBluetoothService } from './obdBluetoothService';
-import { telemetriaService } from './telemetriaService';
+import { telemetriaService, filtrarPontoValido, calcularHaversineMetros } from './telemetriaService';
 import { telemetriaQueue } from './telemetriaQueue';
 import { SnapToRoadService } from './snapToRoadService';
 
-export { SnapToRoadService };
+export { SnapToRoadService, filtrarPontoValido };
 
 export interface TrackerState {
   isTracking: boolean;
@@ -97,6 +97,7 @@ class GpsTrackerService {
   private lastMovementTime: number = Date.now();
   private lastMovementLat: number | null = null;
   private lastMovementLng: number | null = null;
+  private ultimoPontoValidoAntiSalto: { lat: number; lng: number; timestamp: number } | null = null;
   private velocidadeMinima: number = 2.0;
   private trackingStartTime: number = 0;
 
@@ -275,6 +276,7 @@ class GpsTrackerService {
     this.trackingStartTime = Date.now();
     this.lastMovementLat = null;
     this.lastMovementLng = null;
+    this.ultimoPontoValidoAntiSalto = null;
 
     // Se a viatura utilizar OBD2 Bluetooth (ELM327)
     if (options?.tipoFonte === 'obd_bluetooth') {
@@ -352,6 +354,7 @@ class GpsTrackerService {
     this.gpsError = null;
     this.lastMovementLat = null;
     this.lastMovementLng = null;
+    this.ultimoPontoValidoAntiSalto = null;
     this.queue = [];
     this.salvarFilaLocal();
     telemetriaQueue.limparTodaFila().catch(() => {});
@@ -378,6 +381,23 @@ class GpsTrackerService {
 
     const currentLat = pos.coords.latitude;
     const currentLng = pos.coords.longitude;
+
+    // Trava Estrita Anti-Teletransporte e Anti-Ruído
+    const pontoValido = filtrarPontoValido(
+      { lat: currentLat, lng: currentLng, acuracia: precisaoAtual },
+      this.ultimoPontoValidoAntiSalto
+    );
+
+    if (!pontoValido) {
+      return;
+    }
+
+    this.ultimoPontoValidoAntiSalto = {
+      lat: currentLat,
+      lng: currentLng,
+      timestamp: Date.now()
+    };
+
     const now = Date.now();
     const rawSpeed = pos.coords.speed;
     const speedGpsBruta = (rawSpeed !== null && !isNaN(rawSpeed) && rawSpeed > 0) 
@@ -387,8 +407,8 @@ class GpsTrackerService {
     // Corte de Ruído de Satélite no GPS: se inferior a 4 km/h (~1.1 m/s), trata como ruído de satélite parado (BUILD-151)
     const velocidadeGpsTratada = speedGpsBruta < 4 ? 0 : speedGpsBruta;
 
-    // Spike Filter: descarta leituras de antena acima de 160 km/h
-    if (speedGpsBruta > 160) {
+    // Spike Filter: descarta leituras de antena acima de 130 km/h
+    if (speedGpsBruta > 130) {
       return;
     }
 

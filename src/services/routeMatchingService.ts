@@ -137,9 +137,9 @@ export class RouteMatchingService {
       // Validação básica numérica
       if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) continue;
 
-      // 1. Descarte de precisão muito fraca > 80m (accuracy ou precisao_gps)
+      // 1. Descarte de precisão muito fraca > 25m (accuracy ou precisao_gps)
       const precisaoVal = (p as any).accuracy !== undefined ? Number((p as any).accuracy) : Number(p.precisao_gps);
-      if (!isNaN(precisaoVal) && precisaoVal > 80) {
+      if (!isNaN(precisaoVal) && precisaoVal > 25) {
         continue;
       }
 
@@ -161,7 +161,7 @@ export class RouteMatchingService {
         continue;
       }
 
-      // 3. Salto de satélite fisicamente impossível (> 195 km/h calculado)
+      // 3. Salto de satélite / teletransporte fisicamente impossível (> 130 km/h calculado)
       const tAtual = parseTimestampMs(p.data_hora_gps || p.data_hora);
       const tAnt = parseTimestampMs(anterior.data_hora_gps || anterior.data_hora);
 
@@ -169,11 +169,14 @@ export class RouteMatchingService {
         const deltaSegundos = (tAtual - tAnt) / 1000;
         if (deltaSegundos > 0) {
           const velCalculadaKmh = (distMetros / deltaSegundos) * 3.6;
-          if (velCalculadaKmh > 195) {
-            // Salto irreal, desconsidera coordenada aberrante acima de 195 km/h
+          if (distMetros > 50 && velCalculadaKmh > 130) {
+            // Salto irreal / ruído de antena/cache intercalado (Anti-Teletransporte)
             continue;
           }
         }
+      } else if (distMetros > 500) {
+        // Se timestamps forem idênticos ou inválidos e a distância for superior a 500m, descarta
+        continue;
       }
 
       filtrados.push(p);
@@ -223,8 +226,8 @@ export class RouteMatchingService {
       const sessAnt = anterior.sessao_id ? String(anterior.sessao_id).trim() : '';
       const sessAtu = p.sessao_id ? String(p.sessao_id).trim() : '';
       const mudouSessao = (sessAnt !== '' || sessAtu !== '') && sessAnt !== sessAtu;
-      const lacunaTempo = deltaSegundos > 180;
-      const lacunaDistancia = distMetros > 1500;
+      const lacunaTempo = deltaSegundos > 120;
+      const lacunaDistancia = distMetros > 800;
 
       if (mudouSessao || lacunaTempo || lacunaDistancia) {
         if (segmentoAtual.length > 0) {
