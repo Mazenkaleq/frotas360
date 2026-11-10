@@ -6,7 +6,8 @@ import {
   Gauge, 
   Thermometer, 
   BatteryCharging, 
-  UserCheck, 
+  UserCheck,
+  User, 
   Fuel, 
   Droplet,
   AlertTriangle,
@@ -232,16 +233,25 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
     }
   };
 
-  // Resolução dinâmica e reativa do motorista ativo (via polling de motorista_ativo_id ou motorista_id)
+  // 1. Condição estrita de condutor ativo em operação (evita renderizar condutor se o carro estiver disponível/livre)
+  const temCondutorAtivo = Boolean(
+    veiculo.em_viagem ||
+    (veiculo.status_operacional !== 'disponivel' && (veiculo.motorista_id || veiculo.motorista_ativo_id))
+  );
+
+  // Resolução dinâmica e reativa do motorista ativo (apenas se houver condutor ativo)
   const motoristaAtivo = useMemo(() => {
-    const motId = veiculo.motorista_ativo_id || veiculo.motorista_id || veiculo.motorista?.id;
-    if (!motId) return veiculo.motorista || null;
+    if (!temCondutorAtivo) return null;
+    const motId = veiculo.motorista_ativo_id || veiculo.motorista_id;
+    if (!motId) return null;
     const match = motoristas.find(m => String(m.id) === String(motId));
     return match || veiculo.motorista || null;
-  }, [veiculo.motorista_ativo_id, veiculo.motorista_id, veiculo.motorista, motoristas]);
+  }, [temCondutorAtivo, veiculo.motorista_ativo_id, veiculo.motorista_id, veiculo.motorista, motoristas]);
 
-  const condutorNome = veiculo.motorista_ativo_nome || motoristaAtivo?.nome || 'Viatura Livre (Uso Compartilhado)';
-  const condutorFoto = motoristaAtivo?.foto_url;
+  const condutorNome = temCondutorAtivo 
+    ? (veiculo.motorista_ativo_nome || motoristaAtivo?.nome || 'Condutor Autorizado') 
+    : 'Nenhum condutor vinculado';
+  const condutorFoto = temCondutorAtivo ? motoristaAtivo?.foto_url : undefined;
 
   const obterIniciais = (nome?: string) => {
     if (!nome) return 'CD';
@@ -299,13 +309,18 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
             {/* Badges de Rastreamento Híbrido: Fonte & Status Real de Conexão */}
             <div className="flex items-center gap-1 mt-1 flex-wrap">
               {/* Badge de Posse e Ocupação */}
-              {(veiculo.motorista_ativo_nome || veiculo.motorista?.nome || (veiculo.status_operacional === 'em_transito' || veiculo.status_operacional === 'parado_ligado')) && (
+              {temCondutorAtivo ? (
                 <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1 shadow-sm">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>EM USO: {veiculo.motorista_ativo_nome || veiculo.motorista?.nome || 'Condutor Autorizado'}</span>
+                  <span>EM USO: {veiculo.motorista_ativo_nome || motoristaAtivo?.nome || 'Condutor Autorizado'}</span>
                   {veiculo.departamento?.sigla && (
                     <span className="text-emerald-200/70 font-normal">({veiculo.departamento.sigla})</span>
                   )}
+                </span>
+              ) : (
+                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-slate-800/80 text-slate-400 border border-slate-700/80 flex items-center gap-1 shadow-sm">
+                  <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
+                  <span>VIATURA LIVRE</span>
                 </span>
               )}
 
@@ -399,19 +414,27 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
         <div className="flex items-center gap-2 text-slate-300">
           {/* Miniatura Circular do Condutor */}
           <div
-            onClick={() => setLightbox({ tipo: 'condutor' })}
-            className="w-7 h-7 rounded-full overflow-hidden bg-slate-900 border border-emerald-400/80 hover:border-cyan-400 transition-all cursor-pointer flex-shrink-0 flex items-center justify-center shadow-md group"
-            title="Clique para ampliar detalhes do condutor"
+            onClick={() => temCondutorAtivo && setLightbox({ tipo: 'condutor' })}
+            className={`w-7 h-7 rounded-full overflow-hidden bg-slate-900 border ${
+              temCondutorAtivo 
+                ? 'border-emerald-400/80 hover:border-cyan-400 cursor-pointer shadow-md' 
+                : 'border-slate-700/60 cursor-default'
+            } transition-all flex-shrink-0 flex items-center justify-center group`}
+            title={temCondutorAtivo ? "Clique para ampliar detalhes do condutor" : "Viatura livre para condução"}
           >
-            {condutorFoto ? (
+            {temCondutorAtivo && condutorFoto ? (
               <img
                 src={condutorFoto}
                 alt={condutorNome}
                 className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
               />
-            ) : (
+            ) : temCondutorAtivo ? (
               <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-emerald-600 to-teal-500 text-white font-extrabold text-[10px] shadow-inner select-none">
-                {obterIniciais(veiculo.motorista_ativo_nome || motoristaAtivo?.nome || condutorNome)}
+                {obterIniciais(condutorNome)}
+              </div>
+            ) : (
+              <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-400">
+                <User className="w-3.5 h-3.5" />
               </div>
             )}
           </div>
@@ -419,22 +442,34 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
           <div>
             <span className="text-[9px] text-slate-400 block font-medium leading-tight">Condutor Atual:</span>
             <span className="font-bold text-white text-xs flex items-center gap-1">
-              {veiculo.motorista_ativo_nome ? (
+              {temCondutorAtivo ? (
                 <>
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span className="text-emerald-300 truncate max-w-[150px]">{veiculo.motorista_ativo_nome}</span>
+                  <span className="text-emerald-300 truncate max-w-[150px]">
+                    {veiculo.motorista_ativo_nome || motoristaAtivo?.nome || condutorNome}
+                  </span>
                 </>
               ) : (
-                <span className="truncate max-w-[150px]">{condutorNome}</span>
+                <span className="text-slate-400 italic text-[11px] truncate max-w-[150px]">
+                  Nenhum condutor vinculado
+                </span>
               )}
             </span>
           </div>
         </div>
-        {motoristaAtivo?.cnh_categoria && (
+        {temCondutorAtivo && motoristaAtivo?.cnh_categoria ? (
           <span className="font-mono text-[10px] text-slate-500">
             CNH {motoristaAtivo.cnh_categoria}
           </span>
-        )}
+        ) : !temCondutorAtivo && onAssumirTurno ? (
+          <button
+            onClick={() => onAssumirTurno(veiculo.id)}
+            className="px-2 py-0.5 text-[9px] font-bold text-sky-300 hover:text-white bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/30 rounded-lg transition-colors cursor-pointer flex items-center gap-1 shadow-sm"
+          >
+            <Play className="w-2.5 h-2.5 fill-current" />
+            <span>Assumir Viatura</span>
+          </button>
+        ) : null}
       </div>
 
       {/* SEÇÃO 1: Telemetria de Combustível (Consumo & Nível de Tanque) */}
@@ -687,7 +722,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
       {/* Painel Operacional de Turno & Condução */}
       <div className="mt-1.5 pt-1.5 border-t border-slate-800/90 flex items-center justify-between gap-1.5">
-        {isEmConducao || veiculo.motorista_ativo_id ? (
+        {isEmConducao || (temCondutorAtivo && veiculo.motorista_ativo_id) ? (
           <div className="flex items-center justify-between w-full bg-emerald-950/40 p-2 rounded-xl border border-emerald-500/30">
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />

@@ -203,6 +203,7 @@ export interface Veiculo {
   odometro_km: number;
   odometro_atual_km?: number; // Aliás odometro_km
   horimetro_horas: number;
+  em_viagem?: boolean | null;
   status_operacional: StatusOperacionalVeiculo;
   status?: 'ativo' | 'inativo' | string;
   // Cache de telemetria volátil e ECU
