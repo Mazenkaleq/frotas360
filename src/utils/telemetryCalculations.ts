@@ -62,46 +62,113 @@ export function calcularCombustivelECustoUnificado(
 
   // MODO A: TODAS AS CORRIDAS SELECIONADAS (CONSOLIDAÇÃO)
   if (sessaoSelecionadaId === 'todas') {
-    // 2.1 Verifica se os pontos possuem extras acumulados ou se as sessões possuem litros
-    let litrosSessoes = 0;
-    let sessoesComLitros = 0;
-
+    // 2.1 Mapeamento e soma de cada corrida/sessão
+    // Se temos sessões cadastradas (ou derivadas), calculamos corrida a corrida
     if (Array.isArray(sessoes) && sessoes.length > 0) {
-      sessoes.forEach(s => {
-        const l = Number((s as any).litrosConsumidos ?? (s as any).consumoLitros ?? (s as any).litros_consumidos ?? 0);
-        if (l > 0) {
-          litrosSessoes += l;
-          sessoesComLitros++;
-        }
-      });
-    }
+      let somaLitros = 0;
+      let temPeloMenosUmAuditoria = false;
 
-    if (sessoesComLitros > 0) {
-      litrosConsumidos = litrosSessoes;
-      tipoApuracao = 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)';
-    } else {
-      // Procura o último ponto com extras de sessão
-      let ultimoExtrasValido: any = null;
-      if (Array.isArray(pontos)) {
-        for (let j = pontos.length - 1; j >= 0; j--) {
-          const p = pontos[j];
+      sessoes.forEach(s => {
+        const sId = String(s.id);
+        // Pontos pertencentes a esta sessão
+        const ptsSessao = Array.isArray(pontos)
+          ? pontos.filter(p => p.sessao_id && String(p.sessao_id) === sId)
+          : [];
+
+        // Distância desta sessão em km
+        let dKmSessao = 0;
+        if (ptsSessao.length > 1) {
+          let dMetros = 0;
+          for (let i = 0; i < ptsSessao.length - 1; i++) {
+            const lat1 = Number(ptsSessao[i].latitude);
+            const lng1 = Number(ptsSessao[i].longitude);
+            const lat2 = Number(ptsSessao[i + 1].latitude);
+            const lng2 = Number(ptsSessao[i + 1].longitude);
+            if (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2)) {
+              dMetros += calcularDistanciaMetros(lat1, lng1, lat2, lng2);
+            }
+          }
+          dKmSessao = Number((dMetros / 1000).toFixed(2));
+        }
+        if (dKmSessao <= 0) {
+          dKmSessao = Number(
+            s.distancia_km ||
+            (s as any).distanciaKm ||
+            (s as any).distancia_total_km ||
+            ((s as any).distancia_final_m ? Number((s as any).distancia_final_m) / 1000 : 0) ||
+            0
+          );
+        }
+
+        // Verifica telemetria gravada nos extras desta sessão específica
+        let ultimoExtrasSessao: any = null;
+        for (let j = ptsSessao.length - 1; j >= 0; j--) {
+          const p = ptsSessao[j];
           if (p.dados_extras_json) {
             try {
               const parsed = typeof p.dados_extras_json === 'string'
                 ? JSON.parse(p.dados_extras_json)
                 : p.dados_extras_json;
               if (parsed && (Number(parsed.litros_consumidos_sessao) > 0 || parsed.origem_consumo === 'obd2_ecu' || Number(parsed.rpm) > 0)) {
-                ultimoExtrasValido = parsed;
+                ultimoExtrasSessao = parsed;
                 break;
               }
             } catch (e) {}
           }
         }
+
+        const litrosGravadosSessao = Number(
+          (s as any).combustivel_estimado_l ??
+          (s as any).litrosConsumidos ??
+          (s as any).consumoLitros ??
+          (s as any).litros_consumidos ?? 0
+        );
+
+        if (ultimoExtrasSessao && Number(ultimoExtrasSessao.litros_consumidos_sessao) > 0) {
+          somaLitros += Number(ultimoExtrasSessao.litros_consumidos_sessao);
+          temPeloMenosUmAuditoria = true;
+        } else if (litrosGravadosSessao > 0) {
+          somaLitros += litrosGravadosSessao;
+          temPeloMenosUmAuditoria = true;
+        } else if (dKmSessao > 0 && mediaBase > 0) {
+          somaLitros += dKmSessao / mediaBase;
+        }
+      });
+
+      if (somaLitros > 0) {
+        litrosConsumidos = somaLitros;
+        if (temPeloMenosUmAuditoria || temTelemetriaEcuDireta) {
+          tipoApuracao = 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)';
+        }
+      } else {
+        litrosConsumidos = distKm > 0 && mediaBase > 0 ? (distKm / mediaBase) : 0;
+        if (temTelemetriaEcuDireta) {
+          tipoApuracao = 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)';
+        }
+      }
+    } else {
+      // Sem sessões mapeadas: busca pontos com extras ou usa distância acumulada total
+      // Verifica se múltiplos pontos acumularam sessões distintas
+      const mapaSessoesPontos = new Map<string, number>();
+      if (Array.isArray(pontos)) {
+        pontos.forEach(p => {
+          if (p.sessao_id && p.dados_extras_json) {
+            try {
+              const parsed = typeof p.dados_extras_json === 'string'
+                ? JSON.parse(p.dados_extras_json)
+                : p.dados_extras_json;
+              if (parsed && Number(parsed.litros_consumidos_sessao) > 0) {
+                mapaSessoesPontos.set(String(p.sessao_id), Number(parsed.litros_consumidos_sessao));
+              }
+            } catch (e) {}
+          }
+        });
       }
 
-      if (ultimoExtrasValido && Number(ultimoExtrasValido.litros_consumidos_sessao) > 0) {
-        litrosConsumidos = Number(ultimoExtrasValido.litros_consumidos_sessao);
-        mediaFinal = ultimoExtrasValido.media_real_sessao_kml ? Number(ultimoExtrasValido.media_real_sessao_kml) : mediaFinal;
+      if (mapaSessoesPontos.size > 1) {
+        let somaPontosSessoes = 0;
+        mapaSessoesPontos.forEach(lit => { somaPontosSessoes += lit; });
+        litrosConsumidos = somaPontosSessoes;
         tipoApuracao = 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)';
       } else {
         litrosConsumidos = distKm > 0 && mediaBase > 0 ? (distKm / mediaBase) : 0;
