@@ -323,9 +323,10 @@ export const telemetriaService = TelemetriaService.getInstance();
 
 /**
  * Encerramento Atômico e Síncrono de Sessão no Supabase e D1 (Dual-Engine)
+ * Também exportada como finalizarSessaoVeiculo para compatibilidade e robustez
  */
 export async function encerrarSessaoCompleta(
-  sessaoId: string | number,
+  sessaoId: string | number | null | undefined,
   veiculoId: string | number,
   distanciaTotalMetros: number,
   dadosExtras?: Record<string, any>
@@ -337,25 +338,67 @@ export async function encerrarSessaoCompleta(
   const supabaseAction = async () => {
     if (!isSupabaseConfigured || !supabase) return;
 
-    // 1. Fecha a sessão no sessoes_viatura OBRIGATORIAMENTE
-    const payloadSessao: Record<string, any> = {
-      status: 'finalizado',
-      status_sessao: 'finalizada',
-      finalizado_em: agoraIso,
-      encerrado_em: agoraIso,
-      distancia_final_m: distM,
-      distancia_total_km: distKm,
-      distancia_km: distKm,
-      ...(dadosExtras || {})
-    };
+    // 1. Se sessaoId existir, fecha diretamente pelo ID.
+    // Se não existir, busca a última sessão 'em_andamento' desse veiculo_id como fallback seguro.
+    let idParaFechar = sessaoId ? String(sessaoId) : null;
 
-    const { error: erroSessao } = await supabase
-      .from('sessoes_viatura')
-      .update(payloadSessao)
-      .eq('id', String(sessaoId));
+    if (!idParaFechar) {
+      try {
+        const { data: sessaoAberta } = await supabase
+          .from('sessoes_viatura')
+          .select('id')
+          .eq('veiculo_id', String(veiculoId))
+          .in('status_sessao', ['em_andamento', 'ativo'])
+          .order('iniciado_em', { ascending: false })
+          .limit(1)
+          .maybeSingle();
 
-    if (erroSessao) {
-      console.error('[ERRO SUPABASE] Falha ao encerrar sessoes_viatura:', erroSessao);
+        if (sessaoAberta && sessaoAberta.id) {
+          idParaFechar = String(sessaoAberta.id);
+        }
+      } catch (e) {
+        console.warn('[Supabase] Falha ao localizar sessão aberta por veiculo_id:', e);
+      }
+    }
+
+    if (idParaFechar) {
+      const payloadSessao: Record<string, any> = {
+        status: 'finalizado',
+        status_sessao: 'finalizada',
+        finalizado_em: agoraIso,
+        encerrado_em: agoraIso,
+        distancia_final_m: distM,
+        distancia_total_km: distKm,
+        distancia_km: distKm,
+        ...(dadosExtras || {})
+      };
+
+      const { error: erroSessao } = await supabase
+        .from('sessoes_viatura')
+        .update(payloadSessao)
+        .eq('id', idParaFechar);
+
+      if (erroSessao) {
+        console.error('[ERRO SUPABASE] Falha ao fechar sessoes_viatura:', erroSessao);
+      }
+    } else {
+      // Fallback em lote caso não tenha um ID específico: encerra qualquer sessão em andamento do veículo
+      const { error: erroSessaoLote } = await supabase
+        .from('sessoes_viatura')
+        .update({
+          status: 'finalizado',
+          status_sessao: 'finalizada',
+          finalizado_em: agoraIso,
+          encerrado_em: agoraIso,
+          distancia_final_m: distM,
+          distancia_total_km: distKm
+        })
+        .eq('veiculo_id', String(veiculoId))
+        .in('status_sessao', ['em_andamento', 'ativo']);
+
+      if (erroSessaoLote) {
+        console.warn('[Supabase] Falha ao encerrar sessões residuais do veiculo:', erroSessaoLote);
+      }
     }
 
     // 2. Libera o veículo no snapshot
@@ -380,14 +423,16 @@ export async function encerrarSessaoCompleta(
 
   const d1Action = async () => {
     try {
-      await d1Api.encerrarSessaoViatura(sessaoId, {
-        status: 'finalizado',
-        distancia_final_m: distM,
-        distancia_km: distKm,
-        distancia_total_km: distKm,
-        finalizado_em: agoraIso,
-        ...(dadosExtras || {})
-      });
+      if (sessaoId) {
+        await d1Api.encerrarSessaoViatura(sessaoId, {
+          status: 'finalizado',
+          distancia_final_m: distM,
+          distancia_km: distKm,
+          distancia_total_km: distKm,
+          finalizado_em: agoraIso,
+          ...(dadosExtras || {})
+        });
+      }
       await d1Api.atualizarStatusVeiculo(veiculoId, {
         status_operacional: 'disponivel',
         motorista_id: null,
@@ -408,4 +453,15 @@ export async function encerrarSessaoCompleta(
     console.error('[TelemetriaService] Falha no encerramento atômico da sessão:', err);
     return false;
   }
+}
+
+/**
+ * Alias direto para finalizarSessaoVeiculo
+ */
+export async function finalizarSessaoVeiculo(
+  sessaoId: string | null,
+  veiculoId: string,
+  distanciaMetros: number
+): Promise<void> {
+  await encerrarSessaoCompleta(sessaoId, veiculoId, distanciaMetros);
 }

@@ -29,7 +29,7 @@ import {
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
-import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta } from '../services/telemetriaService';
+import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
@@ -1756,7 +1756,11 @@ export const CondutorPWA: React.FC = () => {
 
   // ENCERRAMENTO DO TURNO (ESTADO B -> ESTADO A)
   const handleEncerrarTurno = async (silencioso: boolean = false, deslogarCondutor: boolean = false) => {
-    if (!sessaoAtiva || !veiculoAtivo || !motorista) return;
+    if (!veiculoAtivo) return;
+
+    const sessaoIdAtual = sessaoAtiva?.id || null;
+    const veiculoIdAtual = veiculoAtivo.id;
+    const motoristaIdAtual = motorista?.id;
 
     try {
       setEncerrando(true);
@@ -1788,9 +1792,9 @@ export const CondutorPWA: React.FC = () => {
       try {
         await d1Api.enviarTelemetriaPosicao({
           veiculo_id: veiculoAtivo.id,
-          tenant_id: veiculoAtivo.tenant_id || motorista.tenant_id,
-          motorista_id: motorista.id,
-          sessao_id: sessaoAtiva.id,
+          tenant_id: veiculoAtivo.tenant_id || motorista?.tenant_id,
+          motorista_id: motoristaIdAtual,
+          sessao_id: sessaoIdAtual,
           latitude: latFinal,
           longitude: lngFinal,
           velocidade: 0,
@@ -1816,7 +1820,7 @@ export const CondutorPWA: React.FC = () => {
       }
 
       // 4. Atualiza sessoes_viatura (finalizado_em: datetime('now'), status: 'finalizado')
-      const inicioTime = new Date(sessaoAtiva.iniciado_em).getTime();
+      const inicioTime = sessaoAtiva?.iniciado_em ? new Date(sessaoAtiva.iniciado_em).getTime() : Date.now();
       const duracaoMinutos = Math.max(1, Math.round((Date.now() - inicioTime) / 60000));
       const kmPercorrido = +distanciaTotal.toFixed(2);
       const kmFinal = +((veiculoAtivo.odometro_km || 0) + kmPercorrido).toFixed(2);
@@ -1922,8 +1926,8 @@ export const CondutorPWA: React.FC = () => {
       // Encerramento Atômico e Síncrono da Sessão em Ambos os Bancos (Supabase e D1)
       try {
         await encerrarSessaoCompleta(
-          sessaoAtiva.id,
-          veiculoAtivo.id,
+          sessaoIdAtual,
+          veiculoIdAtual,
           distFinalM,
           dadosFechamento
         );
@@ -1933,9 +1937,13 @@ export const CondutorPWA: React.FC = () => {
 
       // Dispara o encerramento da sessão e marca viatura como disponível e desligada no D1
       try {
-        await d1Api.encerrarTurnoCondutor(veiculoAtivo.id, motorista.id, dadosFechamento);
-        await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
-        await d1Api.finalizarTurno(veiculoAtivo.id);
+        if (motoristaIdAtual) {
+          await d1Api.encerrarTurnoCondutor(veiculoIdAtual, motoristaIdAtual, dadosFechamento);
+        }
+        if (sessaoIdAtual) {
+          await d1Api.encerrarSessaoViatura(sessaoIdAtual, dadosFechamento);
+        }
+        await d1Api.finalizarTurno(veiculoIdAtual);
       } catch (e) {
         console.warn('[CondutorPWA] Aviso na finalização no D1:', e);
       }
