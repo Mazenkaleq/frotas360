@@ -180,8 +180,11 @@ export const Dashboard: React.FC = () => {
         // 🔵 Azul (Disponível): Sem motorista / liberado
         // 🔴 Vermelho / Cinza (Desligado / Offline): Sem comunicação recente (> 3 minutos) ou desligado
         const veiculosAtualizados = veiculosBanco.map(v => {
-          const sessao = mapaSessoes.get(String(v.id));
-          const temSessao = Boolean(sessao || v.motorista_id);
+          // Se o veículo está explicitamente disponível, sem motorista vinculado ou não está em viagem,
+          // descarta qualquer sessão remanescente/antiga retornada pelo polling.
+          const isLivreOuDisponivel = v.status_operacional === 'disponivel' || v.em_viagem === false || !v.motorista_id;
+          const sessao = isLivreOuDisponivel ? null : mapaSessoes.get(String(v.id));
+          const temSessao = Boolean(sessao || (!isLivreOuDisponivel && v.motorista_id));
           const vel = Number(v.ultima_velocidade) || 0;
 
           // Verifica última comunicação (> 5 minutos tolerância UTC)
@@ -204,7 +207,9 @@ export const Dashboard: React.FC = () => {
           const ignicaoLigada = v.ultima_ignicao === 1 || (v.ultima_ignicao == null && (rpmVal > 400 || velTratada >= 2.0));
 
           // Se passou mais de 5 minutos sem comunicação, a ignição física não pode ser considerada ligada
-          if (semComunicacao || v.status_operacional === 'desligado') {
+          if (isLivreOuDisponivel) {
+            statusOperacional = 'disponivel';
+          } else if (semComunicacao || v.status_operacional === 'desligado') {
             if (temSessao) {
               statusOperacional = 'desligado'; // Ou sem comunicação
             } else {
@@ -224,10 +229,12 @@ export const Dashboard: React.FC = () => {
 
           return {
             ...v,
-            motorista_id: sessao ? sessao.motorista_id : (statusOperacional === 'disponivel' ? null : v.motorista_id),
-            motorista: sessao && sessao.motorista_nome 
+            motorista_id: isLivreOuDisponivel ? null : (sessao ? sessao.motorista_id : v.motorista_id),
+            motorista: isLivreOuDisponivel ? undefined : (sessao && sessao.motorista_nome 
               ? (v.motorista ? { ...v.motorista, id: sessao.motorista_id, nome: sessao.motorista_nome } : ({ id: sessao.motorista_id, nome: sessao.motorista_nome, tenant_id: v.tenant_id, cpf: '', cnh_numero: '', cnh_categoria: '', cnh_validade: '', rfid_tag: '', telefone: '', status: 'ativo', criado_em: '' } as any))
-              : v.motorista,
+              : v.motorista),
+            motorista_ativo_id: isLivreOuDisponivel ? null : (v.motorista_ativo_id || sessao?.motorista_id || null),
+            motorista_ativo_nome: isLivreOuDisponivel ? null : (v.motorista_ativo_nome || sessao?.motorista_nome || null),
             status_operacional: statusOperacional as any
           };
         });

@@ -235,9 +235,42 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
   // 1. Condição estrita de condutor ativo em operação (evita renderizar condutor se o carro estiver disponível/livre)
   const temCondutorAtivo = Boolean(
-    veiculo.em_viagem ||
-    (veiculo.status_operacional !== 'disponivel' && (veiculo.motorista_id || veiculo.motorista_ativo_id))
+    veiculo.em_viagem &&
+    veiculo.status_operacional !== 'disponivel' &&
+    (veiculo.motorista_id || veiculo.motorista_ativo_id)
   );
+
+  // Efeito de segurança: se a viatura estiver disponível ou sem condutor ativo, purga caches de condutor do localStorage
+  useEffect(() => {
+    if (!temCondutorAtivo || veiculo.status_operacional === 'disponivel') {
+      try {
+        const sessaoSalva = localStorage.getItem('frotas360_sessao_ativa');
+        if (sessaoSalva) {
+          try {
+            const parsed = JSON.parse(sessaoSalva);
+            if (String(parsed.veiculo_id) === String(veiculo.id)) {
+              localStorage.removeItem('frotas360_sessao_ativa');
+            }
+          } catch {
+            // Se formato não for JSON
+          }
+        }
+        const turnoSalvo = localStorage.getItem('frotas360_turno_ativo');
+        if (turnoSalvo) {
+          try {
+            const parsedTurno = JSON.parse(turnoSalvo);
+            if (String(parsedTurno.veiculo_id) === String(veiculo.id)) {
+              localStorage.removeItem('frotas360_turno_ativo');
+            }
+          } catch {
+            // Se formato não for JSON
+          }
+        }
+      } catch (e) {
+        // Ignora erros de localStorage
+      }
+    }
+  }, [temCondutorAtivo, veiculo.status_operacional, veiculo.id]);
 
   // Resolução dinâmica e reativa do motorista ativo (apenas se houver condutor ativo)
   const motoristaAtivo = useMemo(() => {
@@ -250,7 +283,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
   const condutorNome = temCondutorAtivo 
     ? (veiculo.motorista_ativo_nome || motoristaAtivo?.nome || 'Condutor Autorizado') 
-    : 'Nenhum condutor vinculado';
+    : 'Viatura Disponível / Sem Condutor Ativo';
   const condutorFoto = temCondutorAtivo ? motoristaAtivo?.foto_url : undefined;
 
   const obterIniciais = (nome?: string) => {
@@ -451,7 +484,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
                 </>
               ) : (
                 <span className="text-slate-400 italic text-[11px] truncate max-w-[150px]">
-                  Nenhum condutor vinculado
+                  Viatura Disponível / Sem Condutor Ativo
                 </span>
               )}
             </span>

@@ -497,8 +497,12 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
         let historico: any[] = [];
         const hoje = new Date().toISOString().slice(0, 10);
 
-        // 1. Tenta obter a sessão ativa
-        const sAtiva = await d1Api.getSessaoAtivaVeiculo(veiculoSelecionadoId);
+        // 1. Tenta obter a sessão ativa apenas se o veículo não estiver explicitamente livre/disponível
+        let sAtiva = null;
+        const isDisponivelOuLivre = vAtual?.status_operacional === 'disponivel' || vAtual?.em_viagem === false || !vAtual?.motorista_id;
+        if (!isDisponivelOuLivre) {
+          sAtiva = await d1Api.getSessaoAtivaVeiculo(veiculoSelecionadoId);
+        }
 
         if (sAtiva && sAtiva.iniciado_em) {
           historico = await d1Api.getHistoricoPeriodo(
