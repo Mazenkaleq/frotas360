@@ -225,6 +225,17 @@ class TelemetriaService {
    */
   public async ativarWakeLock(): Promise<boolean> {
     try {
+      // 1. Invoca Foreground Service Nativo Android via JavascriptInterface se disponível no APK
+      if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.startService) {
+        try {
+          (window as any).NativeForegroundService.startService();
+          console.log('[TelemetriaService] NativeForegroundService iniciado no APK Android.');
+        } catch (e) {
+          console.warn('[TelemetriaService] Erro ao iniciar NativeForegroundService:', e);
+        }
+      }
+
+      // 2. WakeLock Web / PWA padrão
       if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
         this.wakeLockSentinel = await (navigator as any).wakeLock.request('screen');
         this.wakeLockSentinel.addEventListener('release', () => {
@@ -242,6 +253,14 @@ class TelemetriaService {
    * Libera o WakeLock do sistema
    */
   public async liberarWakeLock(): Promise<void> {
+    // Para o Foreground Service Nativo no APK
+    if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.stopService) {
+      try {
+        (window as any).NativeForegroundService.stopService();
+        console.log('[TelemetriaService] NativeForegroundService interrompido.');
+      } catch (e) {}
+    }
+
     if (this.wakeLockSentinel) {
       try {
         await this.wakeLockSentinel.release();

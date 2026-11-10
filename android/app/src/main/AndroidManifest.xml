@@ -45,6 +45,13 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!-- Serviço de rastreamento em primeiro plano contínuo (Location + Connected Device) -->
+        <service
+            android:name="com.frotas360.app.TrackingForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="location|connectedDevice" />
     </application>
 
     <!-- Permissões Bluetooth clássico e Android 12+ -->

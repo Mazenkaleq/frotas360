@@ -209,6 +209,7 @@ export const CondutorPWA: React.FC = () => {
   const ultimaPosicaoWatchdogRef = useRef<{ lat: number; lng: number } | null>(null);
   const encerrandoRef = useRef<boolean>(false);
   const emParadaTemporariaModoARef = useRef<boolean>(false);
+  const descartePrimeiroGpsAposRetornoRef = useRef<boolean>(false);
 
   // Notificação Persistente de Foreground / Background Tracking
   const notifPersistenteRef = useRef<any>(null);
@@ -623,6 +624,24 @@ export const CondutorPWA: React.FC = () => {
 
         if (!pontoValido) {
           return;
+        }
+
+        // Filtro Anti-Salto no Retorno de Segundo Plano:
+        // Ao voltar do estado suspenso (tela desbloqueada/foco), descarta o primeiro ponto caso desvie > 30m da última posição confirmada
+        if (descartePrimeiroGpsAposRetornoRef.current) {
+          descartePrimeiroGpsAposRetornoRef.current = false;
+          if (ultimaPosicaoGravadaRef.current) {
+            const desvioM = calcularDistanciaMetros(
+              ultimaPosicaoGravadaRef.current.lat,
+              ultimaPosicaoGravadaRef.current.lng,
+              latitude,
+              longitude
+            );
+            if (desvioM > 30) {
+              console.warn(`[CondutorPWA] Primeiro ponto após retorno de segundo plano descartado (salto de ${desvioM.toFixed(1)}m > 30m).`);
+              return;
+            }
+          }
         }
 
         // 1. Leitura bruta de velocidade do GPS e do OBD2 com Deadband (3.5 km/h) e Spike Filter (160 km/h)
@@ -1044,13 +1063,17 @@ export const CondutorPWA: React.FC = () => {
       }
 
       if (document.visibilityState === 'visible' && sessaoAtiva) {
-        // Reativa o WakeLock se o iOS tiver suspendido ao alternar abas
+        // Marca flag para descartar primeiro GPS ruidoso após retorno de segundo plano se desviar > 30m
+        descartePrimeiroGpsAposRetornoRef.current = true;
+
+        // Reativa o WakeLock se o sistema operacional tiver suspendido ao alternar abas ou bloquear tela
+        solicitarWakeLock();
         if ('wakeLock' in navigator) {
           try {
             await (navigator as any).wakeLock.request('screen');
           } catch (e) {}
         }
-        // Força uma leitura imediata de posição para acordar o sensor GPS do iPhone
+        // Força uma leitura imediata de posição para acordar o sensor GPS do iPhone/Android
         if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
           navigator.geolocation.getCurrentPosition(() => {}, () => {}, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
         }
@@ -1085,9 +1108,12 @@ export const CondutorPWA: React.FC = () => {
         // Leitura em tempo real direta do serviço (evita valores congelados no React State)
         const telemetriaAoVivo = obdBluetoothService.getTelemetria();
         const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
-        
-        // RPM real (se não recebe pacotes há mais de 2.5s, o motor foi desligado ou OBD desconectou)
-        const rpmReal = tempoSemRespostaObdMs > 2500 ? 0 : Number(telemetriaAoVivo.rpm || obdData.rpm || 0);
+        const emSegundoPlano = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+        // RPM real: em segundo plano (tela bloqueada), a WebView/Bluetooth pode sofrer throttling transitório.
+        // Tolerância em foreground: 2.5s; tolerância em background (tela bloqueada): 10s para evitar encerramento espúrio.
+        const limiteSemRespostaMs = emSegundoPlano ? 10000 : 2500;
+        const rpmReal = tempoSemRespostaObdMs > limiteSemRespostaMs ? 0 : Number(telemetriaAoVivo.rpm || obdData.rpm || 0);
         
         // Tensão real do alternador/bateria
         const tensaoReal = Number(telemetriaAoVivo.tensaoBateria || obdData.tensaoBateria || 0);
@@ -1101,11 +1127,17 @@ export const CondutorPWA: React.FC = () => {
         const motorComprovadamenteLigado = rpmReal >= 400;
         const alternadorInativo = tensaoReal > 0 && tensaoReal <= 12.5;
 
-        // Condição de ignição desligada ou desconexão OBD
+        // Condição de ignição desligada ou desconexão OBD (em background requer no mínimo 10s de silêncio absoluto)
+        const tempoCorteDesconexaoMs = emSegundoPlano ? 10000 : 3000;
         const motorDesligado = veiculoParadoOuRuidoGps && !motorComprovadamenteLigado && (
           obdDesconectado || rpmReal === 0 || alternadorInativo ||
-          tempoSemRespostaObdMs > 3000
+          tempoSemRespostaObdMs > tempoCorteDesconexaoMs
         );
+
+        // Se estiver em segundo plano, não encerra por silêncio passageiro de comunicação
+        if (emSegundoPlano && tempoSemRespostaObdMs < 10000) {
+          inicioCorteIgnicaoRef.current = null;
+        }
 
         // =========================================================================
         // MÁQUINA DE ESTADOS: MODO A (PARADAS UNIFICADAS) vs MODO B (CORTE IMEDIATO)

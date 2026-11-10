@@ -1,9 +1,12 @@
 package com.frotas360.app;
 
 import android.Manifest;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
@@ -17,6 +20,40 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         verificarESolicitarPermissoes();
+
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                WebView webView = getBridge().getWebView();
+                webView.addJavascriptInterface(new ForegroundServiceInterface(), "NativeForegroundService");
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public class ForegroundServiceInterface {
+        @JavascriptInterface
+        public void startService() {
+            try {
+                Intent serviceIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(serviceIntent);
+                } else {
+                    MainActivity.this.startService(serviceIntent);
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+
+        @JavascriptInterface
+        public void stopService() {
+            try {
+                Intent serviceIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
+                serviceIntent.setAction("STOP_SERVICE");
+                MainActivity.this.startService(serviceIntent);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
     }
 
     private void verificarESolicitarPermissoes() {
@@ -45,4 +82,3 @@ public class MainActivity extends BridgeActivity {
         }
     }
 }
-
