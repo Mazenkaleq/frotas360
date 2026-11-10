@@ -1629,7 +1629,19 @@ const HistoricoRotas: React.FC = () => {
       if (sessoesParaDossie.length > 0) {
         sessoesParaDossie.forEach((s, sIdx) => {
           const sId = String(s.id);
-          const ptsDaSessao = pontosParaDossie.filter(p => p.sessao_id && String(p.sessao_id) === sId);
+          const tIni = parseTs(s.iniciado_em);
+          const tFim = parseTs(s.finalizado_em || s.iniciado_em);
+
+          // Filtra estritamente os pontos desta sessão por sessao_id ou pela janela temporal da corrida
+          let ptsDaSessao = pontosParaDossie.filter(p => p.sessao_id && String(p.sessao_id) === sId);
+          if (ptsDaSessao.length === 0 && !isNaN(tIni)) {
+            ptsDaSessao = pontosParaDossie.filter(p => {
+              const tp = parseTs(p.data_hora_gps || p.data_hora || (p as any)?.data_hora_servidor);
+              if (isNaN(tp)) return false;
+              return !isNaN(tFim) ? (tp >= tIni - 30000 && tp <= tFim + 30000) : (tp >= tIni - 30000);
+            });
+          }
+
           const dataReferencia = s.iniciado_em
             ? (formatarDataHoraLocal(String(s.iniciado_em)).dataIsoLocal || extrairDataSegura(String(s.iniciado_em)))
             : (ptsDaSessao[0] ? (formatarDataHoraLocal(String(ptsDaSessao[0].data_hora_gps || ptsDaSessao[0].data_hora)).dataIsoLocal || dataInicio) : dataInicio);
@@ -1637,7 +1649,7 @@ const HistoricoRotas: React.FC = () => {
           listaTrechos.push({
             idTrecho: sId,
             dYmd: dataReferencia,
-            pontos: ptsDaSessao.length > 0 ? ptsDaSessao : pontosParaDossie,
+            pontos: ptsDaSessao,
             sessoes: [s]
           });
         });
@@ -1726,12 +1738,12 @@ const HistoricoRotas: React.FC = () => {
           ? metricasDia.distanciaKm
           : sessDia.reduce((acc, s) => acc + (Number(s.distancia_km) || 0), 0);
 
-        // Consolidação de Litros e Custo rigorosamente idêntica aos cards da tela
+        // Consolidação de Litros e Custo rigorosamente idêntica aos cards da tela para ESTE trecho/corrida
         const metricasCombustivelDia = calcularCombustivelECustoUnificado(
           ptsDia,
           veiculoAtual,
           sessDia,
-          sessaoSelecionadaId
+          itemTrecho.idTrecho
         );
         const litrosDia = metricasCombustivelDia.litrosConsumidos;
         const custoDia = metricasCombustivelDia.custoTotal;
@@ -1773,7 +1785,7 @@ const HistoricoRotas: React.FC = () => {
         const superaquecimento = (tempMax !== null && tempMax >= TEMP_CRITICA_C) || sessDia.some(s => Number(s.alerta_superaquecimento) === 1);
 
         const sessRef = sessDia[0] 
-          ? (sessDia.length > 1 ? `${sessDia.length} turnos registrados nesta data` : `Sessão #${sessDia[0].id}`)
+          ? (String(sessDia[0].id).startsWith('trecho_') ? `Trecho #${idx + 1}` : `Sessão #${sessDia[0].id}`)
           : `Registro de Telemetria Contínua`;
 
         const dadosCondutor = recuperarDadosCondutor(ptsDia, sessDia);
