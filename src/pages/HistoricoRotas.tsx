@@ -454,7 +454,7 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
             <h1 className="text-lg font-black leading-tight text-slate-900">Dossiê Operacional de Bordo &amp; Auditoria</h1>
             <div className="flex items-center gap-2 mt-0.5">
               <span className="text-[10px] font-bold text-sky-800 bg-sky-100 px-2 py-0.5 rounded">
-                📅 Dia {dia.diaNumero} de {dia.totalDias}: {dia.dataExtenso}
+                Corrida {dia.diaNumero} de {dia.totalDias - 1}: {dia.dataExtenso}
               </span>
               <span className="text-[10px] text-slate-500">• Ref: {dia.sessaoRef}</span>
             </div>
@@ -504,7 +504,7 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
 
         {/* 3. Métricas consolidadas */}
         <section className="dossie-bloco">
-          <h2 className={tituloSecao}>Métricas Operacionais do Dia ({dia.dataExtenso})</h2>
+          <h2 className={tituloSecao}>Métricas Operacionais da Corrida ({dia.dataExtenso})</h2>
           <div className="grid grid-cols-3 gap-2 text-[11px]">
             <div className="border border-slate-300 rounded-lg p-2">
               <div className="text-[9px] uppercase text-slate-500 font-bold">Distância percorrida</div>
@@ -620,7 +620,7 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
 
         {/* 5. Mapa com traçado */}
         <section className="dossie-bloco">
-          <h2 className={tituloSecao}>Traçado do Percurso do Dia</h2>
+          <h2 className={tituloSecao}>Traçado do Percurso da Corrida</h2>
           <div ref={mapRef} className="w-full border border-slate-300 rounded-lg overflow-hidden" style={{ height: '280px' }} />
           <div className="flex items-center gap-4 text-[10px] text-slate-600 mt-1">
             <span><b style={{ color: '#059669' }}>Início</b></span>
@@ -1614,8 +1614,8 @@ const HistoricoRotas: React.FC = () => {
     setPreparandoDossie(true);
 
     try {
-      // 1. Agrupar histórico de posições e sessões por data (YYYY-MM-DD)
-      const mapaDias: Record<string, { pontos: HistoricoPosicao[]; sessoes: RelatorioSessao[] }> = {};
+      // 1. Agrupar histórico de posições e sessões por corrida / trecho (sessao_id ou data)
+      const listaTrechos: { idTrecho: string; dYmd: string; pontos: HistoricoPosicao[]; sessoes: RelatorioSessao[] }[] = [];
 
       const pontosParaDossie = (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas')
         ? historico.filter(p => !p.sessao_id || String(p.sessao_id) === String(sessaoSelecionadaId))
@@ -1625,37 +1625,59 @@ const HistoricoRotas: React.FC = () => {
         ? sessoes.filter(s => String(s.id) === String(sessaoSelecionadaId))
         : sessoes;
 
-      pontosParaDossie.forEach(p => {
-        const raw = p?.data_hora_gps || p?.data_hora || (p as any)?.data_hora_servidor || (p as any)?.criado_em;
-        if (!raw) return;
-        const dStr = formatarDataHoraLocal(String(raw)).dataIsoLocal || extrairDataSegura(String(raw));
-        if (!mapaDias[dStr]) mapaDias[dStr] = { pontos: [], sessoes: [] };
-        mapaDias[dStr].pontos.push(p);
-      });
+      // Se há sessões identificadas no período, cria 1 folha A4 por corrida / trecho
+      if (sessoesParaDossie.length > 0) {
+        sessoesParaDossie.forEach((s, sIdx) => {
+          const sId = String(s.id);
+          const ptsDaSessao = pontosParaDossie.filter(p => p.sessao_id && String(p.sessao_id) === sId);
+          const dataReferencia = s.iniciado_em
+            ? (formatarDataHoraLocal(String(s.iniciado_em)).dataIsoLocal || extrairDataSegura(String(s.iniciado_em)))
+            : (ptsDaSessao[0] ? (formatarDataHoraLocal(String(ptsDaSessao[0].data_hora_gps || ptsDaSessao[0].data_hora)).dataIsoLocal || dataInicio) : dataInicio);
 
-      sessoesParaDossie.forEach(s => {
-        if (!s.iniciado_em) return;
-        const dStr = formatarDataHoraLocal(String(s.iniciado_em)).dataIsoLocal || extrairDataSegura(String(s.iniciado_em));
-        if (!mapaDias[dStr]) mapaDias[dStr] = { pontos: [], sessoes: [] };
-        mapaDias[dStr].sessoes.push(s);
-      });
+          listaTrechos.push({
+            idTrecho: sId,
+            dYmd: dataReferencia,
+            pontos: ptsDaSessao.length > 0 ? ptsDaSessao : pontosParaDossie,
+            sessoes: [s]
+          });
+        });
+      } else {
+        // Fallback por agrupamento de datas caso não haja tabela sessoes preenchida
+        const mapaDias: Record<string, { pontos: HistoricoPosicao[]; sessoes: RelatorioSessao[] }> = {};
+        pontosParaDossie.forEach(p => {
+          const raw = p?.data_hora_gps || p?.data_hora || (p as any)?.data_hora_servidor || (p as any)?.criado_em;
+          if (!raw) return;
+          const dStr = formatarDataHoraLocal(String(raw)).dataIsoLocal || extrairDataSegura(String(raw));
+          if (!mapaDias[dStr]) mapaDias[dStr] = { pontos: [], sessoes: [] };
+          mapaDias[dStr].pontos.push(p);
+        });
 
-      // Ordena as datas cronologicamente (mais antiga para mais recente para dossiê contábil)
-      const datasOrdenadas = Object.keys(mapaDias).sort();
-      if (datasOrdenadas.length === 0) {
-        // Fallback para o dia do filtro se não houver datas identificáveis
-        datasOrdenadas.push(dataInicio);
-        mapaDias[dataInicio] = { pontos: historico, sessoes };
+        const datasOrdenadas = Object.keys(mapaDias).sort();
+        if (datasOrdenadas.length === 0) {
+          datasOrdenadas.push(dataInicio);
+          mapaDias[dataInicio] = { pontos: historico, sessoes: [] };
+        }
+
+        datasOrdenadas.forEach((dStr, dIdx) => {
+          listaTrechos.push({
+            idTrecho: `dia-${dIdx + 1}`,
+            dYmd: dStr,
+            pontos: mapaDias[dStr].pontos,
+            sessoes: mapaDias[dStr].sessoes
+          });
+        });
       }
 
       const listaDias: DossieDadosDia[] = [];
-      const totalDias = datasOrdenadas.length;
+      const totalCorridasTrechos = listaTrechos.length;
 
-      for (let idx = 0; idx < totalDias; idx++) {
-        const dYmd = datasOrdenadas[idx];
-        const { pontos: ptsDia, sessoes: sessDia } = mapaDias[dYmd];
+      for (let idx = 0; idx < totalCorridasTrechos; idx++) {
+        const itemTrecho = listaTrechos[idx];
+        const dYmd = itemTrecho.dYmd;
+        const ptsDia = itemTrecho.pontos;
+        const sessDia = itemTrecho.sessoes;
 
-        // Ordena pontos do dia cronologicamente
+        // Ordena pontos da corrida cronologicamente
         ptsDia.sort((a, b) => parseTs(a.data_hora_gps || a.data_hora) - parseTs(b.data_hora_gps || b.data_hora));
 
         // Paradas do dia utilizando parametrização do tenant
@@ -1765,7 +1787,7 @@ const HistoricoRotas: React.FC = () => {
           dataYmd: dYmd,
           dataExtenso,
           diaNumero: idx + 1,
-          totalDias,
+          totalDias: totalCorridasTrechos + 1,
           tenantNome: sessDia[0]?.tenant_nome || tenantAtual?.nome_fantasia || tenantAtual?.razao_social || tenantAtual?.nome || 'Entidade Gestora da Frota',
           tenantLogo: sessDia[0]?.tenant_logo_url || tenantAtual?.logo_url || null,
           emitidoEm: new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }),
