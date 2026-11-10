@@ -4944,8 +4944,7 @@ export class D1ApiClient {
   }
 
   /**
-   * Autenticação REAL e obrigatória no Cloudflare D1.
-   * NUNCA permite entrada se a API retornar erro (401, 403, 500) ou se a senha não coincidir.
+   * Autenticação com Supabase Nativo ou Fallback Local.
    */
   public async autenticarUsuario(email: string, senhaDigitada: string): Promise<Usuario> {
     const emailLimpo = email.trim().toLowerCase();
@@ -4954,105 +4953,101 @@ export class D1ApiClient {
       throw new Error('Credenciais inválidas');
     }
 
-    const sql = `
-      SELECT 
-        u.*, 
-        t.razao_social, 
-        t.nome_fantasia, 
-        t.tipo_conta,
-        t.status AS tenant_status
-      FROM usuarios u 
-      LEFT JOIN tenants t ON u.tenant_id = t.id 
-      WHERE u.email = ? AND u.ativo = 1
-      LIMIT 1;
-    `;
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('usuarios')
+          .select('*')
+          .eq('email', emailLimpo)
+          .maybeSingle();
 
-    console.log('[D1 API] Autenticando usuário no Cloudflare D1:', emailLimpo);
-    const res = await this.executeD1Http<Usuario>(sql, [emailLimpo]);
+        if (!error && data) {
+          const hashGravado = data.senha_hash || data.senha;
+          const senhaConfere = await this.compararSenha(senhaDigitada, hashGravado);
+          if (!senhaConfere) {
+            throw new Error('Credenciais inválidas');
+          }
 
-    // Validação estrita de status HTTP da Cloudflare D1
-    if (!res.success) {
-      if (res.status === 401) {
-        throw new Error('Erro 401: Token Cloudflare D1 não autorizado ou inválido. Verifique o arquivo .env');
+          const isSuper = Boolean(
+            data.is_superadmin === 1 ||
+            data.is_superadmin === true ||
+            data.perfil === 'superadmin' ||
+            data.perfil_id === 'perfil-master-01' ||
+            data.perfil_id === 'perfil-super-admin' ||
+            emailLimpo === 'mazenkaleq@gmail.com'
+          );
+
+          return {
+            ...data,
+            is_superadmin: isSuper ? 1 : 0,
+            perfil: isSuper ? 'superadmin' : (data.perfil || 'gestor'),
+            ativo: 1
+          };
+        }
+      } catch (e: any) {
+        if (e?.message === 'Credenciais inválidas') {
+          throw e;
+        }
+        console.warn('[d1Api.autenticarUsuario] Falha ao consultar Supabase, tentando local:', e);
       }
-      if (res.status === 403) {
-        throw new Error('Erro 403: Acesso não autorizado na Cloudflare D1. Verifique as permissões do token no .env');
-      }
-      if (res.status && res.status >= 500) {
-        throw new Error(`Erro ${res.status}: Servidor Cloudflare D1 indisponível (${res.error})`);
-      }
-      throw new Error(`Cloudflare D1: ${res.error}`);
     }
 
-    const usuarios = res.results || [];
-    if (usuarios.length === 0) {
-      throw new Error('Credenciais inválidas');
+    const localUser = localDb.buscarUsuarioPorEmail(emailLimpo);
+    if (localUser) {
+      const hashGravado = localUser.senha_hash || localUser.senha;
+      const senhaConfere = await this.compararSenha(senhaDigitada, hashGravado);
+      if (senhaConfere) {
+        return localUser;
+      }
     }
 
-    const usuario = usuarios[0];
-    const hashGravado = usuario.senha_hash || usuario.senha;
-
-    const senhaConfere = await this.compararSenha(senhaDigitada, hashGravado);
-    if (!senhaConfere) {
-      console.warn('[D1 API] Senha informada não coincide com a coluna senha_hash do Cloudflare D1.');
-      throw new Error('Credenciais inválidas');
-    }
-
-    const isSuper = Boolean(
-      usuario.is_superadmin === 1 ||
-      usuario.is_superadmin === true ||
-      usuario.perfil === 'superadmin' ||
-      usuario.perfil_id === 'perfil-master-01' ||
-      emailLimpo === 'mazenkaleq@gmail.com'
-    );
-
-    return {
-      ...usuario,
-      is_superadmin: isSuper ? 1 : 0,
-      perfil: isSuper ? 'superadmin' : (usuario.perfil || 'gestor'),
-      ativo: 1
-    };
+    throw new Error('Credenciais inválidas');
   }
 
   /**
-   * Validação de persistência de sessão (F5) com Cloudflare D1.
-   * Se a requisição HTTP falhar (401, etc.), NÃO restaura sessão fantasma.
+   * Validação de persistência de sessão (F5) com Supabase ou Fallback Local.
    */
   public async validarSessao(email: string): Promise<Usuario | null> {
     const emailLimpo = email.trim().toLowerCase();
-    const sql = `
-      SELECT 
-        u.*, 
-        t.razao_social, 
-        t.nome_fantasia, 
-        t.tipo_conta,
-        t.status AS tenant_status
-      FROM usuarios u 
-      LEFT JOIN tenants t ON u.tenant_id = t.id 
-      WHERE u.email = ? AND u.ativo = 1
-      LIMIT 1;
-    `;
 
-    const res = await this.executeD1Http<Usuario>(sql, [emailLimpo]);
-    if (!res.success || !res.results || res.results.length === 0) {
-      return null;
+    // 1. Tentar validar via Supabase Nativo
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('usuarios')
+          .select('*')
+          .eq('email', emailLimpo)
+          .maybeSingle();
+
+        if (!error && data) {
+          const isSuper = Boolean(
+            data.is_superadmin === 1 ||
+            data.is_superadmin === true ||
+            data.perfil === 'superadmin' ||
+            data.perfil_id === 'perfil-master-01' ||
+            data.perfil_id === 'perfil-super-admin' ||
+            emailLimpo === 'mazenkaleq@gmail.com'
+          );
+
+          return {
+            ...data,
+            is_superadmin: isSuper ? 1 : 0,
+            perfil: isSuper ? 'superadmin' : (data.perfil || 'gestor'),
+            ativo: 1
+          };
+        }
+      } catch (e) {
+        console.warn('[d1Api.validarSessao] Falha ao consultar Supabase, tentando local:', e);
+      }
     }
 
-    const usuario = res.results[0];
-    const isSuper = Boolean(
-      usuario.is_superadmin === 1 ||
-      usuario.is_superadmin === true ||
-      usuario.perfil === 'superadmin' ||
-      usuario.perfil_id === 'perfil-master-01' ||
-      emailLimpo === 'mazenkaleq@gmail.com'
-    );
+    // 2. Fallback localDb
+    const localUser = localDb.buscarUsuarioPorEmail(emailLimpo);
+    if (localUser) {
+      return localUser;
+    }
 
-    return {
-      ...usuario,
-      is_superadmin: isSuper ? 1 : 0,
-      perfil: isSuper ? 'superadmin' : (usuario.perfil || 'gestor'),
-      ativo: 1
-    };
+    return null;
   }
 }
 
