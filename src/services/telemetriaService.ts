@@ -364,14 +364,12 @@ export async function encerrarSessaoCompleta(
       .update({
         status_operacional: 'disponivel',
         em_viagem: false,
+        motorista_id: null,
         ultima_velocidade: 0,
         ultimo_rpm: 0,
         ultima_ignicao: 0,
-        motorista_atual_id: null,
-        motorista_id: null,
-        motorista_padrao_id: null,
-        ultima_atualizacao: agoraIso,
-        atualizado_em: agoraIso
+        atualizado_em: agoraIso,
+        ultima_atualizacao: agoraIso
       })
       .eq('id', String(veiculoId));
 

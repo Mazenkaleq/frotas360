@@ -213,9 +213,11 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
         setVeiculos(veiculos.map(v => v.id === veiculo.id ? {
           ...v,
           motorista_id: null,
+          motorista: undefined,
           motorista_ativo_id: null,
           motorista_ativo_nome: null,
           status_operacional: 'disponivel',
+          em_viagem: false,
           ultima_ignicao: 0,
           ultima_velocidade: 0,
           ultima_atualizacao: 'Agora'

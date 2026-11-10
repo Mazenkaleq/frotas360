@@ -2848,26 +2848,79 @@ export class D1ApiClient {
   }
 
   public async liberarViaturaForcadaAdmin(veiculoId: string | number, motivo = 'Encerramento administrativo pelo CCO'): Promise<boolean> {
-    localDb.finalizarTurno(veiculoId);
-    if (this.isConfigured) {
-      try {
-        const sqlSessao = `
-          UPDATE sessoes_viatura 
-          SET status = 'finalizado', finalizado_em = datetime('now'), paradas_json = ? 
-          WHERE veiculo_id = ? AND (status = 'ativo' OR status = 'em_andamento');
-        `;
-        const sqlVeiculo = `
-          UPDATE veiculos 
-          SET motorista_id = NULL, motorista_padrao_id = NULL, status_operacional = 'disponivel', 
-              ultima_ignicao = 0, ultima_velocidade = 0, ultimo_rpm = 0, ultima_atualizacao = datetime('now')
-          WHERE id = ?;
-        `;
-        await this.executeD1Http(sqlSessao, [JSON.stringify({ motivo_encerramento: motivo }), String(veiculoId)]);
-        await this.executeD1Http(sqlVeiculo, [String(veiculoId)]);
-      } catch (err) {
-        console.warn('[D1ApiClient] Erro na liberação forçada admin:', err);
+    const d1Action = async () => {
+      localDb.finalizarTurno(veiculoId);
+      if (this.isConfigured) {
+        try {
+          const sqlSessao = `
+            UPDATE sessoes_viatura 
+            SET status = 'finalizado', finalizado_em = datetime('now'), paradas_json = ? 
+            WHERE veiculo_id = ? AND (status = 'ativo' OR status = 'em_andamento');
+          `;
+          const sqlVeiculo = `
+            UPDATE veiculos 
+            SET motorista_id = NULL, status_operacional = 'disponivel', 
+                ultima_ignicao = 0, ultima_velocidade = 0, ultimo_rpm = 0, ultima_atualizacao = datetime('now')
+            WHERE id = ?;
+          `;
+          await this.executeD1Http(sqlSessao, [JSON.stringify({ motivo_encerramento: motivo }), String(veiculoId)]);
+          await this.executeD1Http(sqlVeiculo, [String(veiculoId)]);
+        } catch (err) {
+          console.warn('[D1ApiClient] Erro na liberação forçada admin D1:', err);
+        }
       }
+    };
+
+    const supabaseAction = async () => {
+      try {
+        const agoraIso = new Date().toISOString();
+        if (isSupabaseConfigured && supabase) {
+          // 1. Atualizar veiculos com a coluna confirmada motorista_id
+          const { error: erroVeic } = await supabase
+            .from('veiculos')
+            .update({
+              status_operacional: 'disponivel',
+              em_viagem: false,
+              motorista_id: null,
+              ultima_ignicao: 0,
+              ultima_velocidade: 0,
+              ultimo_rpm: 0,
+              atualizado_em: agoraIso,
+              ultima_atualizacao: agoraIso
+            })
+            .eq('id', String(veiculoId));
+
+          if (erroVeic) {
+            console.warn('[Supabase] Erro ao liberar veiculo forçado:', erroVeic);
+          }
+
+          // 2. Encerrar sessões em andamento na sessoes_viatura
+          const { error: erroSessao } = await supabase
+            .from('sessoes_viatura')
+            .update({
+              status: 'finalizado',
+              status_sessao: 'finalizada',
+              finalizado_em: agoraIso,
+              encerrado_em: agoraIso
+            })
+            .eq('veiculo_id', String(veiculoId))
+            .in('status_sessao', ['em_andamento', 'ativo']);
+
+          if (erroSessao) {
+            console.warn('[Supabase] Erro ao encerrar sessoes pendentes:', erroSessao);
+          }
+        }
+      } catch (err) {
+        console.warn('[Supabase] Exceção na liberação forçada admin:', err);
+      }
+    };
+
+    try {
+      await dbRouter.executeWrite(d1Action, supabaseAction);
+    } catch (e) {
+      console.warn('[liberarViaturaForcadaAdmin] Erro na execução dual-engine:', e);
     }
+
     return true;
   }
 
@@ -4783,8 +4836,6 @@ export class D1ApiClient {
           status_operacional: 'disponivel',
           em_viagem: false,
           motorista_id: null,
-          motorista_padrao_id: null,
-          motorista_atual_id: null,
           ultima_ignicao: 0,
           ultima_velocidade: 0,
           ultimo_rpm: 0,
