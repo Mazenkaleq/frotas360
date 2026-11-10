@@ -29,7 +29,7 @@ import {
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
-import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo } from '../services/telemetriaService';
+import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
@@ -900,6 +900,25 @@ export const CondutorPWA: React.FC = () => {
                 origem_consumo: conexaoObdAtiva ? 'obd2_ecu' : 'estimativa_gps'
               };
 
+              if (deveGravarHistorico || isPrimeiroPonto) {
+                gravarPontoTelemetriaSupabase({
+                  sessaoId: sessaoAtiva.id,
+                  veiculoId: veiculoAtivo.id,
+                  tenantId: tenantIdFinal,
+                  latitude: latEnvio,
+                  longitude: lngEnvio,
+                  velocidade: velKmH,
+                  rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
+                  ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
+                  distanciaPercorridaM: deltaMetrosCalculado,
+                  odometroKm: odoAtual,
+                  precisaoGps: precisaoGpsSegura,
+                  tensaoBateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
+                  temperaturaMotor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
+                  rumo: heading || 0
+                }).catch(e => console.warn('[CondutorPWA] Falha ao gravar ponto direto no Supabase:', e));
+              }
+
               const resEnvio = await d1Api.enviarTelemetriaPosicao({
                 veiculo_id: veiculoAtivo.id,
                 tenant_id: tenantIdFinal,
@@ -991,6 +1010,23 @@ export const CondutorPWA: React.FC = () => {
       const mediaRealHb = (distanciaTotalRef.current > 0 && litrosConsumidosHb > 0)
         ? Number((distanciaTotalRef.current / litrosConsumidosHb).toFixed(1))
         : null;
+
+      gravarPontoTelemetriaSupabase({
+        sessaoId: sessaoAtiva.id,
+        veiculoId: veiculoAtivo.id,
+        tenantId: tenantIdFinal,
+        latitude: latEnvio,
+        longitude: lngEnvio,
+        velocidade: velKmH,
+        rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
+        ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
+        distanciaPercorridaM: 0,
+        odometroKm: odoAtualHb,
+        precisaoGps: 5.0,
+        tensaoBateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
+        temperaturaMotor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
+        rumo: ultimoHeadingGravadoRef.current || 0
+      }).catch(e => console.warn('[CondutorPWA] Falha no heartbeat Supabase:', e));
 
       d1Api.enviarTelemetriaPosicao({
         veiculo_id: veiculoAtivo.id,
@@ -1614,7 +1650,7 @@ export const CondutorPWA: React.FC = () => {
       const enderecoOrigem = await obterEnderecoReverso(lat, lng);
       setOrigemTexto(enderecoOrigem);
 
-      // 3. Regista a sessão na tabela sessoes_viatura com ID único
+      // 3. Regista a sessão na tabela sessoes_viatura com ID único diretamente no Supabase
       const sessaoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
       const novaSessao: SessaoViatura = {
         id: sessaoId,
@@ -1632,10 +1668,25 @@ export const CondutorPWA: React.FC = () => {
         criado_em: new Date().toISOString()
       };
 
+      try {
+        await iniciarSessaoSupabase({
+          veiculoId: veiculo.id,
+          motoristaId: motorista.id,
+          tenantId: motorista.tenant_id || veiculo.tenant_id,
+          hodometroInicial: veiculo.odometro_km || 0,
+          deviceUuid: novaSessao.device_uuid || undefined,
+          origemNome: enderecoOrigem,
+          origemLat: lat,
+          origemLng: lng
+        });
+      } catch (errInit) {
+        console.warn('[CondutorPWA] Falha ao iniciar sessão nativa no Supabase:', errInit);
+      }
+
       await d1Api.iniciarSessaoViatura(novaSessao);
       await d1Api.assumirViatura(veiculo.id, motorista.id, motorista.nome, novaSessao.device_uuid || 'app-apk-nativo');
 
-      // Sincronização imediata na tabela 'veiculos' do D1
+      // Sincronização imediata na tabela 'veiculos'
       await d1Api.atualizarStatusVeiculo(veiculo.id, {
         status_operacional: 'em_transito',
         motorista_id: motorista.id,
@@ -1679,6 +1730,19 @@ export const CondutorPWA: React.FC = () => {
 
       // Atualiza telemetria inicial e grava o ponto de partida da sessão no historico_posicoes
       const odoInicial = Number(veiculo.odometro_km) || 0;
+      await gravarPontoTelemetriaSupabase({
+        sessaoId: novaSessao.id,
+        veiculoId: veiculo.id,
+        tenantId: veiculo.tenant_id || motorista.tenant_id,
+        latitude: lat,
+        longitude: lng,
+        velocidade: velKmH,
+        rumo: heading || 0,
+        ignicao: 1,
+        distanciaPercorridaM: 0,
+        odometroKm: odoInicial
+      }).catch(e => console.warn('[CondutorPWA] Falha ao gravar ponto inicial no Supabase:', e));
+
       await d1Api.enviarTelemetriaPosicao({
         veiculo_id: veiculo.id,
         dispositivo_id: String(veiculo.dispositivo_id || novaSessao.device_uuid || 'app-apk-nativo'),
@@ -1790,6 +1854,19 @@ export const CondutorPWA: React.FC = () => {
       // Envie imediatamente o pacote de liberação com sessao_id vinculado:
       const odoFinalLiberacao = +((Number(veiculoAtivo.odometro_km) || 0) + (distanciaTotalRef.current || distanciaTotal)).toFixed(2);
       try {
+        await gravarPontoTelemetriaSupabase({
+          sessaoId: sessaoIdAtual,
+          veiculoId: veiculoAtivo.id,
+          tenantId: veiculoAtivo.tenant_id || motorista?.tenant_id,
+          latitude: latFinal,
+          longitude: lngFinal,
+          velocidade: 0,
+          rumo: 0,
+          ignicao: 0,
+          odometroKm: odoFinalLiberacao,
+          distanciaPercorridaM: 0
+        });
+
         await d1Api.enviarTelemetriaPosicao({
           veiculo_id: veiculoAtivo.id,
           tenant_id: veiculoAtivo.tenant_id || motorista?.tenant_id,

@@ -4312,7 +4312,6 @@ export class D1ApiClient {
           const dataHoraCriado = pAny.data_hora_gps || pAny.data_hora || (pAny.timestamp ? new Date(pAny.timestamp).toISOString() : new Date().toISOString());
 
           return {
-            id: p.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pos_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`),
             tenant_id: tenantSeguro,
             sessao_id: sessaoSegura,
             veiculo_id: String(p.veiculo_id),
@@ -4733,8 +4732,8 @@ export class D1ApiClient {
       return false;
     };
 
-    const supabaseAction = async () => {
-      if (!isSupabaseConfigured || !supabase) return;
+    const supabaseAction = async (): Promise<boolean> => {
+      if (!supabase) return false;
       try {
         let sessaoIdValida: string | null = null;
         if (payload.sessao_id) {
@@ -4813,8 +4812,10 @@ export class D1ApiClient {
         }
 
         localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
+        return true;
       } catch (err) {
         console.warn('[SupabaseTelemetria] Exceção ao gravar telemetria:', err);
+        return false;
       }
     };
 
