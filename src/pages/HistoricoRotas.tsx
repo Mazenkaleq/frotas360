@@ -39,6 +39,8 @@ import { calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { RouteMatchingService, formatarNumeroSeguro, extrairDataSegura } from '../services/routeMatchingService';
 import { SnapToRoadService } from '../services/snapToRoadService';
 import { formatarDistanciaDisplay, formatarDistanciaLegivel, obterPartesDistanciaLegivel } from '../utils/formatters';
+import { ModalDossiePDF } from '../components/ModalDossiePDF';
+import { calcularCombustivelECustoUnificado } from '../utils/telemetryCalculations';
 
 // ============================================================================
 // PARADAS / OCIOSIDADE
@@ -294,7 +296,7 @@ function estimarOciosidadeMin(pontos: HistoricoPosicao[]): number {
 // ============================================================================
 // DOSSIÊ DE BORDO (modelo A4 para impressão / PDF)
 // ============================================================================
-interface DossieDadosDia {
+export interface DossieDadosDia {
   dataYmd: string;
   dataExtenso: string;
   diaNumero: number;
@@ -340,7 +342,7 @@ interface DossieDadosDia {
   velocidadeParadoKmh?: number;
 }
 
-const CSS_IMPRESSAO = `
+export const CSS_IMPRESSAO = `
   .folha-dossie-dia {
     width: 190mm;
     margin: 0 auto;
@@ -368,7 +370,7 @@ const CSS_IMPRESSAO = `
   }
 `;
 
-const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
+export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
   const mapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1476,62 +1478,13 @@ const HistoricoRotas: React.FC = () => {
       }
     }
 
-    // 2. Extração e Consolidação de Telemetria de Combustível (ECU OBD2 vs Estimativa) (BUILD-155)
-    let litrosTotal = 0;
-    let mediaFinal = mediaPadrao > 0 ? mediaPadrao : 11.5;
-    let tipoApuracao = 'ESTIMATIVA TEÓRICA (GPS)';
-
-    const temTelemetriaEcuDireta = historico.some(p => (Number(p.rpm) || 0) > 0 || (Number(p.temperatura_motor) || 0) > 0);
-
-    // MODO A: TODAS AS CORRIDAS DO DIA SELECIONADAS
-    if (sessaoSelecionadaId === 'todas') {
-      if (Array.isArray(sessoes) && sessoes.length > 0) {
-        litrosTotal = sessoes.reduce((acc, c) => {
-          const l = Number((c as any).litrosConsumidos ?? (c as any).consumoLitros ?? (c as any).litros_consumidos ?? 0);
-          if (l > 0) return acc + l;
-          const d = Number(c.distancia_km || (c as any).distanciaKm || (c as any).distancia || 0);
-          return acc + (d > 0 ? d / mediaFinal : 0);
-        }, 0);
-      } else {
-        // Fallback robusto pelo somatório da distância acumulada do dia
-        litrosTotal = distKm > 0 ? (distKm / mediaFinal) : 0;
-      }
-
-      if (temTelemetriaEcuDireta) {
-        tipoApuracao = 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)';
-      }
-    } 
-    // MODO B: CORRIDA INDIVIDUAL SELECIONADA
-    else {
-      const ultPontoComExtras = [...historico].reverse().find(p => p?.dados_extras_json);
-      if (ultPontoComExtras) {
-        try {
-          const ex = typeof ultPontoComExtras.dados_extras_json === 'string'
-            ? JSON.parse(ultPontoComExtras.dados_extras_json)
-            : ultPontoComExtras.dados_extras_json;
-
-          if (ex?.litros_consumidos_sessao && Number(ex.litros_consumidos_sessao) > 0) {
-            litrosTotal = Number(ex.litros_consumidos_sessao);
-            mediaFinal = ex.media_real_sessao_kml ? Number(ex.media_real_sessao_kml) : mediaFinal;
-            tipoApuracao = 'AUDITADO VIA ECU / OBD2';
-          } else {
-            litrosTotal = distKm > 0 ? (distKm / mediaFinal) : 0;
-            if (temTelemetriaEcuDireta || ex?.origem_consumo === 'obd2_ecu') {
-              tipoApuracao = 'AUDITADO VIA ECU / OBD2';
-            }
-          }
-        } catch (e) {
-          litrosTotal = distKm > 0 ? (distKm / mediaFinal) : 0;
-          if (temTelemetriaEcuDireta) tipoApuracao = 'AUDITADO VIA ECU / OBD2';
-        }
-      } else {
-        litrosTotal = distKm > 0 ? (distKm / mediaFinal) : 0;
-        if (temTelemetriaEcuDireta) tipoApuracao = 'AUDITADO VIA ECU / OBD2';
-      }
-    }
-
-    litrosTotal = Number(Number(litrosTotal).toFixed(2));
-    const custoTotal = Number((litrosTotal * precoLitro).toFixed(2));
+    // 2. Extração e Consolidação Unificada de Telemetria de Combustível (ECU OBD2 vs Estimativa)
+    const {
+      litrosConsumidos: litrosTotal,
+      custoTotal,
+      consumoMedioKml: mediaFinal,
+      tipoApuracao
+    } = calcularCombustivelECustoUnificado(historico, veiculoAtual, sessoes, sessaoSelecionadaId);
 
     // Soma precisa do tempo total parado de acordo com as paradas detectadas (BUILD-141)
     const tempoParadoTotalMin = paradasBase.reduce((acc, p) => acc + (p.duracaoMin || 0), 0);
@@ -1751,23 +1704,17 @@ const HistoricoRotas: React.FC = () => {
           ? metricasDia.distanciaKm
           : sessDia.reduce((acc, s) => acc + (Number(s.distancia_km) || 0), 0);
 
-        // Consolidação de Litros e Custo alinhada com a tela (BUILD-155)
-        let litrosDia = metricasDia.litrosConsumidos;
-        if (sessaoSelecionadaId === 'todas' && sessDia.length > 0) {
-          litrosDia = sessDia.reduce((acc, s) => {
-            const l = Number((s as any).litrosConsumidos ?? (s as any).consumoLitros ?? (s as any).litros_consumidos ?? 0);
-            if (l > 0) return acc + l;
-            const d = Number(s.distancia_km || (s as any).distanciaKm || 0);
-            return acc + (d > 0 && metricasDia.consumoMedioKml > 0 ? d / metricasDia.consumoMedioKml : 0);
-          }, 0);
-          if (litrosDia <= 0 && distKm > 0 && metricasDia.consumoMedioKml > 0) {
-            litrosDia = distKm / metricasDia.consumoMedioKml;
-          }
-        } else if (litrosDia <= 0 && distKm > 0 && metricasDia.consumoMedioKml > 0) {
-          litrosDia = distKm / metricasDia.consumoMedioKml;
-        }
-        litrosDia = Number(Number(litrosDia).toFixed(2));
-        const custoDia = Number((litrosDia * (metricasDia.precoLitro || metricasDia.precoCombustivelAtual || 0)).toFixed(2));
+        // Consolidação de Litros e Custo rigorosamente idêntica aos cards da tela
+        const metricasCombustivelDia = calcularCombustivelECustoUnificado(
+          ptsDia,
+          veiculoAtual,
+          sessDia,
+          sessaoSelecionadaId
+        );
+        const litrosDia = metricasCombustivelDia.litrosConsumidos;
+        const custoDia = metricasCombustivelDia.custoTotal;
+        const consumoKmlDia = metricasCombustivelDia.consumoMedioKml;
+        const tipoApuracaoDia = metricasCombustivelDia.tipoApuracao;
 
         const vMax = ptsDia.length > 0
           ? RouteMatchingService.calcularVelocidadeMaximaFiltrada(ptsDia)
@@ -1847,20 +1794,20 @@ const HistoricoRotas: React.FC = () => {
           vMax,
           litrosConsumidos: litrosDia,
           custoTotalEstimado: custoDia,
-          consumoMedioKml: metricasDia.consumoMedioKml,
-          precoCombustivelAtual: metricasDia.precoCombustivelAtual,
+          consumoMedioKml: consumoKmlDia,
+          precoCombustivelAtual: metricasCombustivelDia.precoLitro,
           litrosFinais: litrosDia,
-          mediaKmLFinal: metricasDia.mediaKmLFinal,
-          tipoApuracao: metricasDia.tipoApuracao,
+          mediaKmLFinal: consumoKmlDia,
+          tipoApuracao: tipoApuracaoDia,
           custoTotalCorrida: custoDia,
-          precoLitro: metricasDia.precoLitro,
+          precoLitro: metricasCombustivelDia.precoLitro,
           metricasConsolidadas: {
             distanciaKm: distKm,
             tempoTransitoMin: transitoMin,
             tempoParadoMin: paradoMin,
             velocidadeMaximaKmH: vMax,
             velocidadeMediaKmH: transitoMin > 0 ? Number(((distKm / (transitoMin / 60))).toFixed(1)) : 0,
-            consumoMedioKmL: metricasDia.consumoMedioKml,
+            consumoMedioKmL: consumoKmlDia,
             litrosConsumidos: litrosDia,
             custoTotalEstimado: custoDia,
             tempMotorMax: tempMax,
@@ -2533,7 +2480,7 @@ const HistoricoRotas: React.FC = () => {
       )}
       {/* Dossiê Operacional de Bordo & Auditoria (impressão A4 / PDF com 1 folha por dia) */}
       {dossieAberto && dossieDias.length > 0 && (
-        <DossieBordo dias={dossieDias} onFechar={() => setDossieAberto(false)} />
+        <ModalDossiePDF dias={dossieDias} onFechar={() => setDossieAberto(false)} />
       )}
 
       {/* Modal Exclusivo de Superadmin: Limpar / Zerar Histórico de Rotas no D1 (Renderizado no nível raiz absoluto) */}
