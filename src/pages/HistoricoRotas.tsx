@@ -1018,7 +1018,7 @@ const HistoricoRotas: React.FC = () => {
 
   const iDateHash = (d?: string) => (d ? d.replace(/[-:T Z.]/g, '').slice(-8) : String(Date.now()));
 
-  // Função para carregar pontos de telemetria do D1 com filtro de data e sessão isolada
+  // Função para carregar pontos de telemetria 100% nativa do Supabase com filtro de data e sessão isolada
   const carregarHistorico = async (idParaCarregar?: string, sessId?: string, sessoesBase?: RelatorioSessao[]) => {
     const vid = idParaCarregar || veiculoId;
     if (!vid) {
@@ -1033,35 +1033,90 @@ const HistoricoRotas: React.FC = () => {
     const listaSessoesAtual = sessoesBase || sessoes;
 
     try {
-      // Se uma corrida (sessão) estiver selecionada, busca somente a janela dessa sessão
       const sess = (sFiltroId && sFiltroId !== 'todas') ? listaSessoesAtual.find(s => String(s.id) === String(sFiltroId)) : null;
-      
-      let pontos: HistoricoPosicao[] = [];
 
-      if (sess && !String(sess.id).startsWith('trecho_')) {
-        pontos = await d1Api.getHistoricoPeriodo(
-          vid,
-          sess.iniciado_em,
-          sess.finalizado_em || null,
-          motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined,
-          sess.id
-        );
-      } else {
-        pontos = await d1Api.getHistorico(
-          vid, 
-          targetTid, 
-          dataInicio, 
-          dataFim, 
-          motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined
-        );
+      let pontosValidos: HistoricoPosicao[] = [];
+
+      if (isSupabaseConfigured && supabase) {
+        let queryPosicoes = supabase
+          .from('historico_posicoes')
+          .select('*')
+          .gte('capturado_em', `${dataInicio}T00:00:00Z`)
+          .lte('capturado_em', `${dataFim}T23:59:59Z`)
+          .order('capturado_em', { ascending: true });
+
+        if (sFiltroId && sFiltroId !== 'todas' && !String(sFiltroId).startsWith('trecho_')) {
+          queryPosicoes = queryPosicoes.eq('sessao_id', sFiltroId);
+        } else if (vid && vid !== 'todos') {
+          queryPosicoes = queryPosicoes.eq('veiculo_id', vid);
+        }
+
+        const { data: posicoes, error: errPosicoes } = await queryPosicoes;
+
+        if (errPosicoes) {
+          console.warn('[HistoricoRotas] Erro ao buscar posições no Supabase:', errPosicoes);
+        }
+
+        if (posicoes && posicoes.length > 0) {
+          pontosValidos = posicoes
+            .map((p: any): HistoricoPosicao => ({
+              id: p.id,
+              tenant_id: p.tenant_id,
+              veiculo_id: p.veiculo_id,
+              dispositivo_id: p.dispositivo_id || 0,
+              motorista_id: p.motorista_id || null,
+              sessao_id: p.sessao_id || null,
+              latitude: Number(p.latitude),
+              longitude: Number(p.longitude),
+              velocidade: Number(p.velocidade || 0),
+              rumo: Number(p.rumo || 0),
+              ignicao: Boolean(p.ignicao),
+              temperatura_motor: p.temperatura_motor !== null && p.temperatura_motor !== undefined ? Number(p.temperatura_motor) : undefined,
+              rpm: p.rpm !== null && p.rpm !== undefined ? Number(p.rpm) : undefined,
+              tensao_bateria: p.tensao_bateria !== null && p.tensao_bateria !== undefined ? Number(p.tensao_bateria) : undefined,
+              odometro: Number(p.odometro_km || p.odometro || 0),
+              fonte_dado: p.evento_tipo === 'TRACKING' ? 'obd_bluetooth' : (p.fonte_dado || 'celular'),
+              precisao_gps: p.precisao_gps ? Number(p.precisao_gps) : undefined,
+              capturado_em: p.capturado_em || p.criado_em,
+              data_hora: p.capturado_em || p.criado_em || new Date().toISOString(),
+              data_hora_gps: p.capturado_em || p.criado_em,
+              data_hora_servidor: p.criado_em,
+              dados_extras_json: p.dados_extras_json || {}
+            }))
+            .filter(p => {
+              const lat = Number(p.latitude);
+              const lng = Number(p.longitude);
+              return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
+            });
+        }
       }
-      
-      // Filtra apenas pontos com coordenadas válidas
-      let pontosValidos = (pontos || []).filter(p => {
-        const lat = Number(p.latitude);
-        const lng = Number(p.longitude);
-        return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
-      });
+
+      // Fallback para cache local caso Supabase não retorne posições
+      if (pontosValidos.length === 0) {
+        let pontos: HistoricoPosicao[] = [];
+        if (sess && !String(sess.id).startsWith('trecho_')) {
+          pontos = await d1Api.getHistoricoPeriodo(
+            vid,
+            sess.iniciado_em,
+            sess.finalizado_em || null,
+            motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined,
+            sess.id
+          );
+        } else {
+          pontos = await d1Api.getHistorico(
+            vid, 
+            targetTid, 
+            dataInicio, 
+            dataFim, 
+            motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined
+          );
+        }
+        pontosValidos = (pontos || []).filter(p => {
+          const lat = Number(p.latitude);
+          const lng = Number(p.longitude);
+          return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
+        });
+      }
 
       // Se uma corrida derivada por trecho de intervalo estiver selecionada, filtra estritamente a janela
       if (sess && String(sess.id).startsWith('trecho_')) {
@@ -1079,7 +1134,7 @@ const HistoricoRotas: React.FC = () => {
       setPontoIdx(0);
       setHistoricoSessaoId(sess ? String(sess.id) : '');
 
-      // DETECÇÃO HÍBRIDA: Se a busca de sessões no D1 retornou vazia, deriva automaticamente dos pontos
+      // DETECÇÃO HÍBRIDA: Se a busca de sessões retornou vazia, deriva automaticamente dos pontos
       if (sFiltroId === 'todas' && listaSessoesAtual.length === 0 && pontosValidos.length > 0) {
         const derivadas = derivarCorridasDePontos(pontosValidos);
         if (derivadas.length > 0) {
@@ -1087,7 +1142,7 @@ const HistoricoRotas: React.FC = () => {
         }
       }
     } catch (err) {
-      console.error('[HistoricoRotas] Erro ao buscar pontos de telemetria no D1:', err);
+      console.error('[HistoricoRotas] Erro ao buscar pontos de telemetria no Supabase:', err);
       setHistorico([]);
       setHistoricoSessaoId(sFiltroId && sFiltroId !== 'todas' ? sFiltroId : '');
     } finally {
@@ -1095,9 +1150,57 @@ const HistoricoRotas: React.FC = () => {
     }
   };
 
-  // Carrega as sessões (corridas) da viatura com filtros aplicados
+  // Carrega as sessões (corridas) da viatura 100% nativa do Supabase
   const carregarSessoes = async (vid: string): Promise<RelatorioSessao[]> => {
     try {
+      if (isSupabaseConfigured && supabase) {
+        let querySessoes = supabase
+          .from('sessoes_viatura')
+          .select('*, veiculos(placa, marca, modelo, ano, chassi, foto_url), motoristas(nome, cpf, foto_url)')
+          .gte('iniciado_em', `${dataInicio}T00:00:00Z`)
+          .lte('iniciado_em', `${dataFim}T23:59:59Z`)
+          .order('iniciado_em', { ascending: false });
+
+        if (vid && vid !== 'todos') {
+          querySessoes = querySessoes.eq('veiculo_id', vid);
+        }
+
+        // Se motorista selecionado for diferente de "todos", filtrar
+        if (motoristaFiltroId && motoristaFiltroId !== 'todos') {
+          querySessoes = querySessoes.eq('motorista_id', motoristaFiltroId);
+        }
+
+        const { data: sessoesData, error: errSessoes } = await querySessoes;
+
+        if (!errSessoes && sessoesData && sessoesData.length > 0) {
+          const resultado: RelatorioSessao[] = sessoesData.map((s: any) => {
+            const veic = s.veiculos || {};
+            const mot = s.motoristas || {};
+            const distKm = s.distancia_total_km ?? s.distancia_km ?? (s.distancia_final_m ? Number((s.distancia_final_m / 1000).toFixed(2)) : 0);
+
+            return {
+              ...s,
+              veiculo_placa: veic.placa || s.veiculo_placa || null,
+              veiculo_marca: veic.marca || s.veiculo_marca || null,
+              veiculo_modelo: veic.modelo || s.veiculo_modelo || null,
+              veiculo_ano: veic.ano || s.veiculo_ano || null,
+              veiculo_chassi: veic.chassi || s.veiculo_chassi || null,
+              veiculo_foto_url: veic.foto_url || s.veiculo_foto_url || null,
+              motorista_nome: mot.nome || s.motorista_nome || null,
+              motorista_cpf: mot.cpf || s.motorista_cpf || null,
+              motorista_foto_url: mot.foto_url || s.motorista_foto_url || null,
+              distancia_km: Number(distKm),
+              distancia_total_km: Number(distKm),
+              finalizado_em: s.finalizado_em || s.encerrado_em || null
+            };
+          });
+
+          setSessoes(resultado);
+          return resultado;
+        }
+      }
+
+      // Fallback para getRelatorioSessoes local
       const lista = await d1Api.getRelatorioSessoes(
         vid,
         targetTid || undefined,
@@ -1983,7 +2086,7 @@ const HistoricoRotas: React.FC = () => {
               Histórico de Trajetos & Telemetria
             </h1>
             <p className="text-sm text-slate-400">
-              Reprodução cronológica de rotas, telemetria de velocidade e ignição registradas no Cloudflare D1
+              Reprodução cronológica de rotas, telemetria de velocidade e ignição registradas no Supabase
             </p>
           </div>
         </div>
@@ -2029,7 +2132,7 @@ const HistoricoRotas: React.FC = () => {
               onClick={() => { carregarSessoes(veiculoId); carregarHistorico(); }}
               disabled={carregando}
               className="p-2.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 hover:text-white rounded-xl border border-slate-700 transition-all cursor-pointer"
-              title="Atualizar dados do Cloudflare D1"
+              title="Atualizar dados do Supabase"
             >
               <RefreshCw className={`w-4 h-4 ${carregando ? 'animate-spin text-sky-400' : ''}`} />
             </button>
@@ -2384,7 +2487,7 @@ const HistoricoRotas: React.FC = () => {
             </div>
             <div className="flex items-center gap-1">
               <span className="w-4 h-1 bg-[#0284c7] rounded inline-block"></span>
-              <span className="text-slate-300 font-medium">Trajeto D1</span>
+              <span className="text-slate-300 font-medium">Trajeto Supabase</span>
             </div>
           </div>
         </div>
@@ -2399,7 +2502,7 @@ const HistoricoRotas: React.FC = () => {
         {carregando && (
           <div className="absolute inset-0 bg-slate-950/70 backdrop-blur-sm z-[1001] flex flex-col items-center justify-center space-y-3">
             <div className="w-10 h-10 border-4 border-sky-500/20 border-t-sky-500 rounded-full animate-spin" />
-            <span className="text-xs font-mono font-bold text-sky-400">Consultando telemetria no Cloudflare D1...</span>
+            <span className="text-xs font-mono font-bold text-sky-400">Consultando telemetria no Supabase...</span>
           </div>
         )}
 
@@ -2412,7 +2515,7 @@ const HistoricoRotas: React.FC = () => {
             <div className="space-y-1 max-w-md">
               <h3 className="text-base font-bold text-white">Nenhum ponto de telemetria encontrado</h3>
               <p className="text-xs text-slate-400 leading-relaxed">
-                Nenhum ponto de telemetria encontrado para os filtros selecionados. Ao iniciar o turno no PWA do condutor ou conectar o rastreador OBD2, os pontos serão persistidos no Cloudflare D1 e traçados automaticamente aqui.
+                Nenhum ponto de telemetria encontrado para os filtros selecionados. Ao iniciar o turno no PWA do condutor ou conectar o rastreador OBD2, os pontos serão persistidos no Supabase e traçados automaticamente aqui.
               </p>
             </div>
             <div className="flex items-center gap-3 pt-2">
@@ -2423,10 +2526,10 @@ const HistoricoRotas: React.FC = () => {
                 Ver Este Mês
               </button>
               <button
-                onClick={() => carregarHistorico()}
+                onClick={() => { carregarSessoes(veiculoId); carregarHistorico(); }}
                 className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl border border-slate-700 transition-colors cursor-pointer"
               >
-                Recarregar D1
+                Atualizar Trajetos
               </button>
             </div>
           </div>
