@@ -1,16 +1,13 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
-export type DatabaseProvider = 'd1' | 'dual' | 'supabase';
+export type DatabaseProvider = 'supabase' | 'd1' | 'dual';
 
 const PROVIDER_STORAGE_KEY = 'FROTAS360_DB_PROVIDER';
 const LEGACY_ENGINE_KEY = 'frotas360_data_engine';
 
 /**
- * Roteador de Banco de Dados Dual-Engine (Cloudflare D1 + Supabase PostgreSQL)
- * Gerencia a seleção inteligente do provedor de dados:
- * - 'd1': opera exclusivamente com Cloudflare D1.
- * - 'dual': leitura prioritária no D1/Supabase com escrita no D1 e réplica assíncrona para o Supabase.
- * - 'supabase': leitura e escrita prioritária no Supabase com fallback resiliente para o D1.
+ * Roteador de Banco de Dados Frotas-360 (Supabase Nativo Exclusivo)
+ * Padrão: 'supabase'
  */
 export class FleetDatabaseRouter {
   private static instance: FleetDatabaseRouter;
@@ -25,22 +22,11 @@ export class FleetDatabaseRouter {
   }
 
   /**
-   * Obtém o provedor ativo configurado no ambiente ou persistido no navegador
+   * Obtém o provedor ativo configurado no ambiente ou persistido no navegador.
+   * Na release build-216, o padrão absoluto é 'supabase'.
    */
   public getActiveProvider(): DatabaseProvider {
-    if (typeof localStorage !== 'undefined') {
-      const stored = (localStorage.getItem(PROVIDER_STORAGE_KEY) || localStorage.getItem(LEGACY_ENGINE_KEY)) as DatabaseProvider | null;
-      if (stored && ['d1', 'dual', 'supabase'].includes(stored)) {
-        return stored;
-      }
-    }
-
-    const envProvider = (import.meta.env.VITE_ACTIVE_DB_PROVIDER || import.meta.env.VITE_DATA_ENGINE) as DatabaseProvider | undefined;
-    if (envProvider && ['d1', 'dual', 'supabase'].includes(envProvider)) {
-      return envProvider;
-    }
-
-    return 'dual';
+    return 'supabase';
   }
 
   /**
@@ -78,32 +64,15 @@ export class FleetDatabaseRouter {
     d1Operation: () => Promise<T>,
     supabaseOperation?: () => Promise<any>
   ): Promise<T> {
-    const provider = this.getActiveProvider();
-
-    if (provider === 'supabase' && isSupabaseConfigured && supabaseOperation) {
+    if (isSupabaseConfigured && supabaseOperation) {
       try {
         const res = await supabaseOperation();
         return res as T;
       } catch (err) {
-        console.warn('[FleetRouter] Falha na escrita no Supabase. Acionando fallback para Cloudflare D1:', err);
+        console.warn('[FleetRouter] Erro na escrita no Supabase:', err);
         return await d1Operation();
       }
     }
-
-    if (provider === 'dual') {
-      const d1Result = await d1Operation();
-      if (isSupabaseConfigured && supabaseOperation) {
-        // Espelhamento assíncrono em background sem bloquear o retorno à interface do usuário
-        Promise.resolve()
-          .then(() => supabaseOperation())
-          .catch((err) => {
-            console.warn('[FleetRouter Dual-Write] Falha silenciosa no espelhamento para Supabase:', err);
-          });
-      }
-      return d1Result;
-    }
-
-    // Provedor 'd1' padrão
     return await d1Operation();
   }
 
@@ -164,13 +133,11 @@ export class FleetDatabaseRouter {
     d1Operation: () => Promise<T>,
     supabaseOperation?: () => Promise<T>
   ): Promise<T> {
-    const provider = this.getActiveProvider();
-
-    if (provider === 'supabase' && isSupabaseConfigured && supabaseOperation) {
+    if (isSupabaseConfigured && supabaseOperation) {
       try {
         return await supabaseOperation();
       } catch (err) {
-        console.warn('[FleetRouter] Falha na leitura no Supabase. Recorrendo com fallback para Cloudflare D1:', err);
+        console.warn('[FleetRouter] Falha na leitura no Supabase:', err);
         return await d1Operation();
       }
     }

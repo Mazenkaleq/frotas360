@@ -66,10 +66,8 @@ const CF_ACCOUNT_ID = import.meta.env.VITE_CF_ACCOUNT_ID || '';
 const CF_DATABASE_ID = import.meta.env.VITE_CF_DATABASE_ID || '';
 const CF_API_TOKEN = import.meta.env.VITE_CF_API_TOKEN || '';
 
-// O endpoint deve passar pelo proxy da Vercel (Edge Function) que tem CORS liberado e credenciais seguras
-const D1_ENDPOINT = isNativeApk
-  ? 'https://frotas360.vercel.app/api/d1'
-  : '/api/d1';
+// Endpoint descontinuado - migração 100% Supabase Nativo
+const D1_ENDPOINT: string = '';
 
 // Estado local em memória e persistido via LocalStorage para resiliência e fallback offline
 class LocalD1Database {
@@ -2535,27 +2533,62 @@ export class D1ApiClient {
     return true;
   }
 
-  public async getParametrizacao(): Promise<ParametrizacaoSistema> {
-    if (this.isConfigured) {
+  public async getParametrizacao(tenantId?: string | number): Promise<ParametrizacaoSistema> {
+    const tid = String(tenantId || this.getTenantAtivoId() || 'tenant-pmcv');
+
+    // 1. Tenta carregar prioritariamente do Supabase Nativo
+    if (isSupabaseConfigured && supabase) {
       try {
-        const params = await this.query<ParametrizacaoSistema>('SELECT * FROM parametrizacao_sistema LIMIT 1');
-        if (params && params.length > 0) {
-          const dados = params[0];
+        let query = supabase.from('parametrizacao_sistema').select('*');
+        if (tid) {
+          query = query.eq('tenant_id', tid);
+        }
+        let { data, error } = await query.limit(1).single();
+
+        // Se não encontrou pelo tenantId específico, busca o primeiro registro (fallback tenant-pmcv)
+        if ((error || !data) && tid !== 'tenant-pmcv') {
+          const fb = await supabase.from('parametrizacao_sistema').select('*').limit(1).single();
+          if (fb.data) {
+            data = fb.data;
+            error = null;
+          }
+        }
+
+        if (data && !error) {
+          const modoEncerramento = (data.modo_operacao === 'modo_b' || data.modo_encerramento_viagem === 'MODO_B_IMEDIATO')
+            ? 'MODO_B_IMEDIATO'
+            : 'MODO_A_PARADAS';
+
           const normalizado: ParametrizacaoSistema = {
-            ...dados,
-            tempo_alerta_parada_minutos: Number(dados?.tempo_alerta_parada_minutos ?? 10),
-            modo_operacao_corridas: (dados?.modo_operacao_corridas as any) || 'hibrido',
-            tempo_tolerancia_desligado_minutos: Number(dados?.tempo_tolerancia_desligado_minutos ?? 10),
-            modo_encerramento_viagem: dados?.modo_encerramento_viagem || 'MODO_B_IMEDIATO',
-            tolerancia_motor_desligado_minutos: Number(dados?.tolerancia_motor_desligado_minutos ?? dados?.tempo_tolerancia_desligado_minutos ?? 10)
+            id: data.id || 'param-001',
+            tenant_id: data.tenant_id || tid,
+            nome_sistema: data.nome_sistema || 'Frotas 360',
+            logo_url: data.logo_url || '',
+            favicon_url: data.favicon_url || '',
+            cor_primaria: data.cor_primaria || '#0284c7',
+            cor_secundaria: data.cor_secundaria || '#4f46e5',
+            cor_destaque: data.cor_destaque || '#10b981',
+            modo_padrao_tema: (data.modo_padrao_tema as any) || 'dark',
+            tempo_alerta_parada_minutos: Number(data.tempo_alerta_parada_minutos ?? 10),
+            modo_operacao_corridas: (data.modo_operacao_corridas as any) || 'hibrido',
+            tempo_tolerancia_desligado_minutos: Number(data.tempo_tolerancia_desligado_minutos ?? 10),
+            modo_encerramento_viagem: (data.modo_encerramento_viagem as any) || modoEncerramento,
+            modo_operacao: (data.modo_operacao as any) || (modoEncerramento === 'MODO_B_IMEDIATO' ? 'modo_b' : 'modo_a'),
+            tolerancia_parada_minutos: Number(data.tolerancia_parada_minutos ?? 0),
+            tolerancia_veiculo_parado_minutos: Number(data.tolerancia_veiculo_parado_minutos ?? 10),
+            gatilho_disparo: data.gatilho_disparo || 'automatico_ignicao',
+            preco_combustivel: Number(data.preco_combustivel ?? 3.94),
+            tolerancia_motor_desligado_minutos: Number(data.tolerancia_motor_desligado_minutos ?? data.tempo_tolerancia_desligado_minutos ?? 10),
+            atualizado_em: data.atualizado_em || new Date().toISOString()
           };
           localDb.salvarParametrizacao(normalizado);
           return normalizado;
         }
-      } catch (e) {
-        // Fallback local
+      } catch (err) {
+        console.warn('[Supabase Nativo] Falha ao consultar parametrizacao_sistema:', err);
       }
     }
+
     const local = localDb.getParametrizacao();
     return {
       ...local,
@@ -2563,39 +2596,56 @@ export class D1ApiClient {
       modo_operacao_corridas: (local?.modo_operacao_corridas as any) || 'hibrido',
       tempo_tolerancia_desligado_minutos: Number(local?.tempo_tolerancia_desligado_minutos ?? 10),
       modo_encerramento_viagem: local?.modo_encerramento_viagem || 'MODO_B_IMEDIATO',
+      modo_operacao: local?.modo_operacao || 'modo_b',
       tolerancia_motor_desligado_minutos: Number(local?.tolerancia_motor_desligado_minutos ?? local?.tempo_tolerancia_desligado_minutos ?? 10)
     };
   }
 
   public async salvarParametrizacao(dados: Partial<ParametrizacaoSistema>): Promise<ParametrizacaoSistema> {
+    const tid = String(dados.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv');
+    const modoOperacaoStr = dados.modo_operacao || (dados.modo_encerramento_viagem === 'MODO_A_PARADAS' ? 'modo_a' : 'modo_b');
+
     const atualizado = localDb.salvarParametrizacao({
       ...dados,
+      tenant_id: tid,
+      modo_operacao: modoOperacaoStr,
       tempo_alerta_parada_minutos: Number(dados.tempo_alerta_parada_minutos ?? localDb.getParametrizacao().tempo_alerta_parada_minutos ?? 10),
       modo_operacao_corridas: dados.modo_operacao_corridas ?? localDb.getParametrizacao().modo_operacao_corridas ?? 'hibrido',
       tempo_tolerancia_desligado_minutos: Number(dados.tempo_tolerancia_desligado_minutos ?? localDb.getParametrizacao().tempo_tolerancia_desligado_minutos ?? 10),
       modo_encerramento_viagem: dados.modo_encerramento_viagem ?? localDb.getParametrizacao().modo_encerramento_viagem ?? 'MODO_B_IMEDIATO',
       tolerancia_motor_desligado_minutos: Number(dados.tolerancia_motor_desligado_minutos ?? dados.tempo_tolerancia_desligado_minutos ?? localDb.getParametrizacao().tolerancia_motor_desligado_minutos ?? 10)
     });
-    if (this.isConfigured) {
+
+    if (isSupabaseConfigured && supabase) {
       try {
-        await this.query(
-          `INSERT OR REPLACE INTO parametrizacao_sistema 
-           (id, tenant_id, nome_sistema, logo_url, favicon_url, cor_primaria, cor_secundaria, cor_destaque, modo_padrao_tema, tempo_alerta_parada_minutos, modo_operacao_corridas, tempo_tolerancia_desligado_minutos, atualizado_em)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            atualizado.id, atualizado.tenant_id, atualizado.nome_sistema, atualizado.logo_url,
-            atualizado.favicon_url, atualizado.cor_primaria, atualizado.cor_secundaria,
-            atualizado.cor_destaque, atualizado.modo_padrao_tema,
-            Number(atualizado.tempo_alerta_parada_minutos ?? 10),
-            atualizado.modo_operacao_corridas || 'hibrido',
-            Number(atualizado.tempo_tolerancia_desligado_minutos ?? 10),
-            atualizado.atualizado_em
-          ]
-        );
+        const payloadSupabase: any = {
+          tenant_id: tid,
+          nome_sistema: atualizado.nome_sistema,
+          logo_url: atualizado.logo_url,
+          favicon_url: atualizado.favicon_url,
+          cor_primaria: atualizado.cor_primaria,
+          cor_secundaria: atualizado.cor_secundaria,
+          cor_destaque: atualizado.cor_destaque,
+          modo_padrao_tema: atualizado.modo_padrao_tema,
+          tempo_alerta_parada_minutos: Number(atualizado.tempo_alerta_parada_minutos ?? 10),
+          modo_operacao_corridas: atualizado.modo_operacao_corridas || 'hibrido',
+          tempo_tolerancia_desligado_minutos: Number(atualizado.tempo_tolerancia_desligado_minutos ?? 10),
+          modo_operacao: modoOperacaoStr,
+          atualizado_em: new Date().toISOString()
+        };
+
+        const { error } = await supabase
+          .from('parametrizacao_sistema')
+          .upsert([payloadSupabase], { onConflict: 'tenant_id' });
+
+        if (error) {
+          console.warn('[Supabase Nativo] Falha no upsert de parametrizacao_sistema:', error);
+        }
       } catch (err) {
-        console.warn('Erro ao salvar parametrização no D1:', err);
+        console.warn('[Supabase Nativo] Exceção ao salvar parametrização:', err);
       }
     }
+
     return atualizado;
   }
 

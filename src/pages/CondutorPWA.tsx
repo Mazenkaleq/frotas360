@@ -2069,7 +2069,7 @@ export const CondutorPWA: React.FC = () => {
       <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6">
         <div className="w-12 h-12 border-3 border-emerald-500 border-t-transparent rounded-full animate-spin mb-4" />
         <h2 className="text-base font-bold tracking-tight">Validando Acesso do Condutor...</h2>
-        <p className="text-xs text-slate-400 mt-1">Conectando ao Cloudflare D1</p>
+        <p className="text-xs text-slate-400 mt-1">Conectando ao Supabase Nativo...</p>
       </div>
     );
   }
@@ -2328,11 +2328,7 @@ export const CondutorPWA: React.FC = () => {
               <span>
                 {!trackerState.isOnline
                   ? 'Offline'
-                  : dbRouter.getActiveProvider() === 'supabase'
-                  ? 'Online Supabase'
-                  : dbRouter.getActiveProvider() === 'dual'
-                  ? 'Online Dual (D1+SB)'
-                  : 'Online D1'}
+                  : 'Online Supabase'}
               </span>
             </span>
 
@@ -3107,7 +3103,7 @@ export const CondutorPWA: React.FC = () => {
 
       {/* Rodapé informativo */}
       <footer className="p-3 text-center text-[10px] text-slate-600 border-t border-slate-900 bg-slate-950 space-y-1">
-        <div>Frotas 360 CCO • PWA do Condutor Standalone • Cloudflare D1</div>
+        <div>Frotas 360 CCO • PWA do Condutor Standalone • Supabase Nativo</div>
         <div className="text-[11px] text-emerald-400 font-mono font-semibold tracking-wider">
           Frotas 360 {getFullVersionString()}
         </div>

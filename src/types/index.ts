@@ -438,6 +438,11 @@ export interface ParametrizacaoSistema {
   modo_operacao_corridas?: 'manual' | 'automatico' | 'hibrido';
   tempo_tolerancia_desligado_minutos?: number;
   modo_encerramento_viagem?: 'MODO_A_PARADAS' | 'MODO_B_IMEDIATO';
+  modo_operacao?: 'modo_a' | 'modo_b' | string;
+  tolerancia_parada_minutos?: number;
+  tolerancia_veiculo_parado_minutos?: number;
+  gatilho_disparo?: string;
+  preco_combustivel?: number;
   tolerancia_motor_desligado_minutos?: number;
   atualizado_em: string;
 }

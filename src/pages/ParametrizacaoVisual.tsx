@@ -24,6 +24,7 @@ import { dbRouter, DatabaseProvider } from '../services/fleetDatabaseRouter';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
 import { usePermission } from '../hooks/usePermission';
+import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 
 // Paletas corporativas pré-definidas para facilidade do gestor
 const PRESET_PALETAS = [
@@ -98,7 +99,61 @@ export const ParametrizacaoVisual: React.FC = () => {
     }
   }, [parametrizacao]);
 
-  const { usuarioAtual } = useStore();
+  const { usuarioAtual, tenantAtual, tenantAtivoId } = useStore();
+  const targetTid = String(tenantAtual?.id || tenantAtivoId || usuarioAtual?.tenant_id || 'tenant-pmcv');
+
+  // Carrega a parametrização do Supabase dinamicamente por Tenant
+  useEffect(() => {
+    let cancelado = false;
+    async function carregarParametrizacaoTenant() {
+      if (!isSupabaseConfigured || !supabase) return;
+      try {
+        let { data, error } = await supabase
+          .from('parametrizacao_sistema')
+          .select('*')
+          .eq('tenant_id', targetTid)
+          .limit(1)
+          .single();
+
+        // Fallback para tenant-pmcv ou primeiro registro
+        if ((error || !data) && targetTid !== 'tenant-pmcv') {
+          const fb = await supabase.from('parametrizacao_sistema').select('*').limit(1).single();
+          if (fb.data) {
+            data = fb.data;
+            error = null;
+          }
+        }
+
+        if (data && !cancelado) {
+          setNomeSistema(data.nome_sistema || 'Frotas 360');
+          setLogoUrl(data.logo_url || '');
+          setFaviconUrl(data.favicon_url || '');
+          setCorPrimaria(data.cor_primaria || '#0284c7');
+          setCorSecundaria(data.cor_secundaria || '#4f46e5');
+          setCorDestaque(data.cor_destaque || '#10b981');
+          setModoPadraoTema((data.modo_padrao_tema as any) || 'dark');
+          const modoEncerramento = (data.modo_operacao === 'modo_b' || data.modo_encerramento_viagem === 'MODO_B_IMEDIATO')
+            ? 'MODO_B_IMEDIATO'
+            : 'MODO_A_PARADAS';
+
+          setFormData(prev => ({
+            ...prev,
+            tempo_alerta_parada_minutos: Number(data.tempo_alerta_parada_minutos ?? 10),
+            modo_operacao_corridas: data.modo_operacao_corridas || 'hibrido',
+            tempo_tolerancia_desligado_minutos: Number(data.tempo_tolerancia_desligado_minutos ?? 10),
+            modo_encerramento_viagem: modoEncerramento,
+            tolerancia_motor_desligado_minutos: Number(data.tolerancia_motor_desligado_minutos ?? data.tempo_tolerancia_desligado_minutos ?? 10)
+          }));
+        }
+      } catch (e) {
+        console.warn('[ParametrizacaoVisual] Erro ao buscar parametrização por tenant no Supabase:', e);
+      }
+    }
+
+    carregarParametrizacaoTenant();
+    return () => { cancelado = true; };
+  }, [targetTid]);
+
   const [provedorDb, setProvedorDb] = useState<DatabaseProvider>(() => dbRouter.getActiveProvider());
 
   useEffect(() => {
@@ -151,6 +206,7 @@ export const ParametrizacaoVisual: React.FC = () => {
       setSalvando(true);
       setMensagem(null);
       const ok = await salvarParametros({
+        tenant_id: targetTid,
         nome_sistema: nomeSistema,
         logo_url: logoUrl,
         favicon_url: faviconUrl,
@@ -162,6 +218,7 @@ export const ParametrizacaoVisual: React.FC = () => {
         modo_operacao_corridas: formData.modo_operacao_corridas || 'hibrido',
         tempo_tolerancia_desligado_minutos: Number(formData.tempo_tolerancia_desligado_minutos ?? 10),
         modo_encerramento_viagem: formData.modo_encerramento_viagem || 'MODO_B_IMEDIATO',
+        modo_operacao: formData.modo_encerramento_viagem === 'MODO_A_PARADAS' ? 'modo_a' : 'modo_b',
         tolerancia_motor_desligado_minutos: Number(formData.tolerancia_motor_desligado_minutos ?? formData.tempo_tolerancia_desligado_minutos ?? 10)
       });
 
@@ -262,102 +319,43 @@ export const ParametrizacaoVisual: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Painel de Formulários */}
         <div className="lg:col-span-7 space-y-6">
-          {/* 🎛️ Motor de Dados & Persistência (Chave Comutadora) */}
+          {/* 🎛️ Motor de Dados & Persistência (Supabase Nativo Exclusivo) */}
           <div className="bg-slate-900/60 p-6 rounded-2xl border border-slate-800 backdrop-blur-md space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <div className="flex items-center gap-2.5">
-                <div className="p-2 bg-sky-500/10 border border-sky-500/30 rounded-xl text-sky-400">
+                <div className="p-2 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-400">
                   <Database className="w-5 h-5" />
                 </div>
                 <div>
                   <h2 className="text-base font-bold text-white flex items-center gap-2">
                     <span>Motor de Dados & Persistência</span>
-                    <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-brand-primary/20 text-brand-primary border border-brand-primary/30">
-                      Chave Comutadora
+                    <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                      Supabase Nativo Exclusivo
                     </span>
                   </h2>
                   <p className="text-xs text-slate-400">
-                    Selecione o provedor de banco de dados ativo para leitura e espelhamento em tempo real
+                    O Frotas-360 opera 100% integrado ao Supabase PostgreSQL na nuvem (sa-leste-1)
                   </p>
                 </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-              {/* Opção 1: Cloudflare D1 */}
-              <button
-                type="button"
-                onClick={() => handleTrocarProvedor('d1')}
-                className={`p-4 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
-                  provedorDb === 'd1'
-                    ? 'bg-sky-500/15 border-sky-500/60 shadow-lg shadow-sky-500/10 text-white'
-                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <CloudLightningIcon className="w-4 h-4 text-sky-400" />
-                    <span className="text-xs font-bold uppercase tracking-wider">Cloudflare D1</span>
+            <div className="p-4 rounded-xl border bg-emerald-500/10 border-emerald-500/40 text-left flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <Cpu className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <div className="text-xs font-bold text-white uppercase tracking-wider">
+                    Motor de Dados: [ SUPABASE NATIVO EXCLUSIVO ]
                   </div>
-                  {provedorDb === 'd1' && <Check className="w-4 h-4 text-sky-400" />}
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    PostgreSQL com persistência em tempo real, telemetria analítica e isolamento por Tenant ID.
+                  </p>
                 </div>
-                <p className="text-[11px] leading-relaxed opacity-80">
-                  SQLite distribuído na borda da Cloudflare. Alta velocidade e ultrabaixa latência.
-                </p>
-                <div className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-800 w-fit">
-                  db: 'd1'
-                </div>
-              </button>
-
-              {/* Opção 2: Dual-Engine */}
-              <button
-                type="button"
-                onClick={() => handleTrocarProvedor('dual')}
-                className={`p-4 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
-                  provedorDb === 'dual'
-                    ? 'bg-amber-500/15 border-amber-500/60 shadow-lg shadow-amber-500/10 text-white'
-                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Server className="w-4 h-4 text-amber-400" />
-                    <span className="text-xs font-bold uppercase tracking-wider">Dual-Engine</span>
-                  </div>
-                  {provedorDb === 'dual' && <Check className="w-4 h-4 text-amber-400" />}
-                </div>
-                <p className="text-[11px] leading-relaxed opacity-80">
-                  D1 primário com espelhamento assíncrono transparente para o Supabase PostgreSQL.
-                </p>
-                <div className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-800 w-fit text-amber-300">
-                  db: 'dual' (Recomendado)
-                </div>
-              </button>
-
-              {/* Opção 3: Supabase */}
-              <button
-                type="button"
-                onClick={() => handleTrocarProvedor('supabase')}
-                className={`p-4 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
-                  provedorDb === 'supabase'
-                    ? 'bg-emerald-500/15 border-emerald-500/60 shadow-lg shadow-emerald-500/10 text-white'
-                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Cpu className="w-4 h-4 text-emerald-400" />
-                    <span className="text-xs font-bold uppercase tracking-wider">Supabase</span>
-                  </div>
-                  {provedorDb === 'supabase' && <Check className="w-4 h-4 text-emerald-400" />}
-                </div>
-                <p className="text-[11px] leading-relaxed opacity-80">
-                  PostgreSQL nativo com fallback automático para Cloudflare D1 em caso de oscilação.
-                </p>
-                <div className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-800 w-fit text-emerald-300">
-                  db: 'supabase'
-                </div>
-              </button>
+              </div>
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[10px] font-bold border border-emerald-500/30">
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ATIVO (100% ONLINE)
+              </div>
             </div>
           </div>
 

@@ -41,6 +41,7 @@ import { SnapToRoadService } from '../services/snapToRoadService';
 import { formatarDistanciaDisplay, formatarDistanciaLegivel, obterPartesDistanciaLegivel } from '../utils/formatters';
 import { ModalDossiePDF } from '../components/ModalDossiePDF';
 import { calcularCombustivelECustoUnificado } from '../utils/telemetryCalculations';
+import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 
 // ============================================================================
 // PARADAS / OCIOSIDADE
@@ -407,7 +408,15 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
       }
     }
     dia.paradas
-      .filter(p => p.numero !== null)
+      .filter(p => {
+        if (p.numero === null) return false;
+        // Se a parada ocorreu com motor ligado (ignicao: true e rpm > 0), não plota no Modo B
+        const ptParada = dia.historico.find(pt => Math.abs(Number(pt.latitude) - p.lat) < 0.0005 && Math.abs(Number(pt.longitude) - p.lng) < 0.0005);
+        if (ptParada && Boolean(ptParada.ignicao) && Number(ptParada.rpm || 0) > 0) {
+          return false;
+        }
+        return true;
+      })
       .forEach(p => {
         const iconeParado = getIconeParadoDossie(p.numero as number);
         if (iconeParado) L.marker([p.lat, p.lng], { icon: iconeParado }).addTo(map);
@@ -777,6 +786,42 @@ const HistoricoRotas: React.FC = () => {
   const [dossieAberto, setDossieAberto] = useState<boolean>(false);
   const [preparandoDossie, setPreparandoDossie] = useState<boolean>(false);
   const [dossieDias, setDossieDias] = useState<DossieDadosDia[]>([]);
+  const [modoOperacaoSistema, setModoOperacaoSistema] = useState<string>('modo_b');
+
+  // Consulta parametrizacao_sistema usando o tenant_id da sessão ativa (ou fallback para tenant-pmcv)
+  useEffect(() => {
+    let cancelado = false;
+    async function carregarModoOperacao() {
+      if (!isSupabaseConfigured || !supabase) return;
+      try {
+        const tid = String(targetTid || 'tenant-pmcv');
+        let { data, error } = await supabase
+          .from('parametrizacao_sistema')
+          .select('modo_operacao, modo_encerramento_viagem')
+          .eq('tenant_id', tid)
+          .limit(1)
+          .single();
+
+        if ((error || !data) && tid !== 'tenant-pmcv') {
+          const fb = await supabase.from('parametrizacao_sistema').select('modo_operacao, modo_encerramento_viagem').limit(1).single();
+          if (fb.data) {
+            data = fb.data;
+          }
+        }
+
+        if (data && !cancelado) {
+          const modo = (data.modo_operacao === 'modo_b' || data.modo_encerramento_viagem === 'MODO_B_IMEDIATO')
+            ? 'modo_b'
+            : (data.modo_operacao || 'modo_b');
+          setModoOperacaoSistema(modo);
+        }
+      } catch (err) {
+        console.warn('[HistoricoRotas] Erro ao carregar modo_operacao do tenant:', err);
+      }
+    }
+    carregarModoOperacao();
+    return () => { cancelado = true; };
+  }, [targetTid]);
 
   // Referências para o mapa Leaflet
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -1532,22 +1577,35 @@ const HistoricoRotas: React.FC = () => {
       iconAnchor: [37, 12]
     });
 
-    paradasBase
-      .filter(p => p.numero !== null)
-      .forEach(p => {
-        const end = enderecos[chaveCoord(p.lat, p.lng)] || 'Localizando endereço...';
-        L.marker([p.lat, p.lng], { icon: getIconeParado(p.numero as number), zIndexOffset: 500 })
-          .bindPopup(`
-            <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
-              <strong style="color:#a16207;">🟡 Parado ${p.numero}</strong><br/>
-              <b>Início:</b> ${fmtHora(p.inicioMs)}<br/>
-              <b>Duração:</b> ${fmtDuracao(p.duracaoMin)}<br/>
-              <b>Local:</b> ${end}
-            </div>
-          `)
-          .addTo(layer);
-      });
-  }, [paradasBase, enderecos]);
+    // No Modo B: suprime pinos de "PARADO" no mapa se a viatura estiver com motor ligado (ignicao: true e rpm > 0)
+    // O Modo B encerra por corte de ignição, logo paradas em trânsito com motor em funcionamento não geram pinos de parado.
+    const paradasParaExibir = paradasBase.filter(p => {
+      if (p.numero === null) return false;
+      if (modoOperacaoSistema === 'modo_b') {
+        const ptParada = historico.find(pt => Math.abs(Number(pt.latitude) - p.lat) < 0.0005 && Math.abs(Number(pt.longitude) - p.lng) < 0.0005);
+        const ignicaoAtiva = Boolean(ptParada?.ignicao);
+        const rpmAtivo = Number(ptParada?.rpm || 0) > 0;
+        if (ignicaoAtiva && rpmAtivo) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    paradasParaExibir.forEach(p => {
+      const end = enderecos[chaveCoord(p.lat, p.lng)] || 'Localizando endereço...';
+      L.marker([p.lat, p.lng], { icon: getIconeParado(p.numero as number), zIndexOffset: 500 })
+        .bindPopup(`
+          <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
+            <strong style="color:#a16207;">🟡 Parado ${p.numero}</strong><br/>
+            <b>Início:</b> ${fmtHora(p.inicioMs)}<br/>
+            <b>Duração:</b> ${fmtDuracao(p.duracaoMin)}<br/>
+            <b>Local:</b> ${end}
+          </div>
+        `)
+        .addTo(layer);
+    });
+  }, [paradasBase, enderecos, modoOperacaoSistema, historico]);
 
   // Recuperação Confiável dos Dados do Condutor sem '---' ou '—'
   const recuperarDadosCondutor = (

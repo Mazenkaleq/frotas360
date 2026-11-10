@@ -191,8 +191,8 @@ export function Topbar({ onToggleMobileMenu, setPaginaAtiva }: TopbarProps = {})
                   <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
                     Organizações & Frotas ({tenantsDisponiveis.length})
                   </span>
-                  <span className="text-[10px] text-sky-400 font-mono">
-                    Cloudflare D1
+                  <span className="text-[10px] text-emerald-400 font-mono font-bold">
+                    SUPABASE NATIVO
                   </span>
                 </div>
 
@@ -279,8 +279,13 @@ export function Topbar({ onToggleMobileMenu, setPaginaAtiva }: TopbarProps = {})
           </div>
         </div>
 
-      {/* Lado Direito: Relógio, Perfil RBAC, Usuário e Botão Sair */}
+      {/* Lado Direito: Indicador de Motor, Relógio, Perfil RBAC, Usuário e Botão Sair */}
       <div className="flex items-center gap-3 md:gap-4">
+        {/* Indicador de Motor de Dados no Cabeçalho */}
+        <div className="hidden xl:flex items-center gap-1.5 text-[11px] font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 rounded-xl">
+          <span className="font-bold">Motor de Dados: [ SUPABASE NATIVO EXCLUSIVO ]</span>
+        </div>
+
         {/* Relógio CCO UTC-3 */}
         <div className="hidden lg:flex items-center gap-2 text-xs font-mono text-slate-300 bg-slate-900/80 px-3 py-1.5 rounded-xl border border-slate-800">
           <Clock className="w-3.5 h-3.5 text-brand-primary animate-spin-slow" />

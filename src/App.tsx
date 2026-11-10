@@ -165,7 +165,7 @@ const AppContent: React.FC = () => {
         </div>
         <div className="text-center space-y-1">
           <h2 className="text-white font-bold text-lg tracking-tight">Frotas 360 CCO</h2>
-          <p className="text-xs text-slate-500 font-mono">Conectando ao Cloudflare D1 Edge & Telemetria...</p>
+          <p className="text-xs text-slate-500 font-mono">Conectando ao Supabase Nativo & Telemetria...</p>
         </div>
       </div>
     );

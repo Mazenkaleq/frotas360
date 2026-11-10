@@ -314,92 +314,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </nav>
 
-        {/* Status Cloudflare D1 & Chave Comutadora no Rodapé */}
-        <div className="p-4 border-t border-slate-800/80 bg-slate-950/60 text-xs text-slate-400 space-y-2 relative" ref={dropdownRef}>
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-slate-300 font-semibold">
-              <Database className="w-3.5 h-3.5 text-sky-400" /> Motor de Dados
+        {/* Status Motor de Dados Supabase Nativo no Rodapé */}
+        <div className="p-4 border-t border-slate-800/80 bg-slate-950/60 text-xs text-slate-400 space-y-2 relative">
+          <div className="flex flex-col gap-1.5">
+            <span className="flex items-center gap-1.5 text-slate-300 font-semibold text-[11px]">
+              <Database className="w-3.5 h-3.5 text-emerald-400" /> Motor de Dados: [ SUPABASE NATIVO EXCLUSIVO ]
             </span>
-
-            {/* Badge Clicável do Motor Atual */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  if (isSuperAdmin) setDropdownOpen(!dropdownOpen);
-                }}
-                disabled={!isSuperAdmin}
-                title={isSuperAdmin ? "Clique para alternar o motor de banco de dados" : "Motor ativo"}
-                className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border flex items-center gap-1 transition-all ${
-                  isSuperAdmin ? 'cursor-pointer hover:scale-105 active:scale-95' : 'cursor-default'
-                } ${
-                  dbProvider === 'd1'
-                    ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
-                    : dbProvider === 'dual'
-                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                    : 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                }`}
-              >
-                <span>
-                  {dbProvider === 'd1' ? '[DB: D1]' : dbProvider === 'dual' ? '[DB: DUAL]' : '[DB: SUPABASE]'}
-                </span>
-                {isSuperAdmin && <ChevronDown className="w-2.5 h-2.5 opacity-60" />}
-              </button>
-
-              {/* Dropdown Rápido para SuperAdmin */}
-              {dropdownOpen && isSuperAdmin && (
-                <div className="absolute right-0 bottom-full mb-2 w-48 bg-slate-900 border border-slate-700/80 rounded-xl shadow-2xl p-1 z-50 text-xs animate-fadeIn backdrop-blur-xl">
-                  <div className="px-2.5 py-1.5 text-[10px] uppercase font-bold text-slate-400 tracking-wider border-b border-slate-800">
-                    Alternar Motor
-                  </div>
-                  
-                  <button
-                    type="button"
-                    onClick={() => {
-                      dbRouter.setProvider('d1');
-                      setDbProvider('d1');
-                      setDropdownOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
-                      dbProvider === 'd1' ? 'bg-sky-500/20 text-sky-300 font-bold' : 'text-slate-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    <span>Cloudflare D1</span>
-                    {dbProvider === 'd1' && <Check className="w-3.5 h-3.5 text-sky-400" />}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      dbRouter.setProvider('dual');
-                      setDbProvider('dual');
-                      setDropdownOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
-                      dbProvider === 'dual' ? 'bg-amber-500/20 text-amber-300 font-bold' : 'text-slate-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    <span>Dual-Engine (D1 + SB)</span>
-                    {dbProvider === 'dual' && <Check className="w-3.5 h-3.5 text-amber-400" />}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      dbRouter.setProvider('supabase');
-                      setDbProvider('supabase');
-                      setDropdownOpen(false);
-                    }}
-                    className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
-                      dbProvider === 'supabase' ? 'bg-emerald-500/20 text-emerald-300 font-bold' : 'text-slate-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    <span>Supabase PostgreSQL</span>
-                    {dbProvider === 'supabase' && <Check className="w-3.5 h-3.5 text-emerald-400" />}
-                  </button>
-                </div>
-              )}
-            </div>
           </div>
 
           <p className="text-[10px] text-slate-500 truncate">
