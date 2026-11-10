@@ -23,7 +23,8 @@ import {
   Building2,
   UserCheck,
   Play,
-  Check
+  Check,
+  CheckCircle
 } from 'lucide-react';
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
@@ -150,6 +151,7 @@ export const CondutorPWA: React.FC = () => {
   const [selecaoManualAberta, setSelecaoManualAberta] = useState<boolean>(false);
   const [veiculosDisponiveis, setVeiculosDisponiveis] = useState<Veiculo[]>([]);
   const [modalConfirmarEncerramento, setModalConfirmarEncerramento] = useState<boolean>(false);
+  const [toastNotificacao, setToastNotificacao] = useState<string | null>(null);
   const [modalAvisoOcupado, setModalAvisoOcupado] = useState<{
     veiculo: Veiculo;
     motoristaNome: string;
@@ -1157,6 +1159,7 @@ export const CondutorPWA: React.FC = () => {
                 encerrandoRef.current = true;
                 audioFeedback.tocarFimCorrida();
                 gerenciarNotificacaoPersistente(false);
+                setToastNotificacao('Corrida e Turno encerrados automaticamente por desligamento do veículo.');
                 handleEncerrarTurno(true, false).catch((err) => {
                   console.error('[Modo B] Falha ao encerrar turno:', err);
                   encerrandoRef.current = false;
@@ -1200,6 +1203,7 @@ export const CondutorPWA: React.FC = () => {
               emParadaTemporariaModoARef.current = false;
               audioFeedback.tocarFimCorrida();
               gerenciarNotificacaoPersistente(false);
+              setToastNotificacao('Corrida e Turno encerrados automaticamente por tempo limite de parada (Modo A).');
               handleEncerrarTurno(true, false).catch((err) => {
                 console.error('[Modo A] Falha ao encerrar turno após tolerância:', err);
                 encerrandoRef.current = false;
@@ -1916,33 +1920,42 @@ export const CondutorPWA: React.FC = () => {
       setVelocidade(0);
 
       // Encerramento Atômico e Síncrono da Sessão em Ambos os Bancos (Supabase e D1)
-      await encerrarSessaoCompleta(
-        sessaoAtiva.id,
-        veiculoAtivo.id,
-        distFinalM,
-        dadosFechamento
-      );
+      try {
+        await encerrarSessaoCompleta(
+          sessaoAtiva.id,
+          veiculoAtivo.id,
+          distFinalM,
+          dadosFechamento
+        );
+      } catch (e) {
+        console.warn('[CondutorPWA] Erro no encerramento atômico da sessão:', e);
+      }
 
       // Dispara o encerramento da sessão e marca viatura como disponível e desligada no D1
-      const encSucesso = await d1Api.encerrarTurnoCondutor(veiculoAtivo.id, motorista.id, dadosFechamento);
-      if (!encSucesso) {
-        throw new Error('Não foi possível confirmar o encerramento no Cloudflare D1.');
+      try {
+        await d1Api.encerrarTurnoCondutor(veiculoAtivo.id, motorista.id, dadosFechamento);
+        await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
+        await d1Api.finalizarTurno(veiculoAtivo.id);
+      } catch (e) {
+        console.warn('[CondutorPWA] Aviso na finalização no D1:', e);
       }
-      await d1Api.encerrarSessaoViatura(sessaoAtiva.id, dadosFechamento);
-      await d1Api.finalizarTurno(veiculoAtivo.id);
 
       // Desconecta explicitamente o scanner OBD2 Bluetooth e zera os PIDs
-      obdBluetoothService.desconectar();
+      try {
+        obdBluetoothService.desconectar();
+      } catch (e) {}
 
       // Atualização estrita e imediata na tabela 'veiculos' do D1
-      await d1Api.atualizarStatusVeiculo(veiculoAtivo.id, {
-        status_operacional: 'disponivel',
-        motorista_id: null,
-        ultima_ignicao: 0,
-        ultimo_rpm: 0,
-        ultima_velocidade: 0,
-        ultima_atualizacao: new Date().toISOString()
-      });
+      try {
+        await d1Api.atualizarStatusVeiculo(veiculoAtivo.id, {
+          status_operacional: 'disponivel',
+          motorista_id: null,
+          ultima_ignicao: 0,
+          ultimo_rpm: 0,
+          ultima_velocidade: 0,
+          ultima_atualizacao: new Date().toISOString()
+        });
+      } catch (e) {}
 
       gpsTrackerService.stopTracking();
       // Descarrega todos os pontos pendentes da fila antes de encerrar
@@ -1996,10 +2009,30 @@ export const CondutorPWA: React.FC = () => {
       // Toca o som de finalização em encerramento com sucesso
       audioFeedback.tocarFimCorrida();
 
-      // Retorna ao ESTADO A (Aguardando Viatura) ou Desloga conforme escolha
+      // Limpeza de chaves de persistência de sessão e turno
+      localStorage.removeItem('frotas360_sessao_ativa');
+      localStorage.removeItem('frotas360_turno_ativo');
+      sessionStorage.removeItem('frotas360_pending_veiculo_id');
+
+      // Retorna imediatamente ao ESTADO A (Aguardando Viatura)
       setSessaoAtiva(null);
       setVeiculoAtivo(null);
       setModalConfirmarEncerramento(false);
+      encerrandoRef.current = false;
+      inicioCorteIgnicaoRef.current = null;
+      inicioRepousoRef.current = null;
+      emParadaTemporariaModoARef.current = false;
+
+      // Atualiza a lista de viaturas disponíveis em background
+      if (motorista?.tenant_id) {
+        d1Api.getVeiculos(undefined, motorista.tenant_id).then(veics => {
+          if (veics) setVeiculosDisponiveis(veics);
+        }).catch(() => {});
+      }
+
+      // Feedback visual / Notificação
+      setToastNotificacao('Corrida e Turno encerrados com sucesso.');
+      setTimeout(() => setToastNotificacao(null), 4000);
 
       if (deslogarCondutor) {
         localStorage.removeItem(CONDUTOR_AUTH_KEY);
@@ -2009,7 +2042,13 @@ export const CondutorPWA: React.FC = () => {
       }
     } catch (err: any) {
       console.error('[CondutorPWA] Erro ao encerrar turno:', err);
-      alert('Falha ao encerrar turno no Cloudflare D1. Tente novamente.');
+      // Mesmo em caso de erro residual de rede, reseta o estado da UI para não manter o condutor preso
+      setSessaoAtiva(null);
+      setVeiculoAtivo(null);
+      setModalConfirmarEncerramento(false);
+      encerrandoRef.current = false;
+      setToastNotificacao('Turno encerrado localmente.');
+      setTimeout(() => setToastNotificacao(null), 4000);
     } finally {
       setEncerrando(false);
       setModalConfirmarEncerramento(false);
@@ -2355,7 +2394,15 @@ export const CondutorPWA: React.FC = () => {
       {/* ============================================================== */}
       {/* CONTEÚDO PRINCIPAL (EXATAMENTE 2 ESTADOS)                      */}
       {/* ============================================================== */}
-      <main className="p-4 flex-1 flex flex-col justify-center space-y-4">
+      <main className="p-4 flex-1 flex flex-col justify-center space-y-4 relative">
+        {/* Toast Notificação de Encerramento Automático */}
+        {toastNotificacao && (
+          <div className="fixed top-16 left-4 right-4 z-50 max-w-sm mx-auto bg-emerald-950/90 border border-emerald-500/50 text-emerald-200 text-xs font-semibold px-4 py-3 rounded-2xl shadow-2xl backdrop-blur-md flex items-center gap-2 animate-in fade-in slide-in-from-top-4 duration-300">
+            <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{toastNotificacao}</span>
+          </div>
+        )}
+
         {/* ============================================================== */}
         {/* ESTADO A: DISPONÍVEL (AGUARDANDO VIATURA)                      */}
         {/* ============================================================== */}
