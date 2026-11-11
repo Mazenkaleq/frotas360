@@ -24,11 +24,13 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
   // Status Operacional:
   // - 'em_transito': marcador verde e com pulso ativo
   // - 'parado_ligado': marcador amarelo
-  // - 'desligado' ou sem comunicação (> 3 min): marcador cinzento/offline
-  const isSemComunicacao = statusInfo.status === 'sem_sinal' || veiculo.status_operacional === 'sem_comunicacao';
-  const isEmTransito = veiculo.status_operacional === 'em_transito' && !isSemComunicacao;
-  const isParadoLigado = veiculo.status_operacional === 'parado_ligado' && !isSemComunicacao;
-  const isDisponivel = (veiculo.status_operacional === 'disponivel' || !veiculo.motorista_id) && !isSemComunicacao;
+  // - 'sem_sinal' (buffer local/zona de sombra): marcador âmbar pontilhado com pulso
+  // - 'desligado' ou 'sem_alimentacao': marcador cinzento/offline
+  const isSemSinalBuffer = statusInfo.status === 'sem_sinal';
+  const isDesligado = statusInfo.status === 'desligado' || statusInfo.status === 'sem_alimentacao';
+  const isEmTransito = veiculo.status_operacional === 'em_transito' && !isSemSinalBuffer && !isDesligado;
+  const isParadoLigado = veiculo.status_operacional === 'parado_ligado' && !isSemSinalBuffer && !isDesligado;
+  const isDisponivel = (veiculo.status_operacional === 'disponivel' || !veiculo.motorista_id) && !isSemSinalBuffer && !isDesligado;
 
   let corBorda = '#64748b'; // Cinzento / Offline
   let corFundo = '#1e293b';
@@ -39,11 +41,14 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
   } else if (isParadoLigado) {
     corBorda = '#f59e0b'; // 🟡 Amarelo
     corFundo = '#78350f';
+  } else if (isSemSinalBuffer) {
+    corBorda = '#fbbf24'; // 🟠 Âmbar (Sem Conexão / Buffer Local)
+    corFundo = '#451a03';
   } else if (isDisponivel) {
     corBorda = '#38bdf8'; // 🔵 Azul Celeste (Disponível)
     corFundo = '#075985';
   } else {
-    corBorda = '#64748b'; // Cinzento / Offline
+    corBorda = '#64748b'; // Cinzento / Desligado
     corFundo = '#1e293b';
   }
 
@@ -73,6 +78,15 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
           border-radius: 9999px; 
           background-color: rgba(16, 185, 129, 0.35); 
           animation: pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        "></div>
+      ` : isSemSinalBuffer ? `
+        <div style="
+          position: absolute; 
+          inset: -4px; 
+          border-radius: 9999px; 
+          background-color: rgba(245, 158, 11, 0.35); 
+          border: 1px dashed #f59e0b;
+          animation: pulse 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
         "></div>
       ` : ''}
 

@@ -1232,12 +1232,25 @@ export const CondutorPWA: React.FC = () => {
         const motorComprovadamenteLigado = rpmReal >= 400;
         const alternadorInativo = tensaoReal > 0 && tensaoReal <= 12.5;
 
-        // Condição de ignição desligada ou desconexão OBD (em background requer no mínimo 10s de silêncio absoluto)
+        // DISTINÇÃO CRÍTICA: Perda de conexão / zona de sombra vs Motor Efetivamente Desligado
+        // A perda de conectividade com a internet/Supabase (navigator.onLine === false ou zona cega)
+        // NUNCA deve acionar o encerramento da corrida. O app continua acumulando pontos no IndexedDB.
+        const estaSemConexaoInternet = typeof navigator !== 'undefined' && !navigator.onLine;
+
+        // Se o veículo estiver em deslocamento (>= 2.5 km/h) ou com RPM > 0, o motor NUNCA é considerado desligado,
+        // mesmo que haja ruído temporário na conexão Bluetooth ou ausência de sinal de internet.
+        const emDeslocamentoReal = velAtualNum >= 2.5;
         const tempoCorteDesconexaoMs = emSegundoPlano ? 10000 : 3000;
-        const motorDesligado = veiculoParadoOuRuidoGps && !motorComprovadamenteLigado && (
+
+        const motorDesligado = !emDeslocamentoReal && veiculoParadoOuRuidoGps && !motorComprovadamenteLigado && (
           obdDesconectado || rpmReal === 0 || alternadorInativo ||
           tempoSemRespostaObdMs > tempoCorteDesconexaoMs
         );
+
+        // Se estiver offline/sem internet mas com sessão ativa, garante que o timer de corte NÃO dispare
+        if (estaSemConexaoInternet && (emDeslocamentoReal || motorComprovadamenteLigado)) {
+          inicioCorteIgnicaoRef.current = null;
+        }
 
         // Se estiver em segundo plano, não encerra por silêncio passageiro de comunicação
         if (emSegundoPlano && tempoSemRespostaObdMs < 10000) {

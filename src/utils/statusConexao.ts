@@ -1,7 +1,7 @@
 import { Veiculo } from '../types';
 
 export interface StatusConexaoReal {
-  status: 'online' | 'sem_sinal' | 'sem_alimentacao';
+  status: 'online' | 'sem_sinal' | 'desligado' | 'sem_alimentacao';
   label: string;
   corTexto: string;
   corBg: string;
@@ -12,6 +12,7 @@ export interface StatusConexaoReal {
   fonte: 'celular' | 'obd_bluetooth' | 'obd2';
   badgeFonte: string;
   tipoRastreamento: 'celular' | 'obd_bluetooth' | 'obd2' | 'hibrido';
+  armazenandoLocalmente?: boolean;
 }
 
 /**
@@ -170,32 +171,35 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
     };
   }
 
-  // 6. Regra de Ausência de Sinal (> 3 min)
+  // 6. Regra de Ausência de Sinal / Perda de Conexão com Motor Ligado ou em Sessão Ativa
+  const rpmAtual = Number(veiculo.ultimo_rpm) || 0;
+  const emDeslocamentoOuLigado = ignicaoLigada || rpmAtual > 0 || Number(veiculo.ultima_velocidade) >= 2.0;
+  const temSessaoOuCondutor = Boolean(veiculo.motorista_ativo_id || veiculo.motorista_id || (veiculo as any).em_viagem);
+
   if (minutosAtras > 3 || veiculo.status_operacional === 'sem_comunicacao') {
-    return {
-      status: 'sem_sinal',
-      label: 'Sem Sinal / Offline',
-      corTexto: 'text-amber-400',
-      corBg: 'bg-amber-500/10',
-      corBorda: 'border-amber-500/30',
-      corPonto: 'bg-amber-400',
-      ultimaColetaTexto,
-      minutosAtras,
-      fonte,
-      badgeFonte,
-      tipoRastreamento
-    };
-  }
+    // Se o veículo possui motor comprovadamente ligado, estava em deslocamento ou tem sessão aberta:
+    // NÃO está desligado: trata-se de perda de conexão / zona de sombra 4G com dados acumulando no IndexedDB
+    if (emDeslocamentoOuLigado || temSessaoOuCondutor) {
+      return {
+        status: 'sem_sinal',
+        label: 'Sem Conexão / Armazenando Localmente',
+        corTexto: 'text-amber-400',
+        corBg: 'bg-amber-500/15',
+        corBorda: 'border-amber-500/40',
+        corPonto: 'bg-amber-400 animate-pulse',
+        ultimaColetaTexto: `${ultimaColetaTexto} (Buffer Local Ativo)`,
+        minutosAtras,
+        fonte,
+        badgeFonte,
+        tipoRastreamento,
+        armazenandoLocalmente: true
+      };
+    }
 
-  // 5. Regra de Sem Alimentação / Desligado
-  const tensao = Number(veiculo.ultima_tensao_bateria);
-  const corteCorrente = tensao > 0 && tensao < 11.2;
-  const ignicaoDesligada = !ignicaoLigada || veiculo.status_operacional === 'desligado';
-
-  if (fonte === 'obd2' && (corteCorrente || ignicaoDesligada)) {
+    // Caso contrário, veículo sem sessão e sem telemetria recente
     return {
-      status: 'sem_alimentacao',
-      label: corteCorrente ? 'Corte de Alimentação' : 'Sem Alimentação / Desligado',
+      status: 'desligado',
+      label: 'Desligado',
       corTexto: 'text-slate-400',
       corBg: 'bg-slate-800/80',
       corBorda: 'border-slate-700',
@@ -204,7 +208,30 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
       minutosAtras,
       fonte,
       badgeFonte,
-      tipoRastreamento
+      tipoRastreamento,
+      armazenandoLocalmente: false
+    };
+  }
+
+  // 7. Regra de Sem Alimentação / Desligado
+  const tensao = Number(veiculo.ultima_tensao_bateria);
+  const corteCorrente = tensao > 0 && tensao < 11.2;
+  const ignicaoDesligada = !ignicaoLigada && rpmAtual === 0;
+
+  if (corteCorrente || ignicaoDesligada || veiculo.status_operacional === 'desligado') {
+    return {
+      status: corteCorrente ? 'sem_alimentacao' : 'desligado',
+      label: corteCorrente ? 'Corte de Alimentação' : 'Desligado',
+      corTexto: 'text-slate-400',
+      corBg: 'bg-slate-800/80',
+      corBorda: 'border-slate-700',
+      corPonto: 'bg-slate-500',
+      ultimaColetaTexto,
+      minutosAtras,
+      fonte,
+      badgeFonte,
+      tipoRastreamento,
+      armazenandoLocalmente: false
     };
   }
 

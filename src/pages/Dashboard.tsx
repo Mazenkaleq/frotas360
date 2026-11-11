@@ -206,15 +206,18 @@ export const Dashboard: React.FC = () => {
           const velTratada = vel;
           const ignicaoLigada = v.ultima_ignicao === 1 || (v.ultima_ignicao == null && (rpmVal > 400 || velTratada >= 2.0));
 
-          // Se passou mais de 5 minutos sem comunicação, a ignição física não pode ser considerada ligada
           if (isLivreOuDisponivel) {
             statusOperacional = 'disponivel';
-          } else if (semComunicacao || v.status_operacional === 'desligado') {
-            if (temSessao) {
-              statusOperacional = 'desligado'; // Ou sem comunicação
+          } else if (semComunicacao) {
+            // Se perdeu conexão (> 5 min) mas há sessão aberta ou motor com indicação de ignição/deslocamento:
+            // Marca como 'sem_comunicacao' (zona cega/buffer local), NUNCA encerrando como desligado
+            if (temSessao || ignicaoLigada || rpmVal > 0) {
+              statusOperacional = 'sem_comunicacao';
             } else {
-              statusOperacional = 'disponivel';
+              statusOperacional = 'desligado';
             }
+          } else if (v.status_operacional === 'desligado') {
+            statusOperacional = temSessao ? 'sem_comunicacao' : 'desligado';
           } else if (ignicaoLigada && velTratada >= 2.5) {
             statusOperacional = 'em_transito'; // 🟢 Verde (Em Trânsito)
           } else if (ignicaoLigada && velTratada < 2.5) {
