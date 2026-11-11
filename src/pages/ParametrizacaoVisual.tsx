@@ -18,7 +18,10 @@ import {
   Database,
   Server,
   Cpu,
-  Clock
+  Clock,
+  Radio,
+  Lock,
+  Power
 } from 'lucide-react';
 import { dbRouter, DatabaseProvider } from '../services/fleetDatabaseRouter';
 import { useStore } from '../store/useStore';
@@ -76,7 +79,8 @@ export const ParametrizacaoVisual: React.FC = () => {
     modo_operacao_corridas: parametrizacao?.modo_operacao_corridas || 'hibrido',
     tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10),
     modo_encerramento_viagem: (parametrizacao?.modo_encerramento_viagem as 'MODO_A_PARADAS' | 'MODO_B_IMEDIATO') || 'MODO_B_IMEDIATO',
-    tolerancia_motor_desligado_minutos: Number(parametrizacao?.tolerancia_motor_desligado_minutos ?? parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10)
+    tolerancia_motor_desligado_minutos: Number(parametrizacao?.tolerancia_motor_desligado_minutos ?? parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10),
+    modo_silencioso_ativo: Boolean(parametrizacao?.modo_silencioso_ativo ?? false)
   });
 
   useEffect(() => {
@@ -94,12 +98,19 @@ export const ParametrizacaoVisual: React.FC = () => {
         modo_operacao_corridas: parametrizacao?.modo_operacao_corridas || 'hibrido',
         tempo_tolerancia_desligado_minutos: Number(parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10),
         modo_encerramento_viagem: (parametrizacao?.modo_encerramento_viagem as 'MODO_A_PARADAS' | 'MODO_B_IMEDIATO') || 'MODO_B_IMEDIATO',
-        tolerancia_motor_desligado_minutos: Number(parametrizacao?.tolerancia_motor_desligado_minutos ?? parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10)
+        tolerancia_motor_desligado_minutos: Number(parametrizacao?.tolerancia_motor_desligado_minutos ?? parametrizacao?.tempo_tolerancia_desligado_minutos ?? 10),
+        modo_silencioso_ativo: Boolean(parametrizacao?.modo_silencioso_ativo ?? false)
       }));
     }
   }, [parametrizacao]);
 
   const { usuarioAtual, tenantAtual, tenantAtivoId } = useStore();
+  const isSuperAdmin = Boolean(
+    usuarioAtual?.perfil === 'superadmin' ||
+    usuarioAtual?.is_superadmin === 1 ||
+    usuarioAtual?.is_superadmin === true ||
+    usuarioAtual?.email?.toLowerCase() === 'mazenkaleq@gmail.com'
+  );
   const targetTid = String(tenantAtual?.id || tenantAtivoId || usuarioAtual?.tenant_id || 'tenant-pmcv');
 
   // Carrega a parametrização do Supabase dinamicamente por Tenant
@@ -142,7 +153,8 @@ export const ParametrizacaoVisual: React.FC = () => {
             modo_operacao_corridas: data.modo_operacao_corridas || 'hibrido',
             tempo_tolerancia_desligado_minutos: Number(data.tempo_tolerancia_desligado_minutos ?? 10),
             modo_encerramento_viagem: modoEncerramento,
-            tolerancia_motor_desligado_minutos: Number(data.tolerancia_motor_desligado_minutos ?? data.tempo_tolerancia_desligado_minutos ?? 10)
+            tolerancia_motor_desligado_minutos: Number(data.tolerancia_motor_desligado_minutos ?? data.tempo_tolerancia_desligado_minutos ?? 10),
+            modo_silencioso_ativo: Boolean(data.modo_silencioso_ativo ?? false)
           }));
         }
       } catch (e) {
@@ -219,7 +231,8 @@ export const ParametrizacaoVisual: React.FC = () => {
         tempo_tolerancia_desligado_minutos: Number(formData.tempo_tolerancia_desligado_minutos ?? 10),
         modo_encerramento_viagem: formData.modo_encerramento_viagem || 'MODO_B_IMEDIATO',
         modo_operacao: formData.modo_encerramento_viagem === 'MODO_A_PARADAS' ? 'modo_a' : 'modo_b',
-        tolerancia_motor_desligado_minutos: Number(formData.tolerancia_motor_desligado_minutos ?? formData.tempo_tolerancia_desligado_minutos ?? 10)
+        tolerancia_motor_desligado_minutos: Number(formData.tolerancia_motor_desligado_minutos ?? formData.tempo_tolerancia_desligado_minutos ?? 10),
+        modo_silencioso_ativo: Boolean(formData.modo_silencioso_ativo)
       });
 
       if (ok) {
@@ -244,7 +257,8 @@ export const ParametrizacaoVisual: React.FC = () => {
         modo_operacao_corridas: 'hibrido',
         tempo_tolerancia_desligado_minutos: 10,
         modo_encerramento_viagem: 'MODO_B_IMEDIATO',
-        tolerancia_motor_desligado_minutos: 10
+        tolerancia_motor_desligado_minutos: 10,
+        modo_silencioso_ativo: false
       });
       setMensagem('Configurações padrão restauradas.');
       setTimeout(() => setMensagem(null), 4000);
@@ -554,6 +568,77 @@ export const ParametrizacaoVisual: React.FC = () => {
                       Tempo máximo em que a viatura pode permanecer com motor desligado no Modo A antes do encerramento definitivo automático.
                     </p>
                   </div>
+                </div>
+
+                {/* Chave de Controle Exclusiva do Super Administrador: Modo Silencioso / Background */}
+                <div className="pt-4 border-t border-slate-800">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Radio className="w-4 h-4 text-amber-400" />
+                      <label className="text-sm font-semibold text-slate-200">
+                        Modo Silencioso / Background (Zero-Touch Proximidade)
+                      </label>
+                    </div>
+                    <span className="flex items-center gap-1 text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                      <Lock className="w-3 h-3" /> Super Admin
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-slate-400 mt-1">
+                    Controla e isola a execução das rotinas experimentais de rastreamento silencioso em background com tela apagada.
+                    Quando desativado (padrão de fábrica), preserva 100% da estabilidade do fluxo operacional validado em campo.
+                  </p>
+
+                  <div className="mt-3 flex items-center justify-between p-3.5 bg-slate-800/80 rounded-xl border border-slate-700/80">
+                    <div className="flex items-center gap-3">
+                      <div className={`p-2 rounded-lg ${formData.modo_silencioso_ativo ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-700 text-slate-400'}`}>
+                        <Power className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <div className="text-sm font-medium text-white flex items-center gap-2">
+                          Status do Modo Silencioso:
+                          <span className={`px-2 py-0.5 text-xs font-bold rounded-md ${formData.modo_silencioso_ativo ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-slate-700 text-slate-400 border border-slate-600'}`}>
+                            {formData.modo_silencioso_ativo ? 'ATIVADO' : 'DESATIVADO (SEGURO)'}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-400 mt-0.5">
+                          {formData.modo_silencioso_ativo 
+                            ? 'Executando escuta contínua e reconexão silenciosa em background.' 
+                            : 'Fluxo padrão estável ativo. Viatura e condutor autenticados operam sem risco de conflito.'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!isSuperAdmin || !podeEditar}
+                      onClick={() => {
+                        if (!isSuperAdmin) {
+                          alert('Apenas usuários com perfil de Super Administrador podem alterar esta chave de segurança.');
+                          return;
+                        }
+                        setFormData({
+                          ...formData,
+                          modo_silencioso_ativo: !formData.modo_silencioso_ativo
+                        });
+                      }}
+                      className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                        !isSuperAdmin || !podeEditar ? 'opacity-50 cursor-not-allowed' : ''
+                      } ${formData.modo_silencioso_ativo ? 'bg-emerald-500' : 'bg-slate-700'}`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                          formData.modo_silencioso_ativo ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  {!isSuperAdmin && (
+                    <p className="text-[11px] text-amber-400/80 mt-1.5 flex items-center gap-1">
+                      <Lock className="w-3 h-3 flex-shrink-0" />
+                      Apenas o Super Administrador tem permissão para alterar esta chave mestra.
+                    </p>
+                  )}
                 </div>
               </div>
             </div>

@@ -85,6 +85,9 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (dados) {
           setParametrizacao(dados);
           aplicarVariaveisCSS(dados);
+          if (typeof dados.modo_silencioso_ativo === 'boolean') {
+            localStorage.setItem('frotas360_modo_silencioso', String(dados.modo_silencioso_ativo));
+          }
         }
       } catch (err) {
         console.error('Erro ao carregar tema inicial:', err);
@@ -100,6 +103,9 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const atualizado = await d1Api.salvarParametrizacao(novos);
       setParametrizacao(atualizado);
       aplicarVariaveisCSS(atualizado);
+      if (typeof atualizado.modo_silencioso_ativo === 'boolean') {
+        localStorage.setItem('frotas360_modo_silencioso', String(atualizado.modo_silencioso_ativo));
+      }
       return true;
     } catch (err) {
       console.error('Erro ao salvar parametrização:', err);

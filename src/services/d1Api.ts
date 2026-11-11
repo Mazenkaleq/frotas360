@@ -2628,6 +2628,7 @@ export class D1ApiClient {
             gatilho_disparo: data.gatilho_disparo || 'automatico_ignicao',
             preco_combustivel: Number(data.preco_combustivel ?? 3.94),
             tolerancia_motor_desligado_minutos: Number(data.tolerancia_motor_desligado_minutos ?? data.tempo_tolerancia_desligado_minutos ?? 10),
+            modo_silencioso_ativo: Boolean(data.modo_silencioso_ativo ?? false),
             atualizado_em: data.atualizado_em || new Date().toISOString()
           };
           localDb.salvarParametrizacao(normalizado);
@@ -2646,7 +2647,8 @@ export class D1ApiClient {
       tempo_tolerancia_desligado_minutos: Number(local?.tempo_tolerancia_desligado_minutos ?? 10),
       modo_encerramento_viagem: local?.modo_encerramento_viagem || 'MODO_B_IMEDIATO',
       modo_operacao: local?.modo_operacao || 'modo_b',
-      tolerancia_motor_desligado_minutos: Number(local?.tolerancia_motor_desligado_minutos ?? local?.tempo_tolerancia_desligado_minutos ?? 10)
+      tolerancia_motor_desligado_minutos: Number(local?.tolerancia_motor_desligado_minutos ?? local?.tempo_tolerancia_desligado_minutos ?? 10),
+      modo_silencioso_ativo: Boolean(local?.modo_silencioso_ativo ?? false)
     };
   }
 
@@ -2662,7 +2664,8 @@ export class D1ApiClient {
       modo_operacao_corridas: dados.modo_operacao_corridas ?? localDb.getParametrizacao().modo_operacao_corridas ?? 'hibrido',
       tempo_tolerancia_desligado_minutos: Number(dados.tempo_tolerancia_desligado_minutos ?? localDb.getParametrizacao().tempo_tolerancia_desligado_minutos ?? 10),
       modo_encerramento_viagem: dados.modo_encerramento_viagem ?? localDb.getParametrizacao().modo_encerramento_viagem ?? 'MODO_B_IMEDIATO',
-      tolerancia_motor_desligado_minutos: Number(dados.tolerancia_motor_desligado_minutos ?? dados.tempo_tolerancia_desligado_minutos ?? localDb.getParametrizacao().tolerancia_motor_desligado_minutos ?? 10)
+      tolerancia_motor_desligado_minutos: Number(dados.tolerancia_motor_desligado_minutos ?? dados.tempo_tolerancia_desligado_minutos ?? localDb.getParametrizacao().tolerancia_motor_desligado_minutos ?? 10),
+      modo_silencioso_ativo: typeof dados.modo_silencioso_ativo === 'boolean' ? dados.modo_silencioso_ativo : Boolean(localDb.getParametrizacao().modo_silencioso_ativo ?? false)
     });
 
     if (isSupabaseConfigured && supabase) {
@@ -2680,6 +2683,7 @@ export class D1ApiClient {
           modo_operacao_corridas: atualizado.modo_operacao_corridas || 'hibrido',
           tempo_tolerancia_desligado_minutos: Number(atualizado.tempo_tolerancia_desligado_minutos ?? 10),
           modo_operacao: modoOperacaoStr,
+          modo_silencioso_ativo: Boolean(atualizado.modo_silencioso_ativo ?? false),
           atualizado_em: new Date().toISOString()
         };
 

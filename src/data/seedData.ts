@@ -603,6 +603,7 @@ export const SEED_PARAMETRIZACAO: ParametrizacaoSistema = {
   tempo_tolerancia_desligado_minutos: 10,
   modo_encerramento_viagem: 'MODO_B_IMEDIATO',
   tolerancia_motor_desligado_minutos: 10,
+  modo_silencioso_ativo: false,
   atualizado_em: '2026-10-19 08:00:00'
 };
 

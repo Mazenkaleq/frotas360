@@ -626,6 +626,11 @@ class ObdBluetoothService {
     }
   }
 
+  public isModoSilenciosoAtivo(): boolean {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem('frotas360_modo_silencioso') === 'true';
+  }
+
   /**
    * Mantido para retrocompatibilidade
    */

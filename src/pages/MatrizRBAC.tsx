@@ -19,7 +19,9 @@ import {
   Users,
   Landmark,
   UserCheck,
-  Building2
+  Building2,
+  Radio,
+  Power
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { MODULOS_SISTEMA, ModuloChave, PerfilPermissaoModulo } from '../types';
@@ -372,13 +374,50 @@ export const MatrizRBAC: React.FC = () => {
       )}
 
       {isSuperadminPerfil && (
-        <div className="flex items-start gap-3 p-4 bg-sky-500/10 border border-sky-500/30 rounded-xl text-sky-300 text-sm">
-          <Lock className="w-5 h-5 flex-shrink-0 mt-0.5 text-sky-400" />
-          <div>
-            <span className="font-semibold">Perfil Super Administrador do Sistema:</span>
-            <p className="text-xs text-sky-200/80 mt-0.5">
-              Este perfil possui privilégios totais e bypass garantido em nível de infraestrutura no Cloudflare D1 e frontend. As alterações salvas aqui documentam a matriz corporativa.
-            </p>
+        <div className="space-y-3">
+          <div className="flex items-start gap-3 p-4 bg-sky-500/10 border border-sky-500/30 rounded-xl text-sky-300 text-sm">
+            <Lock className="w-5 h-5 flex-shrink-0 mt-0.5 text-sky-400" />
+            <div>
+              <span className="font-semibold">Perfil Super Administrador do Sistema:</span>
+              <p className="text-xs text-sky-200/80 mt-0.5">
+                Este perfil possui privilégios totais e bypass garantido em nível de infraestrutura no Cloudflare D1 e frontend. As alterações salvas aqui documentam a matriz corporativa.
+              </p>
+            </div>
+          </div>
+
+          {/* Atalho de Controle do Modo Silencioso para o Super Admin */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-slate-900/80 border border-amber-500/30 rounded-xl">
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-amber-500/15 border border-amber-500/30 rounded-lg text-amber-400">
+                <Radio className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-bold text-white">Chave Mestra: Modo Silencioso / Background</span>
+                  <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                    Super Admin
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Isola as rotinas de rastreamento experimental em background. Desligado por padrão para salvaguardar o fluxo operacional validado (RRN8E16 / Mazen Adib Nafi).
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const atual = localStorage.getItem('frotas360_modo_silencioso') === 'true';
+                const novo = !atual;
+                localStorage.setItem('frotas360_modo_silencioso', String(novo));
+                await d1Api.salvarParametrizacao({ modo_silencioso_ativo: novo });
+                setMensagemSucesso(`Modo silencioso em background ${novo ? 'ATIVADO' : 'DESATIVADO (SEGURO)'} pelo Super Administrador!`);
+                setTimeout(() => setMensagemSucesso(null), 4000);
+              }}
+              className="flex items-center justify-center gap-2 px-4 py-2 text-xs font-bold rounded-xl border transition-all active:scale-95 bg-slate-800 hover:bg-slate-700 text-white border-slate-700"
+            >
+              <Power className="w-4 h-4 text-amber-400" />
+              <span>Alternar Chave de Background</span>
+            </button>
           </div>
         </div>
       )}

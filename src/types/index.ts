@@ -445,6 +445,7 @@ export interface ParametrizacaoSistema {
   gatilho_disparo?: string;
   preco_combustivel?: number;
   tolerancia_motor_desligado_minutos?: number;
+  modo_silencioso_ativo?: boolean;
   atualizado_em: string;
 }
 
