@@ -425,19 +425,13 @@ export const CondutorPWA: React.FC = () => {
       }
     });
 
-    // Tentativa autônoma e loop contínuo de reconexão Bluetooth transparente (zero toque para o condutor)
-    obdBluetoothService.tentarReconexaoSilenciosa().catch(() => {});
-    const autoBtInterval = setInterval(() => {
-      const state = obdBluetoothService.getTelemetria();
-      if (state.status === 'desconectado' || !state.conectado) {
-        obdBluetoothService.tentarReconexaoSilenciosa().catch(() => {});
-      }
-    }, 10000);
+    // Inicialização da autoconexão por proximidade e loop autônomo com intervalo de 8 segundos
+    obdBluetoothService.iniciarRetryLoopAutonomo();
 
     return () => {
       unsubGps();
       unsubObd();
-      clearInterval(autoBtInterval);
+      obdBluetoothService.pararRetryLoopAutonomo();
     };
   }, []);
 
@@ -555,10 +549,10 @@ export const CondutorPWA: React.FC = () => {
     // Inicia Foreground Service imediatamente no boot do APK para manter worker ativo em background
     telemetriaService.ativarWakeLock().catch(() => {});
 
-    // Tentativa autônoma de conexão silenciosa com OBD2 Bluetooth ao iniciar o app
+    // Ativa loop de autoconexão por proximidade com OBD2 Bluetooth ao carregar o PWA/APK
     setTimeout(() => {
-      obdBluetoothService.tentarReconexaoSilenciosa().catch(() => {});
-    }, 1200);
+      obdBluetoothService.iniciarRetryLoopAutonomo();
+    }, 800);
 
     fetch('https://frotas360.vercel.app/version.json?nocache=' + Date.now())
       .then(res => (res.ok ? res.json() : null))

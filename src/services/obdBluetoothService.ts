@@ -70,6 +70,7 @@ class ObdBluetoothService {
   private ultimoTimestampVelocidade: number = 0;
   private distanciaAcumuladaMetros: number = 0;
   private keepAliveInterval: any = null;
+  private retryLoopInterval: any = null;
 
   private telemetria: ObdTelemetria = {
     rpm: 0,
@@ -587,13 +588,41 @@ class ObdBluetoothService {
           console.debug('[OBD Keep-Alive] Falha ao enviar keep-alive:', e);
         }
       }
-    }, 10000);
+    }, 8000);
   }
 
   public pararKeepAliveLoop(): void {
     if (this.keepAliveInterval) {
       clearInterval(this.keepAliveInterval);
       this.keepAliveInterval = null;
+    }
+  }
+
+  /**
+   * Mecanismo de Retry Loop com intervalo de 8 segundos para autoconexão por proximidade
+   */
+  public iniciarRetryLoopAutonomo(): void {
+    if (this.retryLoopInterval) return;
+
+    console.log('[OBD Auto] Iniciando Retry Loop de autoconexão por proximidade (a cada 8 segundos)...');
+    this.tentarReconexaoSilenciosa().catch(() => {});
+
+    this.retryLoopInterval = setInterval(async () => {
+      if (!this.isConnected && this.telemetria.status !== 'conectando') {
+        try {
+          await this.tentarReconexaoSilenciosa();
+        } catch (e) {
+          // Trata de forma silenciosa para não travar a interface
+          console.debug('[OBD Retry Loop] Ciclo de busca sem resposta:', e);
+        }
+      }
+    }, 8000);
+  }
+
+  public pararRetryLoopAutonomo(): void {
+    if (this.retryLoopInterval) {
+      clearInterval(this.retryLoopInterval);
+      this.retryLoopInterval = null;
     }
   }
 

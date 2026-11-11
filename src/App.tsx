@@ -73,8 +73,8 @@ const AppContent: React.FC = () => {
     );
 
     if (isRotaCondutor) {
-      console.log('[App Boot] Disparando inicialização automática e reconexão silenciosa com OBD2 Bluetooth...');
-      obdBluetoothService.tentarReconexaoSilenciosa().catch(() => {});
+      console.log('[App Boot] Disparando inicialização automática e reconexão silenciosa com OBD2 Bluetooth (Retry Loop a cada 8s)...');
+      obdBluetoothService.iniciarRetryLoopAutonomo();
 
       // Solicitação unificada em lote de permissões de hardware no primeiro acesso
       const solicitarPermissoesHardware = async () => {
