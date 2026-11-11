@@ -334,6 +334,7 @@ export interface DossieDadosDia {
     rpmMax: number | null;
     rpmMedio?: number | null;
     tensaoMin: number | null;
+    tensaoMedia?: number | null;
     superaquecimento: boolean;
   };
   historico: HistoricoPosicao[];
@@ -513,7 +514,14 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
 
         {/* 3. Métricas consolidadas */}
         <section className="dossie-bloco">
-          <h2 className={tituloSecao}>Métricas Operacionais da Corrida ({dia.dataExtenso})</h2>
+          <div className="flex items-center justify-between border-b border-slate-300 pb-1 mb-2">
+            <h2 className="text-[11px] font-black uppercase tracking-wider text-slate-700">
+              Métricas Operacionais da Corrida ({dia.dataExtenso})
+            </h2>
+            <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-300">
+              {dia.historico.length} pontos de telemetria
+            </span>
+          </div>
           <div className="grid grid-cols-3 gap-2 text-[11px]">
             <div className="border border-slate-300 rounded-lg p-2">
               <div className="text-[9px] uppercase text-slate-500 font-bold">Distância percorrida</div>
@@ -613,8 +621,12 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
                   <div className="text-base font-black">{dia.ecu.rpmMax !== null ? `${dia.ecu.rpmMax} RPM` : '—'}</div>
                 </div>
                 <div className="border border-slate-300 rounded-lg p-2">
-                  <div className="text-[9px] uppercase text-slate-500 font-bold">Tensão mínima da bateria</div>
-                  <div className="text-base font-black">{dia.ecu.tensaoMin !== null && dia.ecu.tensaoMin !== undefined ? `${Number(dia.ecu.tensaoMin).toFixed(1)} V` : '—'}</div>
+                  <div className="text-[9px] uppercase text-slate-500 font-bold">
+                    Tensão Bateria {dia.ecu.tensaoMedia ? `(Média: ${dia.ecu.tensaoMedia} V)` : 'Mínima'}
+                  </div>
+                  <div className="text-base font-black">
+                    {dia.ecu.tensaoMin !== null && dia.ecu.tensaoMin !== undefined ? `${Number(dia.ecu.tensaoMin).toFixed(1)} V` : '—'}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1765,7 +1777,7 @@ const HistoricoRotas: React.FC = () => {
     };
   };
 
-  // Emite o Dossiê Operacional com agrupamento por dia (1 dia por folha A4)
+  // Emite o Dossiê Operacional com agrupamento por dia ou sessão selecionada (1 folha A4 por corrida)
   const emitirDossie = async () => {
     if (historico.length === 0 && sessoes.length === 0) {
       alert('Nenhum dado ou trajeto encontrado para o período e viatura selecionados.');
@@ -1775,12 +1787,58 @@ const HistoricoRotas: React.FC = () => {
     setPreparandoDossie(true);
 
     try {
+      let baseHistoricoParaDossie = historico;
+
+      // Se houver sessão específica selecionada no Supabase (não 'todas' e não trecho sintético)
+      if (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas' && !String(sessaoSelecionadaId).startsWith('trecho_')) {
+        if (isSupabaseConfigured && supabase) {
+          const { data: posicoesSessao, error: errPos } = await supabase
+            .from('historico_posicoes')
+            .select('*')
+            .eq('sessao_id', String(sessaoSelecionadaId))
+            .order('capturado_em', { ascending: true });
+
+          if (!errPos && posicoesSessao && posicoesSessao.length > 0) {
+            baseHistoricoParaDossie = posicoesSessao
+              .map((p: any): HistoricoPosicao => ({
+                id: p.id,
+                tenant_id: p.tenant_id,
+                veiculo_id: p.veiculo_id,
+                dispositivo_id: p.dispositivo_id || 0,
+                motorista_id: p.motorista_id || null,
+                sessao_id: p.sessao_id || null,
+                latitude: Number(p.latitude),
+                longitude: Number(p.longitude),
+                velocidade: Number(p.velocidade || 0),
+                rumo: Number(p.rumo || 0),
+                ignicao: Boolean(p.ignicao),
+                temperatura_motor: p.temperatura_motor !== null && p.temperatura_motor !== undefined ? Number(p.temperatura_motor) : undefined,
+                rpm: p.rpm !== null && p.rpm !== undefined ? Number(p.rpm) : undefined,
+                tensao_bateria: p.tensao_bateria !== null && p.tensao_bateria !== undefined ? Number(p.tensao_bateria) : undefined,
+                odometro: Number(p.odometro_km || p.odometro || 0),
+                fonte_dado: p.evento_tipo === 'TRACKING' ? 'obd_bluetooth' : (p.fonte_dado || 'celular'),
+                precisao_gps: p.precisao_gps ? Number(p.precisao_gps) : undefined,
+                capturado_em: p.capturado_em || p.criado_em,
+                data_hora: p.capturado_em || p.criado_em || new Date().toISOString(),
+                data_hora_gps: p.capturado_em || p.criado_em,
+                data_hora_servidor: p.criado_em,
+                dados_extras_json: p.dados_extras_json || {}
+              }))
+              .filter(p => {
+                const lat = Number(p.latitude);
+                const lng = Number(p.longitude);
+                return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
+              });
+          }
+        }
+      }
+
       // 1. Agrupar histórico de posições e sessões por corrida / trecho (sessao_id ou data)
       const listaTrechos: { idTrecho: string; dYmd: string; pontos: HistoricoPosicao[]; sessoes: RelatorioSessao[] }[] = [];
 
       const pontosParaDossie = (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas')
-        ? historico.filter(p => !p.sessao_id || String(p.sessao_id) === String(sessaoSelecionadaId))
-        : historico;
+        ? baseHistoricoParaDossie.filter(p => String(p.sessao_id) === String(sessaoSelecionadaId))
+        : baseHistoricoParaDossie;
 
       const sessoesParaDossie = (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas')
         ? sessoes.filter(s => String(s.id) === String(sessaoSelecionadaId))
@@ -1795,7 +1853,7 @@ const HistoricoRotas: React.FC = () => {
 
           // Filtra estritamente os pontos desta sessão por sessao_id ou pela janela temporal da corrida
           let ptsDaSessao = pontosParaDossie.filter(p => p.sessao_id && String(p.sessao_id) === sId);
-          if (ptsDaSessao.length === 0 && !isNaN(tIni)) {
+          if (ptsDaSessao.length === 0 && !isNaN(tIni) && (!sessaoSelecionadaId || sessaoSelecionadaId === 'todas')) {
             ptsDaSessao = pontosParaDossie.filter(p => {
               const tp = parseTs(p.data_hora_gps || p.data_hora || (p as any)?.data_hora_servidor);
               if (isNaN(tp)) return false;
@@ -1933,7 +1991,7 @@ const HistoricoRotas: React.FC = () => {
           ? Math.max(0, Math.round(totalMin - paradoMin))
           : Math.max(0, totalMin - paradoMin);
 
-        // Telemetria mecânica ECU
+        // Telemetria mecânica ECU estritamente calculada a partir do array de pontos da corrida
         const positivos = (vals: any[]) => vals.map(Number).filter(v => isFinite(v) && v > 0);
         const temps = positivos(ptsDia.map(p => p.temperatura_motor));
         const rpms = positivos(ptsDia.map(p => p.rpm));
@@ -1943,6 +2001,7 @@ const HistoricoRotas: React.FC = () => {
         const rpmMax = rpms.length ? Math.max(...rpms) : (sessDia[0]?.rpm_maximo != null ? Number(sessDia[0].rpm_maximo) : null);
         const rpmMedio = rpms.length ? Math.round(rpms.reduce((a, b) => a + b, 0) / rpms.length) : null;
         const tensaoMin = tensoes.length ? Math.min(...tensoes) : (sessDia[0]?.tensao_bateria_min != null ? Number(sessDia[0].tensao_bateria_min) : null);
+        const tensaoMedia = tensoes.length ? Number((tensoes.reduce((a, b) => a + b, 0) / tensoes.length).toFixed(1)) : null;
         const superaquecimento = (tempMax !== null && tempMax >= TEMP_CRITICA_C) || sessDia.some(s => Number(s.alerta_superaquecimento) === 1);
 
         const sessRef = sessDia[0] 
@@ -2017,6 +2076,7 @@ const HistoricoRotas: React.FC = () => {
             rpmMax,
             rpmMedio,
             tensaoMin,
+            tensaoMedia,
             superaquecimento
           },
           historico: ptsDia,
