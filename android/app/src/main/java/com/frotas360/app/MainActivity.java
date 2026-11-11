@@ -45,6 +45,26 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void playStartBeep() {
+            try {
+                android.media.ToneGenerator toneGen = new android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 100);
+                toneGen.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 250);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+
+        @JavascriptInterface
+        public void playEndBeep() {
+            try {
+                android.media.ToneGenerator toneGen = new android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 100);
+                toneGen.startTone(android.media.ToneGenerator.TONE_PROP_PROMPT, 350);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+
+        @JavascriptInterface
         public void stopService() {
             try {
                 Intent serviceIntent = new Intent(MainActivity.this, TrackingForegroundService.class);

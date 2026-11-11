@@ -533,6 +533,15 @@ export const CondutorPWA: React.FC = () => {
     audioFeedback.init();
     inicializarCondutor();
     descarregarFilaOffline();
+
+    // Inicia Foreground Service imediatamente no boot do APK para manter worker ativo em background
+    telemetriaService.ativarWakeLock().catch(() => {});
+
+    // Tentativa autônoma de conexão silenciosa com OBD2 Bluetooth ao iniciar o app
+    setTimeout(() => {
+      obdBluetoothService.tentarReconexaoSilenciosa().catch(() => {});
+    }, 1200);
+
     fetch('https://frotas360.vercel.app/version.json?nocache=' + Date.now())
       .then(res => (res.ok ? res.json() : null))
       .then(data => {
@@ -555,16 +564,22 @@ export const CondutorPWA: React.FC = () => {
     if (sessaoAtiva || iniciandoTurno || iniciandoAutonomoRef.current) return;
     if (!motorista || veiculosDisponiveis.length === 0) return;
 
-    const obdConectado = obdBluetoothService.isConnectedDevice() || obdData.conectado;
-    const ignicaoLigada = (Number(obdData.rpm) || 0) > 400 || (Number(obdData.tensaoBateria) || 0) >= 13.2;
+    const obdAoVivo = obdBluetoothService.getTelemetria();
+    const obdConectado = obdBluetoothService.isConnectedDevice() || obdData.conectado || obdAoVivo.conectado;
+    const rpmAtual = Number(obdAoVivo.rpm || obdData.rpm || 0);
+    const tensaoAtual = Number(obdAoVivo.tensaoBateria || obdData.tensaoBateria || 0);
+    const velAtual = Number(velocidade || 0);
 
-    if (obdConectado && ignicaoLigada) {
+    // Critério Zero-Touch: RPM de motor ligado (>400), alternador carregando (>= 13.2V) ou veículo em deslocamento (> 3.5 km/h)
+    const ignicaoLigada = (obdConectado && (rpmAtual > 400 || tensaoAtual >= 13.2)) || (velAtual >= 3.5);
+
+    if (ignicaoLigada) {
       // Identifica a viatura (pelo vínculo cadastrado do motorista ou a primeira disponível do tenant)
       const viaturaAlvo = veiculosDisponiveis.find((v: Veiculo) => v.motorista_id === motorista.id) || veiculosDisponiveis[0];
 
       if (viaturaAlvo) {
         iniciandoAutonomoRef.current = true;
-        console.log(`[Zero-Touch] Ignição detectada (RPM: ${obdData.rpm}). Iniciando corrida para viatura ${viaturaAlvo.placa}...`);
+        console.log(`[Zero-Touch] Ignição detectada (RPM: ${rpmAtual}, Tensão: ${tensaoAtual}V, Vel: ${velAtual}km/h). Iniciando corrida para viatura ${viaturaAlvo.placa}...`);
         
         // Feedback auditivo e háptico: "Pode Ir"
         audioFeedback.tocarInicioCorrida();
@@ -578,7 +593,7 @@ export const CondutorPWA: React.FC = () => {
           });
       }
     }
-  }, [sessaoAtiva, motorista, veiculosDisponiveis, obdData.rpm, obdData.tensaoBateria, obdData.conectado, modoOperacaoCorridas, iniciandoTurno]);
+  }, [sessaoAtiva, motorista, veiculosDisponiveis, obdData.rpm, obdData.tensaoBateria, obdData.conectado, velocidade, modoOperacaoCorridas, iniciandoTurno]);
 
   // 4. Contador de Tempo do Turno Ativo (ESTADO B) e Temporizador de Veículo Parado
   useEffect(() => {

@@ -51,13 +51,14 @@ public class TrackingForegroundService extends Service {
         );
 
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Frotas-360: Monitoramento de Frota Ativo")
+            .setContentTitle("Frotas-360: Monitoramento Ativo")
             .setContentText("Rastreamento GPS contínuo e telemetria operacional.")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setSound(null)
             .build();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -92,11 +93,14 @@ public class TrackingForegroundService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
-                "Rastreamento de Frota em Primeiro Plano",
+                "Frotas-360: Monitoramento Ativo",
                 NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Mantém a comunicação Bluetooth e GPS ativos em segundo plano.");
+            channel.setDescription("Mantém a comunicação Bluetooth e telemetria GPS ativas em segundo plano.");
             channel.setShowBadge(false);
+            channel.enableLights(false);
+            channel.enableVibration(false);
+            channel.setSound(null, null);
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager != null) {
                 manager.createNotificationChannel(channel);

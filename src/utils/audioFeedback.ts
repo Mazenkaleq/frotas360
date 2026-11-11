@@ -50,6 +50,11 @@ class AudioFeedbackService {
   }
 
   public tocarInicioCorrida(): void {
+    if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.playStartBeep) {
+      try {
+        (window as any).NativeForegroundService.playStartBeep();
+      } catch (e) {}
+    }
     this.emitirBeepWav(880, 150);
     setTimeout(() => this.emitirBeepWav(1174, 200), 160);
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
@@ -58,6 +63,11 @@ class AudioFeedbackService {
   }
 
   public tocarFimCorrida(): void {
+    if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.playEndBeep) {
+      try {
+        (window as any).NativeForegroundService.playEndBeep();
+      } catch (e) {}
+    }
     this.emitirBeepWav(659, 250);
     setTimeout(() => this.emitirBeepWav(440, 350), 260);
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
