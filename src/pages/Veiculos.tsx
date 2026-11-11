@@ -31,6 +31,7 @@ export const Veiculos: React.FC = () => {
   const { 
     veiculos, 
     setVeiculos,
+    motoristas,
     tenantAtual, 
     tenantAtivoId, 
     usuarioAtual,
@@ -368,17 +369,22 @@ export const Veiculos: React.FC = () => {
                         <UserCheck className="w-4 h-4 text-sky-400" /> Condutor Atual:
                       </span>
                       <div className="text-right">
-                        {v.motorista_ativo_nome ? (
-                          <span className="font-bold text-emerald-400 flex items-center gap-1 justify-end">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                            {v.motorista_ativo_nome}
-                            {isMinhaConducao && <span className="text-[10px] text-emerald-300 font-normal ml-1">(Você)</span>}
-                          </span>
-                        ) : v.motorista?.nome ? (
-                          <span className="font-medium text-slate-300">{v.motorista.nome}</span>
-                        ) : (
-                          <span className="text-slate-500 italic">Viatura Livre (Uso Compartilhado)</span>
-                        )}
+                        {(() => {
+                          const motId = v.motorista_ativo_id || v.motorista_id;
+                          const motEncontrado = motId ? (motoristas || []).find(m => String(m.id) === String(motId)) : null;
+                          const nomeExibicao = v.motorista_ativo_nome || motEncontrado?.nome || v.motorista?.nome;
+                          
+                          if (nomeExibicao) {
+                            return (
+                              <span className="font-bold text-emerald-400 flex items-center gap-1 justify-end">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                {nomeExibicao}
+                                {isMinhaConducao && <span className="text-[10px] text-emerald-300 font-normal ml-1">(Você)</span>}
+                              </span>
+                            );
+                          }
+                          return <span className="text-slate-500 italic">Viatura Livre (Uso Compartilhado)</span>;
+                        })()}
                       </div>
                     </div>
 

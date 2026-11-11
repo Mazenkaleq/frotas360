@@ -378,6 +378,13 @@ export interface SessaoViatura {
   expurgo_status?: 'pendente' | 'consolidado' | 'expurgado' | string | null;
   expurgado_em?: string | null;
   criado_em?: string;
+  motoristas?: {
+    nome?: string | null;
+    cpf?: string | null;
+    foto_url?: string | null;
+    telefone?: string | null;
+  } | null;
+  motorista_nome?: string | null;
 }
 
 // 7.3 Relatório consolidado de sessão (sessoes_viatura + veiculos + motoristas + departamentos + tenants)

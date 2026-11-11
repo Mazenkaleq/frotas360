@@ -2704,12 +2704,45 @@ export class D1ApiClient {
 
   public async getMotoristas(tenantId?: string | number): Promise<Motorista[]> {
     const tid = tenantId || this.getTenantAtivoId();
-    if (this.isConfigured) {
+
+    const d1Query = async (): Promise<Motorista[]> => {
+      if (this.isConfigured) {
+        try {
+          const sql = 'SELECT * FROM motoristas WHERE tenant_id = ? ORDER BY nome ASC;';
+          const res = await this.executeD1Http<any>(sql, [tid]);
+          if (res.success && res.results) {
+            return res.results.map(r => ({
+              id: r.id,
+              tenant_id: r.tenant_id,
+              departamento_id: r.departamento_id || null,
+              nome: r.nome || r.nome_completo || 'Sem Nome',
+              cpf: r.cpf || '',
+              cnh_numero: r.cnh_numero || r.cnh || '',
+              cnh_categoria: r.cnh_categoria || r.categoria_cnh || 'B',
+              cnh_validade: r.cnh_validade || '',
+              rfid_tag: r.rfid_tag || r.tag_rfid || '',
+              telefone: r.telefone || '',
+              token_acesso: r.token_acesso || r.token || `tok-${r.id}`,
+              status: (r.status || (r.ativo ? 'ativo' : 'inativo')) as any,
+              foto_url: r.foto_url || undefined,
+              criado_em: r.criado_em || new Date().toISOString()
+            }));
+          }
+        } catch (e) {
+          console.warn('[D1ApiClient] Falha ao carregar motoristas do D1:', e);
+        }
+      }
+      return localDb.getMotoristas(tid);
+    };
+
+    const supabaseQuery = async (): Promise<Motorista[]> => {
+      if (!isSupabaseConfigured || !supabase) return d1Query();
       try {
-        const sql = 'SELECT * FROM motoristas WHERE tenant_id = ? ORDER BY nome ASC;';
-        const res = await this.executeD1Http<any>(sql, [tid]);
-        if (res.success) {
-          const mots: Motorista[] = (res.results || []).map(r => ({
+        let query = supabase.from('motoristas').select('*').order('nome', { ascending: true });
+        if (tid) query = query.eq('tenant_id', String(tid));
+        const { data, error } = await query;
+        if (!error && data && data.length > 0) {
+          return data.map((r: any) => ({
             id: r.id,
             tenant_id: r.tenant_id,
             departamento_id: r.departamento_id || null,
@@ -2725,14 +2758,18 @@ export class D1ApiClient {
             foto_url: r.foto_url || undefined,
             criado_em: r.criado_em || new Date().toISOString()
           }));
-          localDb.setMotoristas(mots, tid);
-          return mots;
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao carregar motoristas do D1:', e);
+        console.warn('[Supabase] Falha ao consultar motoristas no Supabase:', e);
       }
+      return d1Query();
+    };
+
+    const mots = await dbRouter.executeRead(d1Query, supabaseQuery);
+    if (mots && mots.length > 0) {
+      localDb.setMotoristas(mots, tid);
     }
-    return localDb.getMotoristas(tid);
+    return mots;
   }
 
   public async salvarMotorista(motoristaData: Partial<Motorista>): Promise<Motorista> {
@@ -3164,9 +3201,38 @@ export class D1ApiClient {
   }
 
   public async getSessaoAtivaVeiculo(veiculoId: string | number): Promise<SessaoViatura | null> {
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('sessoes_viatura')
+          .select('*, motoristas:motorista_id(nome, cpf, foto_url, telefone)')
+          .eq('veiculo_id', String(veiculoId))
+          .in('status_sessao', ['em_andamento', 'ativo'])
+          .order('iniciado_em', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (!error && data) {
+          const motNome = (data as any)?.motoristas?.nome || (data as any)?.motorista_nome || null;
+          return {
+            ...data,
+            motorista_nome: motNome
+          } as SessaoViatura;
+        }
+      } catch (e) {
+        console.warn('[Supabase] Falha ao consultar sessão ativa da viatura:', e);
+      }
+    }
+
     if (this.isConfigured) {
       try {
-        const sql = `SELECT * FROM sessoes_viatura WHERE veiculo_id = ? AND (status = 'ativo' OR status = 'em_andamento') ORDER BY iniciado_em DESC LIMIT 1;`;
+        const sql = `
+          SELECT s.*, m.nome AS motorista_nome 
+          FROM sessoes_viatura s
+          LEFT JOIN motoristas m ON m.id = s.motorista_id
+          WHERE s.veiculo_id = ? AND (s.status = 'ativo' OR s.status = 'em_andamento') 
+          ORDER BY s.iniciado_em DESC LIMIT 1;
+        `;
         const res = await this.executeD1Http<SessaoViatura>(sql, [veiculoId]);
         if (res.success && res.results && res.results.length > 0) {
           return res.results[0];
@@ -3175,7 +3241,23 @@ export class D1ApiClient {
         console.warn('[D1ApiClient] Falha ao buscar sessão ativa da viatura no D1:', e);
       }
     }
-    return localDb.getSessaoAtivaVeiculo(veiculoId);
+    const sessaoLocal = localDb.getSessaoAtivaVeiculo(veiculoId);
+    if (sessaoLocal && sessaoLocal.motorista_id) {
+      const mot = localDb.getMotoristas().find(m => String(m.id) === String(sessaoLocal.motorista_id));
+      if (mot) {
+        return {
+          ...sessaoLocal,
+          motorista_nome: sessaoLocal.motorista_nome || mot.nome,
+          motoristas: {
+            nome: mot.nome,
+            cpf: mot.cpf,
+            foto_url: mot.foto_url,
+            telefone: mot.telefone
+          }
+        };
+      }
+    }
+    return sessaoLocal;
   }
 
   public async getSessoesViatura(veiculoId?: string | number, motoristaId?: string | number): Promise<SessaoViatura[]> {
@@ -3282,11 +3364,36 @@ export class D1ApiClient {
 
   public async getSessoesAtivas(tenantId?: string | number): Promise<SessaoViatura[]> {
     const tid = tenantId || this.getTenantAtivoId();
+
+    if (isSupabaseConfigured && supabase) {
+      try {
+        let query = supabase
+          .from('sessoes_viatura')
+          .select('*, motoristas:motorista_id(nome, cpf, foto_url, telefone)')
+          .in('status_sessao', ['em_andamento', 'ativo'])
+          .order('iniciado_em', { ascending: false });
+
+        if (tid) {
+          query = query.eq('tenant_id', String(tid));
+        }
+
+        const { data, error } = await query;
+        if (!error && data && data.length > 0) {
+          return data.map((d: any) => ({
+            ...d,
+            motorista_nome: d?.motoristas?.nome || d?.motorista_nome || null
+          })) as SessaoViatura[];
+        }
+      } catch (e) {
+        console.warn('[Supabase] Falha ao consultar sessões ativas com relacionamento motoristas:', e);
+      }
+    }
+
     if (this.isConfigured) {
       try {
         const sql = tid 
-          ? `SELECT * FROM sessoes_viatura WHERE (status = 'ativo' OR status = 'em_andamento') AND tenant_id = ? ORDER BY iniciado_em DESC;`
-          : `SELECT * FROM sessoes_viatura WHERE (status = 'ativo' OR status = 'em_andamento') ORDER BY iniciado_em DESC;`;
+          ? `SELECT s.*, m.nome AS motorista_nome FROM sessoes_viatura s LEFT JOIN motoristas m ON m.id = s.motorista_id WHERE (s.status = 'ativo' OR s.status = 'em_andamento') AND s.tenant_id = ? ORDER BY s.iniciado_em DESC;`
+          : `SELECT s.*, m.nome AS motorista_nome FROM sessoes_viatura s LEFT JOIN motoristas m ON m.id = s.motorista_id WHERE (s.status = 'ativo' OR s.status = 'em_andamento') ORDER BY s.iniciado_em DESC;`;
         const params = tid ? [tid] : [];
         const res = await this.executeD1Http<SessaoViatura>(sql, params);
         if (res.success && res.results) {
@@ -3296,7 +3403,16 @@ export class D1ApiClient {
         console.warn('[D1ApiClient] Falha ao buscar sessões ativas no D1:', e);
       }
     }
-    return localDb.getSessoesViatura().filter(s => s.status === 'ativo' && (!tid || String(s.tenant_id) === String(tid)));
+    const locais = localDb.getSessoesViatura().filter(s => (s.status === 'ativo' || (s as any).status_sessao === 'em_andamento') && (!tid || String(s.tenant_id) === String(tid)));
+    const todosMots = localDb.getMotoristas();
+    return locais.map(s => {
+      const mot = todosMots.find(m => String(m.id) === String(s.motorista_id));
+      return {
+        ...s,
+        motorista_nome: s.motorista_nome || mot?.nome || null,
+        motoristas: mot ? { nome: mot.nome, cpf: mot.cpf, foto_url: mot.foto_url, telefone: mot.telefone } : null
+      };
+    });
   }
 
   public async atualizarLocalizacaoVeiculo(

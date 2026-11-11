@@ -30,7 +30,7 @@ function criarIconeVeiculo(veiculo: Veiculo, temAlertaCritico: boolean, isSeleci
   const isDesligado = statusInfo.status === 'desligado' || statusInfo.status === 'sem_alimentacao';
   const isEmTransito = veiculo.status_operacional === 'em_transito' && !isSemSinalBuffer && !isDesligado;
   const isParadoLigado = veiculo.status_operacional === 'parado_ligado' && !isSemSinalBuffer && !isDesligado;
-  const isDisponivel = (veiculo.status_operacional === 'disponivel' || !veiculo.motorista_id) && !isSemSinalBuffer && !isDesligado;
+  const isDisponivel = (veiculo.status_operacional === 'disponivel' || (!veiculo.motorista_id && !veiculo.motorista_ativo_id && !veiculo.motorista_ativo_nome)) && !isSemSinalBuffer && !isDesligado;
 
   let corBorda = '#64748b'; // Cinzento / Offline
   let corFundo = '#1e293b';
@@ -513,7 +513,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
         // 1. Tenta obter a sessão ativa apenas se o veículo não estiver explicitamente livre/disponível
         let sAtiva = null;
-        const isDisponivelOuLivre = vAtual?.status_operacional === 'disponivel' || vAtual?.em_viagem === false || !vAtual?.motorista_id;
+        const isDisponivelOuLivre = vAtual?.status_operacional === 'disponivel' && !vAtual?.em_viagem && !vAtual?.motorista_id && !vAtual?.motorista_ativo_id;
         if (!isDisponivelOuLivre) {
           sAtiva = await d1Api.getSessaoAtivaVeiculo(veiculoSelecionadoId);
         }

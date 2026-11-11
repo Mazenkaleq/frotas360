@@ -233,11 +233,10 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
     }
   };
 
-  // 1. Condição estrita de condutor ativo em operação (evita renderizar condutor se o carro estiver disponível/livre)
+  // 1. Condição estrita de condutor ativo em operação (evita renderizar condutor se o carro estiver explicitamente livre/sem sessão)
   const temCondutorAtivo = Boolean(
-    veiculo.em_viagem &&
     veiculo.status_operacional !== 'disponivel' &&
-    (veiculo.motorista_id || veiculo.motorista_ativo_id)
+    (veiculo.em_viagem || veiculo.motorista_ativo_id || veiculo.motorista_id || veiculo.motorista_ativo_nome)
   );
 
   // Efeito de segurança: se a viatura estiver disponível ou sem condutor ativo, purga caches de condutor do localStorage
@@ -276,15 +275,35 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
   const motoristaAtivo = useMemo(() => {
     if (!temCondutorAtivo) return null;
     const motId = veiculo.motorista_ativo_id || veiculo.motorista_id;
-    if (!motId) return null;
-    const match = motoristas.find(m => String(m.id) === String(motId));
-    return match || veiculo.motorista || null;
-  }, [temCondutorAtivo, veiculo.motorista_ativo_id, veiculo.motorista_id, veiculo.motorista, motoristas]);
+    if (motId) {
+      const match = motoristas.find(m => String(m.id) === String(motId));
+      if (match) return match;
+    }
+    if (veiculo.motorista) return veiculo.motorista;
+    if (veiculo.motorista_ativo_nome) {
+      const matchPorNome = motoristas.find(m => m.nome.toLowerCase() === veiculo.motorista_ativo_nome?.toLowerCase());
+      if (matchPorNome) return matchPorNome;
+      return {
+        id: motId || 'mot-ativo',
+        nome: veiculo.motorista_ativo_nome,
+        tenant_id: veiculo.tenant_id,
+        cpf: '',
+        cnh_numero: '',
+        cnh_categoria: 'B',
+        cnh_validade: '',
+        rfid_tag: '',
+        telefone: '',
+        status: 'ativo',
+        criado_em: ''
+      } as any;
+    }
+    return null;
+  }, [temCondutorAtivo, veiculo.motorista_ativo_id, veiculo.motorista_id, veiculo.motorista_ativo_nome, veiculo.motorista, motoristas]);
 
   const condutorNome = temCondutorAtivo 
-    ? (veiculo.motorista_ativo_nome || motoristaAtivo?.nome || 'Condutor Autorizado') 
+    ? (veiculo.motorista_ativo_nome || motoristaAtivo?.nome || veiculo.motorista?.nome || 'Condutor Autorizado') 
     : 'Viatura Disponível / Sem Condutor Ativo';
-  const condutorFoto = temCondutorAtivo ? motoristaAtivo?.foto_url : undefined;
+  const condutorFoto = temCondutorAtivo ? (motoristaAtivo?.foto_url || veiculo.motorista?.foto_url) : undefined;
 
   const obterIniciais = (nome?: string) => {
     if (!nome) return 'CD';
