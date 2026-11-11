@@ -348,6 +348,12 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
               </span>
               {(() => {
                 const rotulo = (STATUS_ROTULOS as Record<string, any>)[veiculo.status_operacional] || STATUS_ROTULOS.desligado;
+                // Evita duplicar a pílula se o status_operacional for idêntico ao label de conexão (ex: "Sem Conexão / Armazenando Localmente")
+                const labelConexaoLimpo = statusInfo.label?.trim().toLowerCase();
+                const rotuloNomeLimpo = rotulo.nome?.trim().toLowerCase();
+                if (labelConexaoLimpo && (rotuloNomeLimpo.includes(labelConexaoLimpo) || labelConexaoLimpo.includes(rotuloNomeLimpo))) {
+                  return null;
+                }
                 return (
                   <span
                     className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase border ${rotulo.bg} ${rotulo.cor} ${rotulo.border}`}

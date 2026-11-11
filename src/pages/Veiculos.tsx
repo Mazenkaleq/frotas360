@@ -299,18 +299,29 @@ export const Veiculos: React.FC = () => {
                         <span className="font-mono text-lg font-black text-white tracking-wider">
                           {v.placa} - {v.modelo}
                         </span>
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase border ${
-                            v.status_operacional === 'em_transito'
-                              ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                              : v.status_operacional === 'parado_ligado'
-                              ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                              : 'bg-slate-800 text-slate-400 border-slate-700'
-                          }`}
-                        >
-                          {v.status_operacional === 'em_transito' ? 'Em Trânsito' :
-                           v.status_operacional === 'parado_ligado' ? 'Parado Ligado' : 'Desligado'}
-                        </span>
+                        {(() => {
+                          const statusOperacionalTexto = v.status_operacional === 'em_transito' ? 'Em Trânsito' :
+                            v.status_operacional === 'parado_ligado' ? 'Parado Ligado' : 
+                            v.status_operacional === 'sem_comunicacao' ? 'Sem Conexão / Armazenando Localmente' : 'Desligado';
+                          const labelConexaoLimpo = statusInfo.label?.trim().toLowerCase();
+                          const rotuloNomeLimpo = statusOperacionalTexto.trim().toLowerCase();
+                          if (labelConexaoLimpo && (rotuloNomeLimpo.includes(labelConexaoLimpo) || labelConexaoLimpo.includes(rotuloNomeLimpo))) {
+                            return null;
+                          }
+                          return (
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase border ${
+                                v.status_operacional === 'em_transito'
+                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                                  : v.status_operacional === 'parado_ligado'
+                                  ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                                  : 'bg-slate-800 text-slate-400 border-slate-700'
+                              }`}
+                            >
+                              {statusOperacionalTexto}
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       {/* Badges de Rastreamento Híbrido & Conexão Real */}
