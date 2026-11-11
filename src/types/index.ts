@@ -333,6 +333,7 @@ export interface PontoOfflineFila {
   capturado_em: string;
   sincronizado_em?: string;
   fonte_dado: 'celular' | 'obd_bluetooth' | 'obd2';
+  sync_status?: 'pendente' | 'sincronizado' | 'erro';
   tentativas?: number;
 }
 

@@ -896,6 +896,7 @@ export const CondutorPWA: React.FC = () => {
                 tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
                 capturado_em: new Date(agora).toISOString(),
                 fonte_dado: obdLive.status === 'conectado_bluetooth' ? 'obd_bluetooth' : 'celular',
+                sync_status: 'pendente',
                 tentativas: 0
               };
               pontoOfflineCriado = novoPontoOffline;

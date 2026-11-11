@@ -564,7 +564,7 @@ class ObdBluetoothService {
   }
 
   /**
-   * Keep-Alive e Wake Loop para manter o adaptador ELM327 ativo e evitar modo sleep
+   * Keep-Alive e Watchdog de manutenção de link para evitar que o OBD2 entre em modo de suspensão (Sleep)
    */
   public iniciarKeepAliveLoop(): void {
     if (this.keepAliveInterval) {
@@ -574,10 +574,10 @@ class ObdBluetoothService {
     this.keepAliveInterval = setInterval(async () => {
       if (!this.isConnected) return;
       const tempoInativoMs = Date.now() - this.ultimoPacoteRecebidoTime;
-      // Se não houver resposta há mais de 8 segundos, envia pulso Wake/Ping serial
-      if (tempoInativoMs > 8000 && !this.isPolling) {
+      // Temporizador de Watchdog (a cada 15 segundos) enviando comando AT de manutenção de link
+      if (tempoInativoMs > 10000 && !this.isPolling) {
         try {
-          console.log('[OBD Keep-Alive] Enviando sinal de Wake / Keep-Alive ao adaptador...');
+          console.log('[OBD Keep-Alive Watchdog] Enviando comando AT de manutenção de link...');
           if (this.modoConexao === 'spp') {
             await this.enviarComandoSerial('\r\n', 500);
             await this.enviarComandoSerial('ATRV', 600);
@@ -588,7 +588,7 @@ class ObdBluetoothService {
           console.debug('[OBD Keep-Alive] Falha ao enviar keep-alive:', e);
         }
       }
-    }, 8000);
+    }, 15000);
   }
 
   public pararKeepAliveLoop(): void {
