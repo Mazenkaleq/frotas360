@@ -79,7 +79,7 @@ export const CadastrarTenantModal: React.FC<CadastrarTenantModalProps> = ({
       // Atualiza lista global de tenants no Zustand
       await recarregarTenants();
 
-      setSucesso(`Cliente / Órgão "${novo.nome_fantasia || novo.razao_social}" criado com sucesso no Cloudflare D1!`);
+      setSucesso(`Cliente / Órgão "${novo.nome_fantasia || novo.razao_social}" criado com sucesso no Supabase!`);
 
       // Limpa campos
       setRazaoSocial('');
@@ -100,8 +100,8 @@ export const CadastrarTenantModal: React.FC<CadastrarTenantModalProps> = ({
       }, 1400);
 
     } catch (err: any) {
-      console.error('[CadastrarTenantModal] Erro ao cadastrar tenant no D1:', err);
-      const msg = err?.message || 'Falha ao registrar novo tenant no Cloudflare D1.';
+      console.error('[CadastrarTenantModal] Erro ao cadastrar tenant no Supabase:', err);
+      const msg = err?.message || 'Falha ao registrar novo tenant no Supabase.';
       setErro(msg);
     } finally {
       setSalvando(false);
@@ -119,7 +119,7 @@ export const CadastrarTenantModal: React.FC<CadastrarTenantModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-white">Cadastrar Nova Empresa / Órgão</h3>
-              <span className="text-[11px] text-sky-400 font-mono">Persistência direta no Cloudflare D1 (Multi-Perfil)</span>
+              <span className="text-[11px] text-emerald-400 font-mono">Persistência direta no Supabase (Multi-Perfil)</span>
             </div>
           </div>
           <button
@@ -136,11 +136,11 @@ export const CadastrarTenantModal: React.FC<CadastrarTenantModalProps> = ({
             <AlertCircle className="w-5 h-5 text-rose-400 flex-shrink-0 mt-0.5" />
             <div className="space-y-1">
               <span className="font-bold text-white block uppercase tracking-wide">
-                Erro Cloudflare D1:
+                Erro Supabase:
               </span>
               <span className="font-mono text-[11px] text-rose-200 block break-all">{erro}</span>
               <span className="text-[10px] text-slate-400 block">
-                Nenhum dado foi gravado localmente para preservar a integridade do banco remoto.
+                Verifique os campos obrigatórios e a conectividade com o banco de dados.
               </span>
             </div>
           </div>
@@ -359,7 +359,7 @@ export const CadastrarTenantModal: React.FC<CadastrarTenantModalProps> = ({
               ) : (
                 <ShieldCheck className="w-4 h-4" />
               )}
-              <span>{salvando ? 'Gravando no Cloudflare D1...' : 'Criar Tenant no D1'}</span>
+              <span>{salvando ? 'Salvando no Supabase...' : 'Criar Tenant'}</span>
             </button>
           </div>
         </form>

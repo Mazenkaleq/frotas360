@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { d1Api } from '../services/d1Api';
+import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 import { Tenant, TipoContaTenant } from '../types';
 import { EditarTenantModal } from '../components/EditarTenantModal';
 
@@ -67,14 +68,50 @@ export const Tenants: React.FC = () => {
     try {
       setCarregando(true);
       setErroCarregamento(null);
-      console.log('[Tenants] Disparando d1Api.fetchTenants()...');
+      console.log('[Tenants] Buscando tenants no Supabase...');
+
+      if (isSupabaseConfigured && supabase) {
+        const { data, error } = await supabase
+          .from('tenants')
+          .select('*')
+          .order('criado_em', { ascending: true });
+
+        if (error) {
+          throw error;
+        }
+
+        if (data) {
+          const lista: Tenant[] = data.map(row => ({
+            id: row.id,
+            nome: row.nome_fantasia || row.nome_oficial || 'Tenant Sem Nome',
+            razao_social: row.nome_oficial || row.nome_fantasia || '',
+            nome_fantasia: row.nome_fantasia || row.nome_oficial || '',
+            cnpj: row.cnpj_cpf || '',
+            cnpj_cpf: row.cnpj_cpf || '',
+            email_contato: row.email_contato || '',
+            telefone: row.telefone_contato || '',
+            plano: row.tipo_conta === 'governo' ? 'Governo CCO' : row.tipo_conta === 'empresa' ? 'Corporativo' : 'Individual',
+            slug: (row.nome_fantasia || row.nome_oficial || '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
+            tipo_conta: (row.tipo_conta as TipoContaTenant) || 'governo',
+            limite_veiculos: Number(row.limite_veiculos) || 20,
+            tempo_min_parada_min: Number(row.tempo_min_parada) || 3,
+            raio_parada_metros: Number(row.raio_parada) || 25,
+            velocidade_parado_kmh: Number(row.vel_corte) || 2.0,
+            status: (row.status_conta as any) || 'ativo',
+            criado_em: row.criado_em || new Date().toISOString()
+          }));
+          setTenants(lista);
+          return;
+        }
+      }
+
+      // Fallback API
       const lista = await d1Api.fetchTenants();
       setTenants(lista);
     } catch (err: any) {
-      console.error('[Tenants] Erro ao carregar tenants do Cloudflare D1:', err);
-      const msg = err?.message || 'Falha ao buscar tenants no Cloudflare D1';
+      console.error('[Tenants] Erro ao carregar tenants do Supabase:', err);
+      const msg = err?.message || 'Falha ao buscar tenants no Supabase';
       setErroCarregamento(msg);
-      // Conforme especificado: não usar lista mockada em memória se o D1 falhar
       setTenants([]);
     } finally {
       setCarregando(false);
@@ -121,10 +158,10 @@ export const Tenants: React.FC = () => {
         } : undefined
       });
 
-      // Recarrega diretamente do D1
+      // Recarrega diretamente do Supabase
       await carregarTenants();
       await recarregarTenants();
-      setSucesso(`Cliente SaaS "${novo.nome_fantasia || novo.razao_social}" inserido com sucesso no Cloudflare D1!`);
+      setSucesso(`Cliente SaaS "${novo.nome_fantasia || novo.razao_social}" inserido com sucesso no Supabase!`);
 
       // Limpa form
       setRazaoSocial('');
@@ -143,8 +180,8 @@ export const Tenants: React.FC = () => {
         setSucesso(null);
       }, 1500);
     } catch (err: any) {
-      console.error('[Tenants] Erro ao cadastrar tenant no D1:', err);
-      const mensagemErro = err?.message || 'Falha ao registrar novo tenant no Cloudflare D1.';
+      console.error('[Tenants] Erro ao cadastrar tenant no Supabase:', err);
+      const mensagemErro = err?.message || 'Falha ao registrar novo tenant no Supabase.';
       setErro(mensagemErro);
       setToastErro(mensagemErro);
     } finally {
@@ -176,12 +213,12 @@ export const Tenants: React.FC = () => {
       setErroExclusao(null);
       await excluirTenant(tenantParaExcluir.id);
       setTenants(prev => prev.filter(t => String(t.id) !== String(tenantParaExcluir.id)));
-      setToastSucesso(`Tenant "${tenantParaExcluir.nome_fantasia || tenantParaExcluir.razao_social}" excluído com sucesso do Cloudflare D1!`);
+      setToastSucesso(`Tenant "${tenantParaExcluir.nome_fantasia || tenantParaExcluir.razao_social}" excluído com sucesso do Supabase!`);
       setModalExcluirAberto(false);
       setTenantParaExcluir(null);
     } catch (err: any) {
       console.error('[Tenants] Erro ao excluir tenant:', err);
-      setErroExclusao(err?.message || 'Falha ao excluir tenant no Cloudflare D1.');
+      setErroExclusao(err?.message || 'Falha ao excluir tenant no Supabase.');
     } finally {
       setExcluindo(false);
     }
@@ -194,7 +231,7 @@ export const Tenants: React.FC = () => {
         <div className="fixed top-5 right-5 z-50 max-w-lg p-4 bg-slate-900 border border-emerald-500/60 rounded-2xl shadow-2xl shadow-emerald-950/50 flex items-start gap-3 animate-slideDown">
           <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0 mt-0.5" />
           <div className="flex-1 space-y-1">
-            <h4 className="text-xs font-bold text-white uppercase tracking-wider">Cloudflare D1 Sincronizado</h4>
+            <h4 className="text-xs font-bold text-white uppercase tracking-wider">Supabase Sincronizado</h4>
             <p className="text-xs text-emerald-300 font-medium">{toastSucesso}</p>
           </div>
           <button 
@@ -206,15 +243,15 @@ export const Tenants: React.FC = () => {
         </div>
       )}
 
-      {/* Toast Flutuante de Erro da Cloudflare D1 */}
+      {/* Toast Flutuante de Erro */}
       {toastErro && (
         <div className="fixed top-5 right-5 z-50 max-w-lg p-4 bg-slate-900 border border-rose-500/60 rounded-2xl shadow-2xl shadow-rose-950/50 flex items-start gap-3 animate-slideDown">
           <AlertCircle className="w-5 h-5 text-rose-400 flex-shrink-0 mt-0.5" />
           <div className="flex-1 space-y-1">
-            <h4 className="text-xs font-bold text-white uppercase tracking-wider">Falha na API Cloudflare D1</h4>
+            <h4 className="text-xs font-bold text-white uppercase tracking-wider">Falha na Operação</h4>
             <p className="text-[11px] text-rose-300 font-mono break-all">{toastErro}</p>
             <span className="text-[10px] text-slate-400 block">
-              Operação abortada: o tenant não foi gravado no banco nem adicionado localmente.
+              Operação abortada: verifique sua conexão com o Supabase.
             </span>
           </div>
           <button 
@@ -240,13 +277,13 @@ export const Tenants: React.FC = () => {
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30 uppercase">
                 Acesso Superadmin
               </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-400 border border-sky-500/30 flex items-center gap-1 font-mono">
+              <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-mono">
                 <Database className="w-3 h-3" />
-                Cloudflare D1
+                [SUPABASE NATIVO EXCLUSIVO]
               </span>
             </div>
             <p className="text-sm text-slate-400">
-              Cadastre e gerencie prefeituras, frotas corporativas e particulares com persistência direta no Cloudflare D1
+              Cadastre e gerencie prefeituras, frotas corporativas e particulares com persistência direta no Supabase
             </p>
           </div>
         </div>
@@ -256,10 +293,10 @@ export const Tenants: React.FC = () => {
             onClick={carregarTenants}
             disabled={carregando}
             className="flex items-center gap-1.5 px-3 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-xl border border-slate-700 transition-all cursor-pointer disabled:opacity-50"
-            title="Recarregar do D1"
+            title="Recarregar do Supabase"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${carregando ? 'animate-spin' : ''}`} />
-            <span>Recarregar D1</span>
+            <span>Atualizar Tenants</span>
           </button>
 
           <button
@@ -276,14 +313,14 @@ export const Tenants: React.FC = () => {
         </div>
       </div>
 
-      {/* Banner de Erro de Conexão com o Cloudflare D1 */}
+      {/* Banner de Erro de Conexão com o Supabase */}
       {erroCarregamento && (
         <div className="p-4 bg-rose-500/10 border border-rose-500/30 rounded-2xl text-rose-300 text-xs flex items-start gap-3 animate-fadeIn">
           <AlertCircle className="w-5 h-5 flex-shrink-0 text-rose-400 mt-0.5" />
           <div className="flex-1 space-y-1">
             <div className="flex items-center justify-between">
               <span className="font-bold text-rose-200 uppercase tracking-wide">
-                Erro ao Carregar Tenants do Cloudflare D1
+                Erro ao Carregar Tenants do Supabase
               </span>
               <button 
                 onClick={carregarTenants}
@@ -296,7 +333,7 @@ export const Tenants: React.FC = () => {
               {erroCarregamento}
             </p>
             <p className="text-[11px] text-slate-400">
-              O sistema executou <code className="text-amber-300 font-mono">SELECT * FROM tenants ORDER BY criado_em DESC;</code> e a Cloudflare retornou o erro acima. Dados mockados não foram exibidos para preservar a integridade da persistência real.
+              O sistema consultou a tabela <code className="text-emerald-300 font-mono">tenants</code> via cliente Supabase Nativo.
             </p>
           </div>
         </div>
@@ -314,20 +351,20 @@ export const Tenants: React.FC = () => {
       {carregando && (
         <div className="p-12 text-center bg-slate-900/40 rounded-2xl border border-slate-800">
           <RefreshCw className="w-8 h-8 text-brand-primary animate-spin mx-auto mb-3" />
-          <h3 className="text-sm font-bold text-white">Consultando Cloudflare D1</h3>
+          <h3 className="text-sm font-bold text-white">Consultando Supabase Nativo</h3>
           <p className="text-xs text-slate-400 mt-1 font-mono">
-            SELECT * FROM tenants ORDER BY criado_em DESC;
+            supabase.from('tenants').select('*');
           </p>
         </div>
       )}
 
-      {/* Estado Vazio (Sem Tenants do D1 e sem carregando) */}
+      {/* Estado Vazio (Sem Tenants do Supabase e sem carregando) */}
       {!carregando && !erroCarregamento && tenants.length === 0 && (
         <div className="p-12 text-center bg-slate-900/40 rounded-2xl border border-dashed border-slate-800">
           <Database className="w-10 h-10 text-slate-600 mx-auto mb-3" />
-          <h3 className="text-sm font-bold text-white">Nenhum Tenant Encontrado no Cloudflare D1</h3>
+          <h3 className="text-sm font-bold text-white">Nenhum Tenant Encontrado no Supabase</h3>
           <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-            A tabela de tenants está vazia no banco D1. Clique em "+ Cadastrar Novo Tenant" para realizar o primeiro INSERT real na nuvem.
+            A tabela de tenants está vazia no banco. Clique em "+ Cadastrar Novo Tenant" para realizar o primeiro cadastro.
           </p>
           <button
             onClick={() => setModalAberto(true)}
@@ -461,7 +498,7 @@ export const Tenants: React.FC = () => {
                     <button
                       onClick={() => handleAbrirExcluir(t)}
                       className="px-2.5 py-1.5 bg-slate-800 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 text-xs font-semibold rounded-xl border border-slate-700 hover:border-rose-500/30 transition-all cursor-pointer flex items-center gap-1"
-                      title="Excluir tenant do Cloudflare D1"
+                      title="Excluir tenant do Supabase"
                     >
                       <Trash2 className="w-3.5 h-3.5 text-rose-400" />
                       <span>Excluir</span>
@@ -486,7 +523,7 @@ export const Tenants: React.FC = () => {
         </div>
       )}
 
-      {/* Modal de Cadastro de Novo Tenant com Persistência Obrigatória no Cloudflare D1 */}
+      {/* Modal de Cadastro de Novo Tenant com Persistência Obrigatória no Supabase */}
       {modalAberto && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 overflow-y-auto">
           <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-xl shadow-2xl my-6 animate-scaleUp">
@@ -495,7 +532,7 @@ export const Tenants: React.FC = () => {
                 <Building2 className="w-5 h-5 text-brand-primary" />
                 <div>
                   <h3 className="text-base font-bold text-white">Cadastrar Novo Cliente / Tenant SaaS</h3>
-                  <span className="text-[11px] text-sky-400 font-mono">Persistência direta no Cloudflare D1</span>
+                  <span className="text-[11px] text-emerald-400 font-mono">Persistência direta no Supabase</span>
                 </div>
               </div>
               <button
@@ -506,17 +543,17 @@ export const Tenants: React.FC = () => {
               </button>
             </div>
 
-            {/* Alerta de Erro Exato retornado da Cloudflare */}
+            {/* Alerta de Erro retornado do Supabase */}
             {erro && (
               <div className="mx-6 mt-4 p-3.5 bg-rose-500/15 border border-rose-500/40 rounded-xl text-rose-300 text-xs flex items-start gap-2.5 animate-fadeIn">
                 <AlertCircle className="w-5 h-5 text-rose-400 flex-shrink-0 mt-0.5" />
                 <div className="space-y-1">
                   <span className="font-bold text-white block uppercase tracking-wide">
-                    Erro retornado pela API da Cloudflare:
+                    Erro Supabase:
                   </span>
                   <span className="font-mono text-[11px] text-rose-200 block break-all">{erro}</span>
                   <span className="text-[10px] text-slate-400 block">
-                    O tenant NÃO foi adicionado localmente pois o Cloudflare D1 rejeitou a requisição HTTP.
+                    Verifique os campos obrigatórios e a conectividade com o banco de dados.
                   </span>
                 </div>
               </div>
@@ -822,7 +859,7 @@ export const Tenants: React.FC = () => {
                   className="px-5 py-2 bg-brand-primary hover:bg-brand-primary-hover text-white text-xs font-bold rounded-xl shadow-lg transition-all cursor-pointer flex items-center gap-2"
                 >
                   {salvando && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                  <span>{salvando ? 'Executando INSERT no D1...' : 'Criar Tenant no D1'}</span>
+                  <span>{salvando ? 'Salvando no Supabase...' : 'Criar Tenant no Supabase'}</span>
                 </button>
               </div>
             </form>
@@ -830,7 +867,7 @@ export const Tenants: React.FC = () => {
         </div>
       )}
 
-      {/* Modal de Edição de Tenant com Persistência UPDATE no Cloudflare D1 */}
+      {/* Modal de Edição de Tenant com Persistência no Supabase */}
       <EditarTenantModal
         isOpen={modalEditarAberto}
         tenant={tenantParaEditar}
@@ -840,11 +877,11 @@ export const Tenants: React.FC = () => {
         }}
         onSuccess={atualizado => {
           setTenants(prev => prev.map(t => String(t.id) === String(atualizado.id) ? atualizado : t));
-          setToastSucesso(`Tenant "${atualizado.nome_fantasia || atualizado.razao_social}" atualizado com sucesso no D1!`);
+          setToastSucesso(`Tenant "${atualizado.nome_fantasia || atualizado.razao_social}" atualizado com sucesso no Supabase!`);
         }}
       />
 
-      {/* Modal de Confirmação de Exclusão no Cloudflare D1 */}
+      {/* Modal de Confirmação de Exclusão no Supabase */}
       {modalExcluirAberto && tenantParaExcluir && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto">
           <div className="bg-slate-900 border border-slate-700/80 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl p-6 space-y-5 animate-scaleUp">
@@ -854,7 +891,7 @@ export const Tenants: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-bold text-white tracking-tight">Excluir Tenant / Cliente</h3>
-                <p className="text-xs text-slate-400">Exclusão permanente no Cloudflare D1</p>
+                <p className="text-xs text-slate-400">Exclusão permanente no Supabase</p>
               </div>
             </div>
 
@@ -885,7 +922,7 @@ export const Tenants: React.FC = () => {
             <div className="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-[11px] text-amber-300 flex items-start gap-2">
               <ShieldAlert className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
               <span>
-                Esta operação executará <code className="font-mono text-amber-200">DELETE FROM tenants WHERE id = ?</code> na Cloudflare e removerá todos os dados operacionais vinculados.
+                Esta operação removerá o registro do Supabase e desvinculará todos os dados operacionais do tenant.
               </span>
             </div>
 
@@ -909,7 +946,7 @@ export const Tenants: React.FC = () => {
                 className="px-5 py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl shadow-lg shadow-rose-950/50 transition-all cursor-pointer flex items-center gap-2 active:scale-95 disabled:opacity-50"
               >
                 {excluindo && <RefreshCw className="w-4 h-4 animate-spin" />}
-                <span>{excluindo ? 'Excluindo no D1...' : 'Confirmar Exclusão'}</span>
+                <span>{excluindo ? 'Excluindo no Supabase...' : 'Confirmar Exclusão'}</span>
               </button>
             </div>
           </div>

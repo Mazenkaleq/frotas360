@@ -58,7 +58,7 @@ export const Veiculos: React.FC = () => {
   const tipoConta = tenantAtual?.tipo_conta || 'governo';
 
   const handleSucessoCadastro = (novoVeiculo: Veiculo) => {
-    setMensagem(`Veículo ${novoVeiculo.placa} (${novoVeiculo.modelo}) cadastrado e integrado ao Cloudflare D1 com sucesso!`);
+    setMensagem(`Veículo ${novoVeiculo.placa} (${novoVeiculo.modelo}) cadastrado e integrado ao Supabase com sucesso!`);
     setTimeout(() => setMensagem(null), 5000);
   };
 
@@ -265,7 +265,7 @@ export const Veiculos: React.FC = () => {
             <p className="text-xs text-slate-400 mt-1 leading-relaxed">
               {busca
                 ? `Não encontramos registros correspondentes à busca "${busca}".`
-                : 'Não há veículos registrados no Cloudflare D1 para este tenant. Clique no botão abaixo para cadastrar a primeira viatura com ou sem rastreador.'}
+                : 'Não há veículos registrados no Supabase para este tenant. Clique no botão abaixo para cadastrar a primeira viatura com ou sem rastreador.'}
             </p>
           </div>
           {podeCriar && !busca && (

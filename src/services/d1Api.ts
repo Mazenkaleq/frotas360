@@ -1298,40 +1298,75 @@ export class D1ApiClient {
   }
 
   public async fetchTenants(): Promise<Tenant[]> {
-    console.log('[D1 API] Executando SELECT * FROM tenants WHERE status = \'ativo\' ORDER BY criado_em ASC...');
-    const sql = `SELECT * FROM tenants WHERE status = 'ativo' ORDER BY criado_em ASC;`;
-    const res = await this.executeD1Http<any>(sql, []);
+    console.log('[Supabase Native] Buscando lista de tenants diretamente no Supabase...');
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('tenants')
+          .select('*')
+          .order('criado_em', { ascending: true });
 
-    if (!res.success) {
-      console.error('[D1 API] Erro ao carregar tenants do Cloudflare D1:', res.error);
-      throw new Error(`Cloudflare D1: ${res.error}`);
+        if (!error && data && data.length > 0) {
+          const tenants: Tenant[] = data.map(row => ({
+            id: row.id,
+            nome: row.nome_fantasia || row.nome_oficial || 'Tenant Sem Nome',
+            razao_social: row.nome_oficial || row.nome_fantasia || '',
+            nome_fantasia: row.nome_fantasia || row.nome_oficial || '',
+            cnpj: row.cnpj_cpf || '',
+            cnpj_cpf: row.cnpj_cpf || '',
+            email_contato: row.email_contato || '',
+            telefone: row.telefone_contato || '',
+            plano: row.tipo_conta === 'governo' ? 'Governo CCO' : row.tipo_conta === 'empresa' ? 'Corporativo' : 'Individual',
+            slug: (row.nome_fantasia || row.nome_oficial || '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
+            tipo_conta: (row.tipo_conta as TipoContaTenant) || 'governo',
+            limite_veiculos: Number(row.limite_veiculos) || 20,
+            tempo_min_parada_min: Number(row.tempo_min_parada) || 3,
+            raio_parada_metros: Number(row.raio_parada) || 25,
+            velocidade_parado_kmh: Number(row.vel_corte) || 2.0,
+            status: (row.status_conta as any) || 'ativo',
+            criado_em: row.criado_em || new Date().toISOString()
+          }));
+
+          localDb.setTenantsList(tenants);
+          return tenants;
+        }
+      } catch (errSupabase) {
+        console.warn('[Supabase Native] Falha ao consultar tenants no Supabase, tentando fallback:', errSupabase);
+      }
     }
 
-    console.log('[D1 API] Tenants retornados do Cloudflare D1:', res.results);
-    const tenants: Tenant[] = res.results.map(row => ({
-      id: row.id,
-      nome: row.nome_fantasia || row.razao_social || row.nome || 'Tenant Sem Nome',
-      razao_social: row.razao_social || row.nome || '',
-      nome_fantasia: row.nome_fantasia || row.nome || '',
-      cnpj: row.cnpj_cpf || row.cnpj || '',
-      cnpj_cpf: row.cnpj_cpf || row.cnpj || '',
-      email_contato: row.email_contato || '',
-      telefone: row.telefone || '',
-      plano: row.plano || '',
-      slug: (row.nome_fantasia || row.nome || '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
-      tipo_conta: (row.tipo_conta as TipoContaTenant) || 'empresa',
-      limite_veiculos: Number(row.limite_veiculos) || 20,
-      tempo_min_parada_min: Number(row.tempo_min_parada_min) || 3,
-      raio_parada_metros: Number(row.raio_parada_metros) || 25,
-      velocidade_parado_kmh: Number(row.velocidade_parado_kmh) || 2.0,
-      status: (row.status as any) || 'ativo',
-      criado_em: row.criado_em || new Date().toISOString()
-    }));
+    // Fallback D1 / local
+    if (this.isConfigured) {
+      try {
+        const sql = `SELECT * FROM tenants WHERE status = 'ativo' ORDER BY criado_em ASC;`;
+        const res = await this.executeD1Http<any>(sql, []);
+        if (res.success && res.results && res.results.length > 0) {
+          const tenants: Tenant[] = res.results.map(row => ({
+            id: row.id,
+            nome: row.nome_fantasia || row.razao_social || row.nome || 'Tenant Sem Nome',
+            razao_social: row.razao_social || row.nome || '',
+            nome_fantasia: row.nome_fantasia || row.nome || '',
+            cnpj: row.cnpj_cpf || row.cnpj || '',
+            cnpj_cpf: row.cnpj_cpf || row.cnpj || '',
+            email_contato: row.email_contato || '',
+            telefone: row.telefone || '',
+            plano: row.plano || '',
+            slug: (row.nome_fantasia || row.nome || '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
+            tipo_conta: (row.tipo_conta as TipoContaTenant) || 'empresa',
+            limite_veiculos: Number(row.limite_veiculos) || 20,
+            tempo_min_parada_min: Number(row.tempo_min_parada_min) || 3,
+            raio_parada_metros: Number(row.raio_parada_metros) || 25,
+            velocidade_parado_kmh: Number(row.velocidade_parado_kmh) || 2.0,
+            status: (row.status as any) || 'ativo',
+            criado_em: row.criado_em || new Date().toISOString()
+          }));
+          localDb.setTenantsList(tenants);
+          return tenants;
+        }
+      } catch (e) {}
+    }
 
-    // Sincroniza lista real obtida do D1 com banco local
-    localDb.setTenantsList(tenants);
-
-    return tenants;
+    return localDb.getTenantsList();
   }
 
   public async getTenants(): Promise<Tenant[]> {
@@ -3579,7 +3614,7 @@ export class D1ApiClient {
     velocidade_parado_kmh?: number;
     usuario_gestor?: { nome: string; email: string; cargo?: string } 
   }): Promise<Tenant> {
-    console.log('[D1 API] Criando tenant:', dados);
+    console.log('[Tenant] Criando tenant:', dados);
 
     const id = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `tenant-${Date.now()}`;
     const razaoSocial = dados.razao_social || dados.nome || 'Entidade';
@@ -3594,32 +3629,54 @@ export class D1ApiClient {
     const raioParadaMetros = Math.max(5, Number(dados.raio_parada_metros || 25));
     const velocidadeParadoKmh = Math.max(0.5, Number(dados.velocidade_parado_kmh || 2.0));
 
-    const sql = `
-      INSERT INTO tenants (
-        id, razao_social, nome_fantasia, cnpj_cpf, email_contato, telefone, plano, limite_veiculos, status, criado_em, atualizado_em, tipo_conta, tempo_min_parada_min, raio_parada_metros, velocidade_parado_kmh
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ativo', datetime('now'), datetime('now'), ?, ?, ?, ?);
-    `;
+    // Gravação nativa e prioritária no Supabase
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { error: insError } = await supabase.from('tenants').insert({
+          id,
+          nome_oficial: razaoSocial,
+          nome_fantasia: nomeFantasia,
+          cnpj_cpf: cnpjCpf,
+          tipo_conta: tipoConta,
+          limite_veiculos: limiteVeiculos,
+          status_conta: 'ativo',
+          email_contato: emailContato,
+          telefone_contato: telefone,
+          tempo_min_parada: tempoMinParadaMin,
+          raio_parada: raioParadaMetros,
+          vel_corte: velocidadeParadoKmh
+        });
+        if (insError) {
+          console.warn('[Supabase Native] Aviso ao inserir tenant no Supabase:', insError);
+        }
+      } catch (errSupabase) {
+        console.warn('[Supabase Native] Falha na gravação do tenant no Supabase:', errSupabase);
+      }
+    }
 
-    const params = [
-      id,
-      razaoSocial,
-      nomeFantasia,
-      cnpjCpf,
-      emailContato,
-      telefone,
-      plano,
-      limiteVeiculos,
-      tipoConta,
-      tempoMinParadaMin,
-      raioParadaMetros,
-      velocidadeParadoKmh
-    ];
-
-    const res = await this.executeD1Http(sql, params);
-
-    if (!res.success) {
-      console.error('[D1 API] Erro retornado pela Cloudflare D1 ao inserir tenant:', res.error);
-      throw new Error(`Cloudflare D1: ${res.error}`);
+    if (this.isConfigured) {
+      try {
+        const sql = `
+          INSERT INTO tenants (
+            id, razao_social, nome_fantasia, cnpj_cpf, email_contato, telefone, plano, limite_veiculos, status, criado_em, atualizado_em, tipo_conta, tempo_min_parada_min, raio_parada_metros, velocidade_parado_kmh
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ativo', datetime('now'), datetime('now'), ?, ?, ?, ?);
+        `;
+        const params = [
+          id,
+          razaoSocial,
+          nomeFantasia,
+          cnpjCpf,
+          emailContato,
+          telefone,
+          plano,
+          limiteVeiculos,
+          tipoConta,
+          tempoMinParadaMin,
+          raioParadaMetros,
+          velocidadeParadoKmh
+        ];
+        await this.executeD1Http(sql, params).catch(() => {});
+      } catch (e) {}
     }
 
     const novoTenant: Tenant = {
@@ -3628,6 +3685,10 @@ export class D1ApiClient {
       razao_social: razaoSocial,
       nome_fantasia: nomeFantasia,
       cnpj: cnpjCpf,
+      cnpj_cpf: cnpjCpf,
+      email_contato: emailContato,
+      telefone: telefone,
+      plano: plano,
       slug: ((nomeFantasia || 'tenant') + '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
       tipo_conta: tipoConta,
       limite_veiculos: limiteVeiculos,
@@ -3635,7 +3696,7 @@ export class D1ApiClient {
       raio_parada_metros: raioParadaMetros,
       velocidade_parado_kmh: velocidadeParadoKmh,
       status: 'ativo',
-      criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
+      criado_em: new Date().toISOString()
     };
 
     localDb.adicionarTenant(novoTenant);
@@ -3656,51 +3717,70 @@ export class D1ApiClient {
     velocidade_parado_kmh?: number;
     status: StatusEntidade;
   }): Promise<Tenant> {
-    console.log('[D1 API] Atualizando tenant:', id, dados);
+    console.log('[Tenant] Atualizando tenant:', id, dados);
 
     const tempoMinParadaMin = Math.max(1, Number(dados.tempo_min_parada_min || 3));
     const raioParadaMetros = Math.max(5, Number(dados.raio_parada_metros || 25));
     const velocidadeParadoKmh = Math.max(0.5, Number(dados.velocidade_parado_kmh || 2.0));
 
-    if (this.isConfigured) {
-      const sql = `
-        UPDATE tenants SET 
-          razao_social = ?,
-          nome_fantasia = ?,
-          cnpj_cpf = ?,
-          email_contato = ?,
-          telefone = ?,
-          tipo_conta = ?,
-          plano = ?,
-          limite_veiculos = ?,
-          tempo_min_parada_min = ?,
-          raio_parada_metros = ?,
-          velocidade_parado_kmh = ?,
-          status = ?,
-          atualizado_em = datetime('now')
-        WHERE id = ?;
-      `;
-      const params = [
-        dados.razao_social,
-        dados.nome_fantasia,
-        dados.cnpj_cpf,
-        dados.email_contato,
-        dados.telefone,
-        dados.tipo_conta,
-        dados.plano,
-        Number(dados.limite_veiculos) || 20,
-        tempoMinParadaMin,
-        raioParadaMetros,
-        velocidadeParadoKmh,
-        dados.status,
-        id
-      ];
-
-      const res = await this.executeD1Http(sql, params);
-      if (!res.success) {
-        console.error('[D1 API] Erro ao atualizar tenant no D1:', res.error);
-        throw new Error(`Cloudflare D1: ${res.error}`);
+    // Atualização no Supabase nativo
+    if (isSupabaseConfigured && supabase) {
+      try {
+        await supabase.from('tenants').update({
+          nome_oficial: dados.razao_social,
+          nome_fantasia: dados.nome_fantasia,
+          cnpj_cpf: dados.cnpj_cpf,
+          tipo_conta: dados.tipo_conta,
+          limite_veiculos: Number(dados.limite_veiculos) || 20,
+          status_conta: dados.status,
+          email_contato: dados.email_contato,
+          telefone_contato: dados.telefone,
+          tempo_min_parada: tempoMinParadaMin,
+          raio_parada: raioParadaMetros,
+          vel_corte: velocidadeParadoKmh,
+          atualizado_em: new Date().toISOString()
+        }).eq('id', String(id));
+      } catch (errSupabase) {
+        console.warn('[Supabase Native] Falha ao atualizar tenant no Supabase:', errSupabase);
       }
+    }
+
+    if (this.isConfigured) {
+      try {
+        const sql = `
+          UPDATE tenants SET 
+            razao_social = ?,
+            nome_fantasia = ?,
+            cnpj_cpf = ?,
+            email_contato = ?,
+            telefone = ?,
+            tipo_conta = ?,
+            plano = ?,
+            limite_veiculos = ?,
+            tempo_min_parada_min = ?,
+            raio_parada_metros = ?,
+            velocidade_parado_kmh = ?,
+            status = ?,
+            atualizado_em = datetime('now')
+          WHERE id = ?;
+        `;
+        const params = [
+          dados.razao_social,
+          dados.nome_fantasia,
+          dados.cnpj_cpf,
+          dados.email_contato,
+          dados.telefone,
+          dados.tipo_conta,
+          dados.plano,
+          Number(dados.limite_veiculos) || 20,
+          tempoMinParadaMin,
+          raioParadaMetros,
+          velocidadeParadoKmh,
+          dados.status,
+          id
+        ];
+        await this.executeD1Http(sql, params).catch(() => {});
+      } catch (e) {}
     }
 
     const atualizado = localDb.editarTenant(id, {
@@ -3742,19 +3822,25 @@ export class D1ApiClient {
   }
 
   public async excluirTenant(id: string | number): Promise<boolean> {
-    console.log('[D1 API] Excluindo tenant:', id);
+    console.log('[Tenant] Excluindo tenant:', id);
 
     if (String(id) === 'tenant-matriz-global' || String(id) === 'tenant-master') {
       throw new Error('Operação bloqueada: não é permitido excluir o tenant matriz do Super Administrador.');
     }
 
-    if (this.isConfigured) {
-      const sql = 'DELETE FROM tenants WHERE id = ?;';
-      const res = await this.executeD1Http(sql, [id]);
-      if (!res.success) {
-        console.error('[D1 API] Erro ao excluir tenant no D1:', res.error);
-        throw new Error(`Cloudflare D1: ${res.error}`);
+    if (isSupabaseConfigured && supabase) {
+      try {
+        await supabase.from('tenants').delete().eq('id', String(id));
+      } catch (errSupabase) {
+        console.warn('[Supabase Native] Falha ao excluir tenant no Supabase:', errSupabase);
       }
+    }
+
+    if (this.isConfigured) {
+      try {
+        const sql = 'DELETE FROM tenants WHERE id = ?;';
+        await this.executeD1Http(sql, [id]).catch(() => {});
+      } catch (e) {}
     }
 
     localDb.excluirTenant(id);

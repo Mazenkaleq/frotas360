@@ -99,7 +99,7 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
         status: status
       });
 
-      setSucesso(`Tenant "${atualizado.nome_fantasia || atualizado.razao_social}" atualizado com sucesso no Cloudflare D1!`);
+      setSucesso(`Tenant "${atualizado.nome_fantasia || atualizado.razao_social}" atualizado com sucesso no Supabase!`);
 
       if (onSuccess) {
         onSuccess(atualizado);
@@ -111,8 +111,8 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
       }, 1200);
 
     } catch (err: any) {
-      console.error('[EditarTenantModal] Erro ao editar tenant no D1:', err);
-      const msg = err?.message || 'Falha ao atualizar tenant no Cloudflare D1.';
+      console.error('[EditarTenantModal] Erro ao editar tenant no Supabase:', err);
+      const msg = err?.message || 'Falha ao atualizar tenant no Supabase.';
       setErro(msg);
     } finally {
       setSalvando(false);
@@ -130,8 +130,8 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-white">Editar Tenant / Cliente SaaS</h3>
-              <span className="text-[11px] text-sky-400 font-mono">
-                Persistência UPDATE em tempo real no Cloudflare D1
+              <span className="text-[11px] text-emerald-400 font-mono">
+                Persistência UPDATE em tempo real no Supabase
               </span>
             </div>
           </div>
@@ -149,7 +149,7 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
             <AlertCircle className="w-5 h-5 text-rose-400 flex-shrink-0 mt-0.5" />
             <div className="space-y-1">
               <span className="font-bold text-white block uppercase tracking-wide">
-                Erro ao Executar UPDATE no Cloudflare D1:
+                Erro ao Executar UPDATE no Supabase:
               </span>
               <span className="font-mono text-[11px] text-rose-200 block break-all">{erro}</span>
             </div>
@@ -509,7 +509,7 @@ export const EditarTenantModal: React.FC<EditarTenantModalProps> = ({
               ) : (
                 <ShieldCheck className="w-4 h-4" />
               )}
-              <span>{salvando ? 'Salvando no Cloudflare D1...' : 'Salvar Alterações'}</span>
+              <span>{salvando ? 'Salvando no Supabase...' : 'Salvar Alterações'}</span>
             </button>
           </div>
         </form>

@@ -716,8 +716,8 @@ export const Dashboard: React.FC = () => {
               </h4>
               <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                 {tipoConta === 'governo'
-                  ? 'Cadastre a primeira viatura municipal no Cloudflare D1 para acompanhar a telemetria ao vivo.'
-                  : 'Cadastre seu veículo no Cloudflare D1 para iniciar o monitoramento em tempo real.'}
+                  ? 'Cadastre a primeira viatura municipal no Supabase para acompanhar a telemetria ao vivo.'
+                  : 'Cadastre seu veículo no Supabase para iniciar o monitoramento em tempo real.'}
               </p>
             </div>
             <a
