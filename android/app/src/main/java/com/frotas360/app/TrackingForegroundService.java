@@ -29,7 +29,9 @@ public class TrackingForegroundService extends Service {
             wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Frotas360::ForegroundTrackingWakeLock");
             wakeLock.setReferenceCounted(false);
             try {
-                wakeLock.acquire(24 * 60 * 60 * 1000L); // 24 horas máximo de proteção
+                if (!wakeLock.isHeld()) {
+                    wakeLock.acquire(24 * 60 * 60 * 1000L); // 24 horas máximo de proteção contra Doze Mode
+                }
             } catch (Exception ignored) {}
         }
     }
@@ -38,9 +40,21 @@ public class TrackingForegroundService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
         if ("STOP_SERVICE".equals(action)) {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                try {
+                    wakeLock.release();
+                } catch (Exception ignored) {}
+            }
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
+        }
+
+        // Reafirma a retenção do WakeLock a cada comando de início
+        if (wakeLock != null && !wakeLock.isHeld()) {
+            try {
+                wakeLock.acquire(24 * 60 * 60 * 1000L);
+            } catch (Exception ignored) {}
         }
 
         Intent notificationIntent = new Intent(this, MainActivity.class);

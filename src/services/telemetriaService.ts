@@ -493,6 +493,12 @@ class TelemetriaService {
         try {
           (window as any).NativeForegroundService.startService();
           console.log('[TelemetriaService] NativeForegroundService iniciado no APK Android.');
+
+          // Solicita exclusão de otimização de bateria se aplicável
+          if ((window as any).NativeForegroundService.isIgnoringBatteryOptimizations && 
+              !(window as any).NativeForegroundService.isIgnoringBatteryOptimizations()) {
+            (window as any).NativeForegroundService.requestIgnoreBatteryOptimizations();
+          }
         } catch (e) {
           console.warn('[TelemetriaService] Erro ao iniciar NativeForegroundService:', e);
         }
