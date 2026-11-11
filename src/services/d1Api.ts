@@ -1303,29 +1303,43 @@ export class D1ApiClient {
       try {
         const { data, error } = await supabase
           .from('tenants')
-          .select('*')
-          .order('criado_em', { ascending: true });
+          .select('*');
 
         if (!error && data && data.length > 0) {
-          const tenants: Tenant[] = data.map(row => ({
-            id: row.id,
-            nome: row.nome_fantasia || row.nome_oficial || 'Tenant Sem Nome',
-            razao_social: row.nome_oficial || row.nome_fantasia || '',
-            nome_fantasia: row.nome_fantasia || row.nome_oficial || '',
-            cnpj: row.cnpj_cpf || '',
-            cnpj_cpf: row.cnpj_cpf || '',
-            email_contato: row.email_contato || '',
-            telefone: row.telefone_contato || '',
-            plano: row.tipo_conta === 'governo' ? 'Governo CCO' : row.tipo_conta === 'empresa' ? 'Corporativo' : 'Individual',
-            slug: (row.nome_fantasia || row.nome_oficial || '').toLowerCase().replace(/[^a-z0-9]/g, '-'),
-            tipo_conta: (row.tipo_conta as TipoContaTenant) || 'governo',
-            limite_veiculos: Number(row.limite_veiculos) || 20,
-            tempo_min_parada_min: Number(row.tempo_min_parada) || 3,
-            raio_parada_metros: Number(row.raio_parada) || 25,
-            velocidade_parado_kmh: Number(row.vel_corte) || 2.0,
-            status: (row.status_conta as any) || 'ativo',
-            criado_em: row.criado_em || new Date().toISOString()
-          }));
+          const dadosOrdenados = [...data].sort((a: any, b: any) => {
+            const dataA = a.criado_em || a.created_at || '';
+            const dataB = b.criado_em || b.created_at || '';
+            return dataA.localeCompare(dataB);
+          });
+
+          const tenants: Tenant[] = dadosOrdenados.map((row: any) => {
+            const nomeFinal = row.nome_fantasia || row.nome_oficial || row.razao_social || row.nome || 'Tenant Sem Nome';
+            const razaoFinal = row.nome_oficial || row.razao_social || row.nome_fantasia || row.nome || '';
+            const cnpjFinal = row.cnpj_cpf || row.cnpj || '';
+            const statusFinal = row.status_conta || row.status || (row.ativo === false ? 'inativo' : 'ativo');
+            const telFinal = row.telefone_contato || row.telefone || '';
+            const tipoContaFinal = (row.tipo_conta as TipoContaTenant) || 'governo';
+
+            return {
+              id: row.id,
+              nome: nomeFinal,
+              razao_social: razaoFinal,
+              nome_fantasia: nomeFinal,
+              cnpj: cnpjFinal,
+              cnpj_cpf: cnpjFinal,
+              email_contato: row.email_contato || '',
+              telefone: telFinal,
+              plano: tipoContaFinal === 'governo' ? 'Governo CCO' : tipoContaFinal === 'empresa' ? 'Corporativo' : 'Individual',
+              slug: String(nomeFinal).toLowerCase().replace(/[^a-z0-9]/g, '-'),
+              tipo_conta: tipoContaFinal,
+              limite_veiculos: Number(row.limite_veiculos) || 20,
+              tempo_min_parada_min: Number(row.tempo_min_parada ?? row.tempo_min_parada_min) || 3,
+              raio_parada_metros: Number(row.raio_parada ?? row.raio_parada_metros) || 25,
+              velocidade_parado_kmh: Number(row.vel_corte ?? row.velocidade_parado_kmh) || 2.0,
+              status: (statusFinal as any) || 'ativo',
+              criado_em: row.criado_em || row.created_at || new Date().toISOString()
+            };
+          });
 
           localDb.setTenantsList(tenants);
           return tenants;
