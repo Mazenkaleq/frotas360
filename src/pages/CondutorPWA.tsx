@@ -310,7 +310,7 @@ export const CondutorPWA: React.FC = () => {
     }
   };
 
-  // Descarregamento da Fila Offline do IndexedDB para o Cloudflare D1
+  // Descarregamento da Fila Offline do IndexedDB para o Supabase
   const sincronizandoFilaRef = useRef<boolean>(false);
   const descarregarFilaOffline = async () => {
     if (sincronizandoFilaRef.current) return;
@@ -322,16 +322,34 @@ export const CondutorPWA: React.FC = () => {
       // Obtém lote de até 50 pontos para manter a requisição leve
       const pontosPendentes = await telemetriaQueue.obterPontosPendentes(50);
       if (pontosPendentes && pontosPendentes.length > 0) {
-        console.log(`[Sincronizador] Despejando lote de ${pontosPendentes.length} pontos no D1...`);
-        const sucesso = await d1Api.salvarLotePosicoes(pontosPendentes);
+        console.log(`[Sincronizador] Despejando lote de ${pontosPendentes.length} pontos no Supabase...`);
+        const pontosBatch: PontoTelemetriaItem[] = pontosPendentes.map(p => ({
+          sessaoId: p.sessao_id,
+          veiculoId: p.veiculo_id,
+          tenantId: p.tenant_id,
+          latitude: p.latitude,
+          longitude: p.longitude,
+          velocidade: p.velocidade,
+          rpm: p.rpm,
+          ignicao: p.ignicao ? 1 : 0,
+          distanciaPercorridaM: p.distancia_percorrida_m,
+          odometroKm: p.odometro_km,
+          precisaoGps: p.precisao_gps || p.precisao,
+          tensaoBateria: p.tensao_bateria,
+          temperaturaMotor: p.temperatura_motor,
+          rumo: p.rumo,
+          capturadoEm: p.capturado_em
+        }));
+
+        const sucesso = await gravarLoteTelemetriaSupabase(pontosBatch);
         if (sucesso) {
           const idsSincronizados = pontosPendentes.map(p => p.id);
           await telemetriaQueue.deletarPontosSincronizados(idsSincronizados);
-          console.log(`[CondutorPWA] ${pontosPendentes.length} pontos sincronizados com sucesso.`);
+          console.log(`[CondutorPWA] ${pontosPendentes.length} pontos sincronizados com sucesso no Supabase.`);
         }
       }
     } catch (err) {
-      console.warn('[CondutorPWA] Falha temporária ao sincronizar lote no D1:', err);
+      console.warn('[CondutorPWA] Falha temporária ao sincronizar lote no Supabase:', err);
     } finally {
       sincronizandoFilaRef.current = false;
     }
@@ -1104,9 +1122,10 @@ export const CondutorPWA: React.FC = () => {
       }).catch(() => {});
     }, 1500);
 
-    // Timer periódico de 30 segundos para descarregar o buffer de telemetria em batch no Supabase
+    // Timer periódico de 30 segundos para descarregar o buffer de telemetria em batch no Supabase e fila offline
     const batchTimer = setInterval(() => {
       descarregarBufferSupabase().catch(() => {});
+      descarregarFilaOffline().catch(() => {});
     }, 30000);
 
     return () => {
