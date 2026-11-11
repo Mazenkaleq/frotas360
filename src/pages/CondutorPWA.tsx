@@ -29,7 +29,7 @@ import {
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
-import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase } from '../services/telemetriaService';
+import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase, gravarLoteTelemetriaSupabase, PontoTelemetriaItem } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
@@ -213,6 +213,25 @@ export const CondutorPWA: React.FC = () => {
   const emParadaTemporariaModoARef = useRef<boolean>(false);
   const descartePrimeiroGpsAposRetornoRef = useRef<boolean>(false);
 
+  // Fila de buffer em memória para batch insert de alta performance no Supabase (BUILD-220)
+  const bufferPontosSupabaseRef = useRef<PontoTelemetriaItem[]>([]);
+  const isEnviandoBatchSupabaseRef = useRef<boolean>(false);
+
+  const descarregarBufferSupabase = async () => {
+    if (isEnviandoBatchSupabaseRef.current || bufferPontosSupabaseRef.current.length === 0) return;
+    isEnviandoBatchSupabaseRef.current = true;
+    const loteParaEnviar = [...bufferPontosSupabaseRef.current];
+    bufferPontosSupabaseRef.current = [];
+    try {
+      await gravarLoteTelemetriaSupabase(loteParaEnviar);
+    } catch (err) {
+      // Em caso de falha de conexão temporária, recoloca no início da fila para a próxima tentativa
+      bufferPontosSupabaseRef.current = [...loteParaEnviar, ...bufferPontosSupabaseRef.current];
+    } finally {
+      isEnviandoBatchSupabaseRef.current = false;
+    }
+  };
+
   // Notificação Persistente de Foreground / Background Tracking
   const notifPersistenteRef = useRef<any>(null);
   const gerenciarNotificacaoPersistente = async (ativo: boolean, placa?: string) => {
@@ -227,8 +246,8 @@ export const CondutorPWA: React.FC = () => {
           await Notification.requestPermission().catch(() => {});
         }
         if (Notification.permission === 'granted') {
-          const tituloNotif = 'Frotas-360 - Rastreamento Ativo';
-          const corpoNotif = 'Telemetria e rota sendo registradas em tempo real.';
+          const tituloNotif = 'Frotas-360: Monitoramento de Frota Ativo';
+          const corpoNotif = placa ? `Viatura ${placa} em monitoramento contínuo.` : 'Rastreamento GPS contínuo e telemetria operacional.';
           // Exibe ou atualiza notificação persistente via Service Worker ou Notification API
           if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
             const reg = await navigator.serviceWorker.ready;
@@ -704,8 +723,8 @@ export const CondutorPWA: React.FC = () => {
           distanciaMetros = 999; // Primeiro ponto do turno (origem)
         }
 
-        const emMovimentoReal = velKmH >= 3.5 && distanciaMetros >= 15;
-        const statusOperacional = velKmH >= 3.5 ? 'em_transito' : 'parado_ligado';
+        const emMovimentoReal = velKmH >= 3.0 && distanciaMetros >= 10;
+        const statusOperacional = velKmH >= 3.0 ? 'em_transito' : 'parado_ligado';
 
         // Atualiza a viatura ativa na memória da tela
         setVeiculoAtivo(prev => prev ? {
@@ -776,7 +795,7 @@ export const CondutorPWA: React.FC = () => {
         }
 
         // 5. Gravação de Trajeto vs Parada Real:
-        // Só insere novo ponto em historico_posicoes no ponto inicial ou se houve movimento real (vel >= 3.5 km/h e dist >= 15m)
+        // Só insere novo ponto em historico_posicoes no ponto inicial ou se houve movimento real (vel >= 3.0 km/h e dist >= 10m)
         const isPrimeiroPonto = !ultimaPosicaoGravadaRef.current;
         const deveGravarHistorico = isPrimeiroPonto || (emMovimentoReal && precisaoGps <= 50);
 
@@ -901,7 +920,8 @@ export const CondutorPWA: React.FC = () => {
               };
 
               if (deveGravarHistorico || isPrimeiroPonto) {
-                gravarPontoTelemetriaSupabase({
+                // Buffer assíncrono para batch insert de alto desempenho no Supabase (BUILD-220)
+                bufferPontosSupabaseRef.current.push({
                   sessaoId: sessaoAtiva.id,
                   veiculoId: veiculoAtivo.id,
                   tenantId: tenantIdFinal,
@@ -915,8 +935,14 @@ export const CondutorPWA: React.FC = () => {
                   precisaoGps: precisaoGpsSegura,
                   tensaoBateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
                   temperaturaMotor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
-                  rumo: heading || 0
-                }).catch(e => console.warn('[CondutorPWA] Falha ao gravar ponto direto no Supabase:', e));
+                  rumo: heading || 0,
+                  capturadoEm: new Date(agora).toISOString()
+                });
+
+                // Se o buffer atingir 6 pontos ou for o primeiro ponto de partida, dispara envio em lote imediatamente
+                if (bufferPontosSupabaseRef.current.length >= 6 || isPrimeiroPonto) {
+                  descarregarBufferSupabase().catch(() => {});
+                }
               }
 
               const resEnvio = await d1Api.enviarTelemetriaPosicao({
@@ -1063,8 +1089,15 @@ export const CondutorPWA: React.FC = () => {
       }).catch(() => {});
     }, 1500);
 
+    // Timer periódico de 30 segundos para descarregar o buffer de telemetria em batch no Supabase
+    const batchTimer = setInterval(() => {
+      descarregarBufferSupabase().catch(() => {});
+    }, 30000);
+
     return () => {
       clearInterval(heartbeatTimer);
+      clearInterval(batchTimer);
+      descarregarBufferSupabase().catch(() => {});
       if (watchId !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
         navigator.geolocation.clearWatch(watchId);
       }
@@ -1999,6 +2032,11 @@ export const CondutorPWA: React.FC = () => {
         watchIdRef.current = null;
       }
       setVelocidade(0);
+
+      // Descarrega qualquer ponto pendente no buffer antes de fechar a sessão (BUILD-220)
+      try {
+        await descarregarBufferSupabase();
+      } catch (e) {}
 
       // Encerramento Atômico e Síncrono da Sessão em Ambos os Bancos (Supabase e D1)
       try {

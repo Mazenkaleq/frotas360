@@ -214,6 +214,100 @@ export async function gravarPontoTelemetriaSupabase(dados: {
   }
 }
 
+export interface PontoTelemetriaItem {
+  sessaoId?: string | number | null;
+  veiculoId: string | number;
+  tenantId?: string | number | null;
+  latitude: number;
+  longitude: number;
+  velocidade: number;
+  rpm?: number;
+  ignicao: boolean | number;
+  distanciaPercorridaM?: number;
+  odometroKm?: number | null;
+  precisaoGps?: number | null;
+  tensaoBateria?: number | null;
+  temperaturaMotor?: number | null;
+  eventoTipo?: string;
+  rumo?: number;
+  capturadoEm?: string;
+}
+
+/**
+ * Gravação de Lote (Batch) de Pontos de Telemetria no Supabase a cada 30 segundos
+ */
+export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase || !pontos || pontos.length === 0) return false;
+
+  try {
+    const rows = pontos.map(p => {
+      const agoraIso = p.capturadoEm || new Date().toISOString();
+      return {
+        tenant_id: String(p.tenantId || 'tenant-pmcv'),
+        sessao_id: p.sessaoId ? String(p.sessaoId) : null,
+        veiculo_id: String(p.veiculoId),
+        latitude: Number(p.latitude),
+        longitude: Number(p.longitude),
+        velocidade: Number(p.velocidade || 0),
+        rpm: p.rpm !== undefined && p.rpm !== null ? Number(p.rpm) : 0,
+        ignicao: Boolean(p.ignicao),
+        distancia_percorrida_m: p.distanciaPercorridaM !== undefined && p.distanciaPercorridaM !== null ? Number(p.distanciaPercorridaM) : null,
+        odometro_km: p.odometroKm !== undefined && p.odometroKm !== null ? Number(Number(p.odometroKm).toFixed(2)) : null,
+        precisao_gps: p.precisaoGps !== undefined && p.precisaoGps !== null ? Number(p.precisaoGps) : null,
+        tensao_bateria: p.tensaoBateria !== undefined && p.tensaoBateria !== null ? Number(p.tensaoBateria) : null,
+        temperatura_motor: p.temperaturaMotor !== undefined && p.temperaturaMotor !== null ? Number(p.temperaturaMotor) : null,
+        evento_tipo: p.eventoTipo || 'TRACKING_BATCH',
+        capturado_em: agoraIso,
+        criado_em: agoraIso
+      };
+    });
+
+    const { error: insErr } = await supabase
+      .from('historico_posicoes')
+      .insert(rows);
+
+    if (insErr) {
+      console.warn('[SupabaseTelemetria] Erro ao gravar lote no historico_posicoes:', insErr);
+      return false;
+    }
+
+    // Atualiza o snapshot do veículo com o último ponto do lote
+    const ultPonto = pontos[pontos.length - 1];
+    if (ultPonto) {
+      const agoraIso = new Date().toISOString();
+      const ignicaoBool = Boolean(ultPonto.ignicao);
+      const vel = Number(ultPonto.velocidade || 0);
+      const statusOp = vel >= 3.5 ? 'em_transito' : (ignicaoBool ? 'parado_ligado' : 'desligado');
+
+      const updatePayload: Record<string, any> = {
+        ultima_latitude: Number(ultPonto.latitude),
+        ultima_longitude: Number(ultPonto.longitude),
+        ultima_velocidade: vel,
+        ultimo_rumo: Number(ultPonto.rumo || 0),
+        ultima_ignicao: ignicaoBool ? 1 : 0,
+        ultimo_rpm: Number(ultPonto.rpm || 0),
+        status_operacional: statusOp,
+        ultima_atualizacao: agoraIso
+      };
+
+      if (ultPonto.odometroKm !== undefined && ultPonto.odometroKm !== null) {
+        updatePayload.odometro_atual_km = Number(ultPonto.odometroKm);
+        updatePayload.odometro_km = Number(ultPonto.odometroKm);
+      }
+
+      await supabase
+        .from('veiculos')
+        .update(updatePayload)
+        .eq('id', String(ultPonto.veiculoId));
+    }
+
+    return true;
+  } catch (err) {
+    console.error('[SupabaseTelemetria] Falha geral ao gravar lote:', err);
+    return false;
+  }
+}
+
 /**
  * Calcula a distância em metros entre duas coordenadas geográficas via fórmula de Haversine
  */
@@ -453,9 +547,9 @@ class TelemetriaService {
         }
 
         if (Notification.permission === 'granted') {
-          const titulo = 'Frotas-360 • Monitoramento Ativo';
+          const titulo = 'Frotas-360: Monitoramento de Frota Ativo';
           const opcoes: any = {
-            body: 'Trajeto e telemetria da viatura sendo sincronizados.',
+            body: placa ? `Viatura ${placa} em monitoramento contínuo.` : 'Rastreamento GPS contínuo e telemetria operacional.',
             icon: '/pwa-192x192.png',
             badge: '/pwa-192x192.png',
             tag: 'frotas360-foreground-tracking',

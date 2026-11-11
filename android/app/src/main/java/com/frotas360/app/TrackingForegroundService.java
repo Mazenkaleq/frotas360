@@ -51,8 +51,8 @@ public class TrackingForegroundService extends Service {
         );
 
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Frotas-360 • Rastreamento Ativo")
-            .setContentText("Monitoramento contínuo de telemetria e trajeto.")
+            .setContentTitle("Frotas-360: Monitoramento de Frota Ativo")
+            .setContentText("Rastreamento GPS contínuo e telemetria operacional.")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
