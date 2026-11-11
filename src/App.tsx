@@ -20,6 +20,7 @@ import { usePermission } from './hooks/usePermission';
 import { ModuloChave } from './types';
 import { Login } from './pages/Login';
 import { CondutorPWA } from './pages/CondutorPWA';
+import { obdBluetoothService } from './services/obdBluetoothService';
 
 export function useSilentAutoUpdate() {
   useEffect(() => {
@@ -62,6 +63,19 @@ const AppContent: React.FC = () => {
 
   useEffect(() => {
     inicializar();
+
+    // No ambiente móvel/APK ou PWA condutor, dispara reconexão automática e ativa Keep-Alive do OBD2 no boot global
+    const isNativePlatform = typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
+    const isRotaCondutor = typeof window !== 'undefined' && (
+      window.location.pathname.startsWith('/condutor') || 
+      window.location.pathname.startsWith('/motorista') ||
+      isNativePlatform
+    );
+
+    if (isRotaCondutor) {
+      console.log('[App Boot] Disparando inicialização automática e reconexão silenciosa com OBD2 Bluetooth...');
+      obdBluetoothService.tentarReconexaoSilenciosa().catch(() => {});
+    }
   }, []);
 
   // Mapeamento de permissão para garantir que o usuário não fique preso em tela bloqueada

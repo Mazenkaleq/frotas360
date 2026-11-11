@@ -69,6 +69,7 @@ class ObdBluetoothService {
   private desconexaoAgendadaTimer: any = null;
   private ultimoTimestampVelocidade: number = 0;
   private distanciaAcumuladaMetros: number = 0;
+  private keepAliveInterval: any = null;
 
   private telemetria: ObdTelemetria = {
     rpm: 0,
@@ -444,7 +445,7 @@ class ObdBluetoothService {
         const bondedDevices = await BluetoothSerial.list();
         if (!bondedDevices || bondedDevices.length === 0) return false;
 
-        const savedAddress = typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_obd_paired_id') : null;
+        const savedAddress = typeof localStorage !== 'undefined' ? (localStorage.getItem('frotas360_obd_paired_id') || localStorage.getItem('frotas360_obd_mac')) : null;
         const target = bondedDevices.find((d: any) => {
           const nomeUpper = String(d.name || '').toUpperCase();
           return (
@@ -460,6 +461,13 @@ class ObdBluetoothService {
 
         const targetAddress = target.address || target.id;
         console.log('[OBD Auto SPP] Reconectando silenciosamente ao leitor:', target.name, targetAddress);
+
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('frotas360_obd_paired_id', targetAddress);
+            localStorage.setItem('frotas360_obd_mac', targetAddress);
+          }
+        } catch (e) {}
 
         this.telemetria.status = 'conectando';
         this.notify();
@@ -489,6 +497,7 @@ class ObdBluetoothService {
         }
 
         await this.inicializarChipELM();
+        this.iniciarKeepAliveLoop();
         return true;
       } catch (e) {
         console.debug('[OBD Auto SPP] Falha silenciosa na reconexão:', e);
@@ -541,6 +550,7 @@ class ObdBluetoothService {
 
       console.log('[OBD Auto] Reconexão em background concluída com sucesso!');
       await this.inicializarChipELM();
+      this.iniciarKeepAliveLoop();
       return true;
     } catch {
       console.debug('[OBD Auto] Dispositivo fora de alcance ou rádio ocupado.');
@@ -549,6 +559,41 @@ class ObdBluetoothService {
       this.telemetria.status = 'desconectado';
       this.notify();
       return false;
+    }
+  }
+
+  /**
+   * Keep-Alive e Wake Loop para manter o adaptador ELM327 ativo e evitar modo sleep
+   */
+  public iniciarKeepAliveLoop(): void {
+    if (this.keepAliveInterval) {
+      clearInterval(this.keepAliveInterval);
+    }
+
+    this.keepAliveInterval = setInterval(async () => {
+      if (!this.isConnected) return;
+      const tempoInativoMs = Date.now() - this.ultimoPacoteRecebidoTime;
+      // Se não houver resposta há mais de 8 segundos, envia pulso Wake/Ping serial
+      if (tempoInativoMs > 8000 && !this.isPolling) {
+        try {
+          console.log('[OBD Keep-Alive] Enviando sinal de Wake / Keep-Alive ao adaptador...');
+          if (this.modoConexao === 'spp') {
+            await this.enviarComandoSerial('\r\n', 500);
+            await this.enviarComandoSerial('ATRV', 600);
+          } else if (this.modoConexao === 'ble') {
+            await this.enviarComando('ATRV');
+          }
+        } catch (e) {
+          console.debug('[OBD Keep-Alive] Falha ao enviar keep-alive:', e);
+        }
+      }
+    }, 10000);
+  }
+
+  public pararKeepAliveLoop(): void {
+    if (this.keepAliveInterval) {
+      clearInterval(this.keepAliveInterval);
+      this.keepAliveInterval = null;
     }
   }
 
@@ -1165,6 +1210,7 @@ class ObdBluetoothService {
       this.desconexaoAgendadaTimer = null;
     }
     this.tentativasReconexaoLoop = 0;
+    this.pararKeepAliveLoop();
     this.pararLoopLeitura();
 
     if (this.modoConexao === 'spp') {

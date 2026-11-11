@@ -425,14 +425,14 @@ export const CondutorPWA: React.FC = () => {
       }
     });
 
-    // Tentativa autônoma de reconexão Bluetooth transparente (zero toque para o condutor)
+    // Tentativa autônoma e loop contínuo de reconexão Bluetooth transparente (zero toque para o condutor)
     obdBluetoothService.tentarReconexaoSilenciosa().catch(() => {});
     const autoBtInterval = setInterval(() => {
       const state = obdBluetoothService.getTelemetria();
-      if (state.status === 'desconectado') {
+      if (state.status === 'desconectado' || !state.conectado) {
         obdBluetoothService.tentarReconexaoSilenciosa().catch(() => {});
       }
-    }, 15000);
+    }, 10000);
 
     return () => {
       unsubGps();
