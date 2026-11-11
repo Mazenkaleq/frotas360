@@ -75,6 +75,43 @@ const AppContent: React.FC = () => {
     if (isRotaCondutor) {
       console.log('[App Boot] Disparando inicialização automática e reconexão silenciosa com OBD2 Bluetooth...');
       obdBluetoothService.tentarReconexaoSilenciosa().catch(() => {});
+
+      // Solicitação unificada em lote de permissões de hardware no primeiro acesso
+      const solicitarPermissoesHardware = async () => {
+        try {
+          // 1. Permissão de Geolocalização (GPS)
+          if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+            navigator.geolocation.getCurrentPosition(
+              () => console.log('[Permissoes] GPS autorizado com sucesso.'),
+              (err) => console.debug('[Permissoes] GPS status:', err.message),
+              { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+            );
+          }
+
+          // 2. Permissão de Notificações
+          if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+            await Notification.requestPermission().catch(() => {});
+          }
+
+          // 3. Permissão de Câmera / Mídia (QR Code e Leitura Visual)
+          if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+            const cameraJaPedida = localStorage.getItem('frotas360_camera_solicitada');
+            if (!cameraJaPedida) {
+              localStorage.setItem('frotas360_camera_solicitada', 'true');
+              navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+                .then(stream => {
+                  stream.getTracks().forEach(track => track.stop());
+                  console.log('[Permissoes] Câmera autorizada com sucesso.');
+                })
+                .catch(err => console.debug('[Permissoes] Câmera status:', err.message));
+            }
+          }
+        } catch (e) {
+          console.debug('[Permissoes] Solicitação em lote concluída com ressalvas:', e);
+        }
+      };
+
+      solicitarPermissoesHardware();
     }
   }, []);
 
