@@ -131,3 +131,4 @@ export async function processarWatchdogIgnicao(
 export function resetarWatchdogIgnicao(): void {
   idleCounter = 0;
 }
+
