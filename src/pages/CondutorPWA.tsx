@@ -1250,8 +1250,32 @@ export const CondutorPWA: React.FC = () => {
             veiculoAtivo?.id
           ).then(res => {
             if (res.sessaoEncerrada && !encerrandoRef.current) {
-              console.log('[CondutorPWA] WatchdogIgny encerrou sessão nativa no Supabase/SQLite com sucesso.');
+              console.log('[FROTAS 360] Motor desligado detectado. Iniciando limpeza e encerramento de turno...');
               encerrandoRef.current = true;
+
+              // 1. Zera imediatamente os contadores visuais para evitar valores congelados (Acorda Tudo / Dorme Tudo)
+              setVelocidade(0);
+              setDistanciaTotal(0);
+              distanciaTotalRef.current = 0;
+              distanciaGpsMetrosRef.current = 0;
+              distanciaObdMetrosRef.current = 0;
+              setTempoParado(0);
+              setDuracaoTurno('00:00:00');
+              setCoordenadasTrajeto([]);
+              setObdData({
+                rpm: 0,
+                velocidade: 0,
+                temperaturaMotor: 0,
+                tensaoBateria: 0.0,
+                maf: 0,
+                nivelCombustivel: 0,
+                distanciaAcumuladaMetros: 0,
+                status: 'desconectado',
+                conectado: false,
+                dispositivoNome: null,
+                atualizadoEm: new Date().toISOString()
+              });
+
               audioFeedback.tocarFimCorrida();
               gerenciarNotificacaoPersistente(false);
               setToastNotificacao('Corrida encerrada automaticamente por desligamento do motor.');

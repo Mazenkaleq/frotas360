@@ -276,6 +276,17 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
     await this.db.run(query, [fimIso, odometro_final !== undefined ? Number(odometro_final) : null, String(id)]);
   }
 
+  public async atualizarStatusSessao(id: string, status: string = 'encerrado'): Promise<void> {
+    if (!this.isAvailable() || !this.db) return;
+    const fimIso = new Date().toISOString();
+    const query = `
+      UPDATE sessoes_locais 
+      SET status = ?, encerrada_em = ?, sync_status = 'PENDING'
+      WHERE id = ?;
+    `;
+    await this.db.run(query, [status.toUpperCase(), fimIso, String(id)]);
+  }
+
   public async obterSessoesFinalizadasPendentes(): Promise<any[]> {
     if (!this.isAvailable() || !this.db) return [];
     const query = `
