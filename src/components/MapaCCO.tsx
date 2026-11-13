@@ -236,6 +236,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const markersGroupRef = useRef<L.LayerGroup | null>(null);
   const polylineGroupRef = useRef<L.LayerGroup | null>(null);
+  const livePolylineRef = useRef<L.Polyline | null>(null);
   const markersByIdRef = useRef<Map<string, L.Marker>>(new Map());
   const [exibirTrajeto, setExibirTrajeto] = useState<boolean>(false);
   const [mapaPronto, setMapaPronto] = useState<boolean>(false);
@@ -483,6 +484,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
     if (!veiculoSelecionadoId) {
       polyGroup.clearLayers();
+      livePolylineRef.current = null;
       return;
     }
 
@@ -503,6 +505,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
       // Se não houver viatura selecionada ou exibirTrajeto for falso, limpa as linhas imediatamente
       if (!veiculoSelecionadoId || !exibirTrajeto) {
         polylineGroupRef.current.clearLayers();
+        livePolylineRef.current = null;
         return;
       }
 
@@ -555,6 +558,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
         if (!historico || historico.length === 0) {
           polylineGroupRef.current.clearLayers();
+          livePolylineRef.current = null;
           return;
         }
 
@@ -579,6 +583,32 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
               });
             }
           }
+        }
+
+        // Extrai todas as coordenadas sequenciais da sessão ativa
+        const coordenadasDoTrajeto: [number, number][] = historico
+          .map(h => [Number(h.latitude), Number(h.longitude)] as [number, number])
+          .filter(([lat, lng]) => !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0));
+
+        // Ajuste cirúrgico na camada de polylines do Leaflet
+        if (livePolylineRef.current) {
+          // Atualiza apenas os pontos da linha existente com o novo array de coordenadas da sessão ativa
+          livePolylineRef.current.setLatLngs(coordenadasDoTrajeto);
+        } else if (polylineGroupRef.current && coordenadasDoTrajeto.length > 0) {
+          // Cria a linha fininha caso ainda não exista no mapa
+          livePolylineRef.current = L.polyline(coordenadasDoTrajeto, {
+            color: '#3b82f6', // Azul padrão do rastro
+            weight: 3,        // Linha fina conforme o padrão desejado
+            opacity: 0.8,
+            lineCap: 'round',
+            lineJoin: 'round'
+          }).addTo(polylineGroupRef.current);
+        }
+
+        // Se a opção "Seguir Carro" estiver ativa, centraliza suavemente no último ponto
+        if (seguirCamera && mapInstanceRef.current && coordenadasDoTrajeto.length > 0) {
+          const ultimoPonto = coordenadasDoTrajeto[coordenadasDoTrajeto.length - 1];
+          mapInstanceRef.current.panTo(ultimoPonto, { animate: true, duration: 1.0 });
         }
 
         // Processa os pontos através do RouteMatchingService (filtro cinemático + segmentação + OSRM match)
