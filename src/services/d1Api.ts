@@ -3533,13 +3533,32 @@ export class D1ApiClient {
   }
 
   public async excluirMotorista(id: string | number): Promise<boolean> {
-    if (this.isConfigured) {
-      const sql = `DELETE FROM motoristas WHERE id = ?;`;
-      const res = await this.executeD1Http(sql, [id]);
-      if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
+    // 1. Supabase Principal
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const { error: sbError } = await supabase
+          .from('motoristas')
+          .delete()
+          .eq('id', String(id));
+        if (sbError) {
+          console.warn('[D1ApiClient] Aviso ao excluir motorista do Supabase:', sbError);
+        }
+      } catch (err) {
+        console.warn('[D1ApiClient] Erro de rede ao excluir motorista do Supabase:', err);
       }
     }
+
+    // 2. D1 (se configurado, sem quebrar em caso de falha de credenciais)
+    if (this.isConfigured) {
+      try {
+        const sql = `DELETE FROM motoristas WHERE id = ?;`;
+        await this.executeD1Http(sql, [id]);
+      } catch (d1Err) {
+        console.warn('[D1ApiClient] Falha não-bloqueante no D1 para exclusão de motorista:', d1Err);
+      }
+    }
+
+    // 3. Cache Local
     localDb.excluirMotorista(id);
     return true;
   }

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { d1Api } from '../services/d1Api';
+import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 import { Motorista, Usuario, UnidadeDepartamento } from '../types';
 import { CadastrarUsuarioModal } from '../components/CadastrarUsuarioModal';
 import { QRCodeMotoristaModal } from '../components/QRCodeMotoristaModal';
@@ -210,14 +211,36 @@ export const Pessoas: React.FC = () => {
     if (!motExcluindo) return;
     try {
       setExcluindo(true);
-      await storeExcluirMotorista(motExcluindo.id);
-      await carregarDados();
-      setSucesso(`Condutor "${motExcluindo.nome}" excluído com sucesso do Cloudflare D1!`);
+
+      // Exclusão prioritária no Supabase
+      if (isSupabaseConfigured && supabase) {
+        const { error: sbError } = await supabase
+          .from('motoristas')
+          .delete()
+          .eq('id', motExcluindo.id);
+
+        if (sbError) {
+          console.error('[Pessoas] Erro ao excluir motorista do Supabase:', sbError);
+          throw new Error(sbError.message || 'Falha ao excluir no Supabase');
+        }
+      }
+
+      // Atualiza também via store/local para consistência de cache
+      try {
+        await storeExcluirMotorista(motExcluindo.id);
+      } catch (localErr) {
+        console.warn('[Pessoas] Alerta secundário na sincronização local/D1 pós-exclusão Supabase:', localErr);
+      }
+
+      // Atualização imediata do estado da UI para sumir instantaneamente da tela
+      setMotoristas(prev => prev.filter(m => String(m.id) !== String(motExcluindo.id)));
+      
+      setSucesso(`Condutor "${motExcluindo.nome}" excluído com sucesso do Supabase!`);
       setMotExcluindo(null);
       setTimeout(() => setSucesso(null), 4000);
     } catch (err: any) {
       console.error('Erro ao excluir motorista:', err);
-      setErro(`Falha ao excluir condutor no Cloudflare D1: ${err.message || 'Erro inesperado'}`);
+      setErro(`Falha ao excluir condutor no Supabase: ${err.message || 'Erro inesperado'}`);
     } finally {
       setExcluindo(false);
     }
@@ -988,7 +1011,7 @@ export const Pessoas: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-bold text-white">Confirmar Exclusão</h3>
-                <p className="text-xs text-slate-400">Esta ação executará um DELETE no Cloudflare D1</p>
+                <p className="text-xs text-slate-400">Esta ação executará um DELETE no Supabase</p>
               </div>
             </div>
 
@@ -1011,7 +1034,7 @@ export const Pessoas: React.FC = () => {
                 disabled={excluindo}
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-lg shadow-rose-900/30 transition-all cursor-pointer"
               >
-                {excluindo ? 'Excluindo...' : 'Sim, Excluir no D1'}
+                {excluindo ? 'Excluindo...' : 'Sim, Excluir no Supabase'}
               </button>
             </div>
           </div>

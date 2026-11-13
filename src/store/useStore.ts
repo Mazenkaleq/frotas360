@@ -627,7 +627,9 @@ export const useStore = create<AppState>((set, get) => ({
       await d1Api.excluirMotorista(id);
       const tid = get().tenantAtivoId || get().tenantAtual?.id;
       const motoristas = await d1Api.getMotoristas(tid);
-      set({ motoristas: motoristas || [] });
+      set({ 
+        motoristas: (motoristas || []).filter(m => String(m.id) !== String(id)) 
+      });
       return true;
     } catch (e) {
       console.error('[useStore] Erro ao excluir motorista:', e);
