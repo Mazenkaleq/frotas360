@@ -622,7 +622,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
             <ClusterAnalogico
               rpm={temSinalObdReal && estaAtivoOuEmTransito ? Number(veiculo.ultimo_rpm || 0) : 0}
               temperatura={temSinalObdReal && estaAtivoOuEmTransito ? Number(veiculo.ultima_temperatura_motor || 0) : 0}
-              nivelCombustivel={veiculo.ultimo_nivel_combustivel ?? telemetria.nivel_tanque_pct}
+              nivelCombustivel={temSinalObdReal && estaAtivoOuEmTransito ? (veiculo.ultimo_nivel_combustivel ?? telemetria.nivel_tanque_pct) : null}
               ignicaoLigada={Boolean(veiculo.ultima_ignicao === 1 && estaAtivoOuEmTransito && temSinalObdReal)}
               tamanho="sm"
             />

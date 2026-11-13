@@ -51,12 +51,13 @@ export const ClusterAnalogico: React.FC<ClusterAnalogicoProps> = ({
 
   // Nível de combustível (0% a 100%)
   // Mantém indicação se houver dado persistido válido; caso contrário, repousa no batente base 'E'
-  const temCombValido = nivelCombustivel !== null && nivelCombustivel !== undefined && Number(nivelCombustivel) >= 0;
+  const temCombValido = ativo && nivelCombustivel !== null && nivelCombustivel !== undefined && Number(nivelCombustivel) >= 0;
   const combValor = temCombValido ? Number(nivelCombustivel) : 0;
   const combClamped = Math.max(0, Math.min(100, combValor));
   const combPct = temCombValido ? combClamped / 100 : 0;
   // Mostrador direito: E (embaixo, +145°) até F (em cima, +35°) -> 110° de curso
-  const combAngulo = 145 - combPct * 110;
+  // Quando offline ou desligado, o ponteiro de combustível repousa estritamente no batente E (145°)
+  const combAngulo = temCombValido ? (145 - combPct * 110) : 145;
 
   // Escala de marcas do tacômetro (0 a 80, de 10 em 10 => 0, 10, 20, 30, 40, 50, 60, 70, 80)
   const marcasRpm = [0, 10, 20, 30, 40, 50, 60, 70, 80];
