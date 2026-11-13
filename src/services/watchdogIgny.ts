@@ -36,7 +36,18 @@ export async function processarWatchdogIgnicao(
       const sessaoIdStr = String(sessaoAtivaId);
 
       try {
-        // 1. Atualiza o Supabase atomicamente
+        // 1. Persistência Offline-First Imediata no SQLite Nativo Local
+        // Grava ANTES de qualquer chamada de rede para blindar contra perda de sinal Bluetooth/4G
+        if (sqliteStorage.isAvailable()) {
+          try {
+            await sqliteStorage.encerrarSessaoLocal(sessaoIdStr, timestampFim);
+            console.log('[SQLite] Encerramento de sessão persistido com sucesso no banco local.');
+          } catch (sqlErr) {
+            console.warn('[ERRO SQLITE] Falha ao gravar encerramento local:', sqlErr);
+          }
+        }
+
+        // 2. Atualiza o Supabase atomicamente
         const client = supabaseClient || (isSupabaseConfigured ? supabase : null);
         let errorSb = null;
 
@@ -74,15 +85,12 @@ export async function processarWatchdogIgnicao(
           }
         }
 
-        // 2. Persistência e encerramento atômico na base local SQLite
-        if (sqliteStorage.isAvailable()) {
+        // 3. Marca como sincronizado no SQLite caso o envio ao Supabase tenha ocorrido com sucesso
+        if (!errorSb && sqliteStorage.isAvailable()) {
           try {
-            await sqliteStorage.encerrarSessaoLocal(sessaoIdStr, timestampFim);
-            if (typeof navigator !== 'undefined' && navigator.onLine) {
-              await sqliteStorage.marcarSessaoSincronizada(sessaoIdStr);
-            }
-          } catch (sqlErr) {
-            console.warn('[WATCHDOG] Erro local no SQLite (não-bloqueante):', sqlErr);
+            await sqliteStorage.marcarSessaoSincronizada(sessaoIdStr);
+          } catch (syncErr) {
+            console.warn('[WATCHDOG] Falha ao marcar sincronizado no SQLite:', syncErr);
           }
         }
 
