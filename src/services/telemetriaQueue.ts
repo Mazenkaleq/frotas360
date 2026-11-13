@@ -1,5 +1,6 @@
 import { PontoOfflineFila } from '../types';
 import { gravarLoteTelemetriaSupabase, PontoTelemetriaItem } from './telemetriaService';
+import { sqliteStorage } from './sqliteStorageService';
 
 const DB_NAME = 'frotas360_telemetria_db';
 const DB_VERSION = 1;
@@ -7,12 +8,13 @@ const STORE_NAME = 'fila_posicoes';
 
 export class TelemetriaQueueService {
   private static instance: TelemetriaQueueService;
-  private dbPromise: Promise<IDBDatabase>;
+  private dbPromise: Promise<IDBDatabase> | null = null;
   private sincronizando: boolean = false;
   private syncInterval: any = null;
+  private migracaoConcluida: boolean = false;
 
   private constructor() {
-    this.dbPromise = this.initDB();
+    this.init();
     this.iniciarSincronizadorBackground();
   }
 
@@ -23,9 +25,26 @@ export class TelemetriaQueueService {
     return TelemetriaQueueService.instance;
   }
 
-  private initDB(): Promise<IDBDatabase> {
+  private async init(): Promise<void> {
+    try {
+      // 1. Inicializa SQLite Nativo (se estiver em plataforma Android)
+      await sqliteStorage.init();
+
+      // 2. Prepara IndexedDB como fallback e fonte para migração idempotente
+      this.dbPromise = this.initIndexedDB();
+
+      // 3. Executa migração idempotente de pontos não sincronizados do IndexedDB -> SQLite
+      if (sqliteStorage.isAvailable()) {
+        await this.migrarIndexedDbParaSqlite();
+      }
+    } catch (err) {
+      console.warn('[TelemetriaQueue] Inicialização da camada de armazenamento:', err);
+    }
+  }
+
+  private initIndexedDB(): Promise<IDBDatabase> {
     if (typeof window === 'undefined' || !('indexedDB' in window)) {
-      return Promise.reject(new Error('IndexedDB não suportado neste ambiente.'));
+      return Promise.reject(new Error('IndexedDB não suportado'));
     }
 
     return new Promise((resolve, reject) => {
@@ -34,31 +53,65 @@ export class TelemetriaQueueService {
       request.onupgradeneeded = (event) => {
         const db = (event.target as IDBOpenDBRequest).result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
-          // Cria store com chave primária 'id'
           db.createObjectStore(STORE_NAME, { keyPath: 'id' });
         }
       };
 
-      request.onsuccess = () => {
-        resolve(request.result);
-      };
-
-      request.onerror = () => {
-        reject(request.error);
-      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
     });
   }
 
   /**
-   * Adiciona um ou mais pontos à fila local do IndexedDB com sync_status: 'pendente'
+   * Migração Segura e Idempotente: Transporta itens do IndexedDB para o SQLite nativo
+   */
+  private async migrarIndexedDbParaSqlite(): Promise<void> {
+    if (this.migracaoConcluida || !this.dbPromise || !sqliteStorage.isAvailable()) return;
+
+    try {
+      const db = await this.dbPromise;
+      const pontosIndexedDb: PontoOfflineFila[] = await new Promise((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => resolve([]);
+      });
+
+      if (pontosIndexedDb && pontosIndexedDb.length > 0) {
+        console.log(`[TelemetriaQueue] Migrando ${pontosIndexedDb.length} pontos pendentes do IndexedDB para o SQLite nativo...`);
+        for (const ponto of pontosIndexedDb) {
+          await sqliteStorage.enfileirarPonto(ponto);
+        }
+        console.log('[TelemetriaQueue] Migração para SQLite concluída com sucesso.');
+      }
+      this.migracaoConcluida = true;
+    } catch (migracaoErr) {
+      console.warn('[TelemetriaQueue] Erro não-bloqueante na migração IndexedDB -> SQLite:', migracaoErr);
+    }
+  }
+
+  /**
+   * Adiciona um ou mais pontos à fila local (SQLite se disponível, ou IndexedDB como fallback)
    */
   public async enfileirarPonto(ponto: PontoOfflineFila): Promise<void> {
-    try {
-      const pontoComStatus: PontoOfflineFila = {
-        ...ponto,
-        sync_status: ponto.sync_status || 'pendente'
-      };
+    const pontoComStatus: PontoOfflineFila = {
+      ...ponto,
+      sync_status: ponto.sync_status || 'pendente'
+    };
 
+    if (sqliteStorage.isAvailable()) {
+      try {
+        await sqliteStorage.enfileirarPonto(pontoComStatus);
+        return;
+      } catch (err) {
+        console.warn('[TelemetriaQueue] Falha no SQLite nativo. Gravando via IndexedDB fallback:', err);
+      }
+    }
+
+    // Fallback seguro via IndexedDB
+    try {
+      if (!this.dbPromise) this.dbPromise = this.initIndexedDB();
       const db = await this.dbPromise;
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -68,7 +121,7 @@ export class TelemetriaQueueService {
         tx.onerror = () => reject(tx.error);
       });
     } catch (err) {
-      console.warn('[TelemetriaQueue] Falha ao enfileirar ponto no IndexedDB:', err);
+      console.warn('[TelemetriaQueue] Falha ao enfileirar ponto no IndexedDB fallback:', err);
     }
   }
 
@@ -76,7 +129,20 @@ export class TelemetriaQueueService {
    * Obtém os pontos pendentes da fila (ordenados por captura)
    */
   public async obterPontosPendentes(limite: number = 50): Promise<PontoOfflineFila[]> {
+    if (sqliteStorage.isAvailable()) {
+      try {
+        const pontosSqlite = await sqliteStorage.obterPontosPendentes(limite);
+        if (pontosSqlite && pontosSqlite.length > 0) {
+          return pontosSqlite;
+        }
+      } catch (err) {
+        console.warn('[TelemetriaQueue] Erro ao ler pendentes do SQLite:', err);
+      }
+    }
+
+    // Fallback IndexedDB
     try {
+      if (!this.dbPromise) this.dbPromise = this.initIndexedDB();
       const db = await this.dbPromise;
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
@@ -84,7 +150,6 @@ export class TelemetriaQueueService {
         const request = store.getAll(undefined, limite);
         request.onsuccess = () => {
           const resultado: PontoOfflineFila[] = request.result || [];
-          // Ordenação estritamente cronológica
           resultado.sort((a, b) => new Date(a.capturado_em).getTime() - new Date(b.capturado_em).getTime());
           resolve(resultado);
         };
@@ -101,14 +166,30 @@ export class TelemetriaQueueService {
    */
   public async deletarPontosSincronizados(ids: (number | string)[]): Promise<void> {
     if (!ids || ids.length === 0) return;
-    const db = await this.dbPromise;
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      ids.forEach(id => store.delete(id));
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+
+    if (sqliteStorage.isAvailable()) {
+      try {
+        await sqliteStorage.deletarPontosSincronizados(ids);
+      } catch (err) {
+        console.warn('[TelemetriaQueue] Falha ao deletar pontos do SQLite:', err);
+      }
+    }
+
+    // Deleta também no IndexedDB para manter consistência absoluta
+    try {
+      if (this.dbPromise) {
+        const db = await this.dbPromise;
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          const store = tx.objectStore(STORE_NAME);
+          ids.forEach(id => store.delete(id));
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      }
+    } catch (idbErr) {
+      // Ignora erro se já sincronizado
+    }
   }
 
   /**
@@ -122,6 +203,13 @@ export class TelemetriaQueueService {
       this.sincronizando = true;
       const pendentes = await this.obterPontosPendentes(50);
       if (!pendentes || pendentes.length === 0) return false;
+
+      const ids = pendentes.map(p => p.id);
+
+      // Marca como em processo de envio no SQLite
+      if (sqliteStorage.isAvailable()) {
+        await sqliteStorage.marcarComoSincronizando(ids);
+      }
 
       const pontosBatch: PontoTelemetriaItem[] = pendentes.map(p => ({
         sessaoId: p.sessao_id,
@@ -143,13 +231,17 @@ export class TelemetriaQueueService {
 
       const sucesso = await gravarLoteTelemetriaSupabase(pontosBatch);
       if (sucesso) {
-        const ids = pendentes.map(p => p.id);
+        // Regra de retenção: remove itens confirmados para liberar espaço
         await this.deletarPontosSincronizados(ids);
-        console.log(`[TelemetriaQueue] ${pendentes.length} pontos sincronizados com o Supabase com sucesso.`);
+        console.log(`[TelemetriaQueue] ${pendentes.length} pontos offline sincronizados e purgados com sucesso.`);
         return true;
+      } else {
+        if (sqliteStorage.isAvailable()) {
+          await sqliteStorage.marcarComoErro(ids, 'Falha no endpoint Supabase');
+        }
+        return false;
       }
-      return false;
-    } catch (e) {
+    } catch (e: any) {
       console.warn('[TelemetriaQueue] Falha temporária na sincronização:', e);
       return false;
     } finally {
@@ -176,22 +268,38 @@ export class TelemetriaQueueService {
   }
 
   /**
-   * Método para zerar a base ao liberar o veículo
+   * Limpa fila total
    */
   public async limparTodaFila(): Promise<void> {
-    const db = await this.dbPromise;
-    return new Promise((resolve) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).clear();
-      tx.oncomplete = () => resolve();
-    });
+    if (sqliteStorage.isAvailable()) {
+      await sqliteStorage.limparTodaFila();
+    }
+    if (this.dbPromise) {
+      try {
+        const db = await this.dbPromise;
+        await new Promise<void>((resolve) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          tx.objectStore(STORE_NAME).clear();
+          tx.oncomplete = () => resolve();
+        });
+      } catch (e) {}
+    }
   }
 
   /**
    * Retorna a quantidade de itens na fila
    */
   public async contarPontosPendentes(): Promise<number> {
+    if (sqliteStorage.isAvailable()) {
+      try {
+        return await sqliteStorage.contarPontosPendentes();
+      } catch (err) {
+        // Fallback para IndexedDB
+      }
+    }
+
     try {
+      if (!this.dbPromise) this.dbPromise = this.initIndexedDB();
       const db = await this.dbPromise;
       return new Promise((resolve) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
