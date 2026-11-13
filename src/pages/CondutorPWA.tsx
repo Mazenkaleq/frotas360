@@ -1212,46 +1212,48 @@ export const CondutorPWA: React.FC = () => {
         const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
         const emSegundoPlano = typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
-        // RPM real: em segundo plano (tela bloqueada), a WebView/Bluetooth pode sofrer throttling transitório.
-        // Tolerância em foreground: 2.5s; tolerância em background (tela bloqueada): 10s para evitar encerramento espúrio.
-        const limiteSemRespostaMs = emSegundoPlano ? 10000 : 2500;
+        // RPM e Velocidade estritos do ELM327 / GPS
+        // Em segundo plano, tolera até 15s de silêncio transitório do Bluetooth
+        const limiteSemRespostaMs = emSegundoPlano ? 15000 : 4000;
         const rpmReal = tempoSemRespostaObdMs > limiteSemRespostaMs ? 0 : Number(telemetriaAoVivo.rpm || obdData.rpm || 0);
-        
-        // Tensão real do alternador/bateria
-        const tensaoReal = Number(telemetriaAoVivo.tensaoBateria || obdData.tensaoBateria || 0);
 
-        // Velocidade atual do veículo
-        const velAtualNum = Number(velocidade || 0);
-        const veiculoParadoOuRuidoGps = velAtualNum < 2.0;
+        // Velocidade atual do veículo (combinação OBD2 e GPS para zero falso positivo)
+        const velObd = Number(telemetriaAoVivo.velocidade || obdData.velocidade || 0);
+        const velGps = Number(velocidade || 0);
+        const velAtualNum = Math.max(velObd, velGps);
+
+        // Critério estrito de parada absoluta: velocidade residual < 1.0 km/h (despreza ruído de GPS)
+        const veiculoParadoEstrito = velAtualNum < 1.0;
 
         // Status de conectividade OBD
         const obdDesconectado = !obdBluetoothService.isConnectedDevice() && telemetriaAoVivo.status !== 'conectado_bluetooth';
-        const motorComprovadamenteLigado = rpmReal >= 400;
-        const alternadorInativo = tensaoReal > 0 && tensaoReal <= 12.5;
+        const motorComprovadamenteLigado = rpmReal >= 300;
 
         // DISTINÇÃO CRÍTICA: Perda de conexão / zona de sombra vs Motor Efetivamente Desligado
         // A perda de conectividade com a internet/Supabase (navigator.onLine === false ou zona cega)
-        // NUNCA deve acionar o encerramento da corrida. O app continua acumulando pontos no IndexedDB.
+        // NUNCA deve acionar o encerramento da corrida. O app continua acumulando pontos no SQLite/IndexedDB.
         const estaSemConexaoInternet = typeof navigator !== 'undefined' && !navigator.onLine;
 
-        // Se o veículo estiver em deslocamento (>= 2.5 km/h) ou com RPM > 0, o motor NUNCA é considerado desligado,
-        // mesmo que haja ruído temporário na conexão Bluetooth ou ausência de sinal de internet.
-        const emDeslocamentoReal = velAtualNum >= 2.5;
-        const tempoCorteDesconexaoMs = emSegundoPlano ? 15000 : 5000;
+        // Se o veículo estiver em deslocamento (>= 2.0 km/h) ou com RPM > 0, o motor NUNCA é considerado desligado,
+        // garantindo que métricas de odômetro e consumo continuem acumulando perfeitamente.
+        const emDeslocamentoReal = velAtualNum >= 2.0;
 
-        // Watchdog refinado: exige ciclos consistentes de confirmação de RPM zerado
-        if (rpmReal === 0 && veiculoParadoOuRuidoGps) {
+        // Watchdog estrito baseado UNICAMENTE em RPM = 0 e Velocidade = 0:
+        // Exige 5 leituras consecutivas (5 segundos contínuos) com RPM zero e parado
+        if (rpmReal === 0 && veiculoParadoEstrito) {
           ciclosRpmZeroConsecutivosRef.current += 1;
         } else {
           ciclosRpmZeroConsecutivosRef.current = 0;
         }
 
-        // Exige pelo menos 3 ciclos consecutivos de watchdog a cada segundo para confirmar corte real de ignição
-        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 3;
+        // 5 ciclos consecutivos confirmam que o veículo está estacionado com a chave/motor desligado
+        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 5;
 
-        const motorDesligado = !emDeslocamentoReal && veiculoParadoOuRuidoGps && !motorComprovadamenteLigado && (
-          obdDesconectado || (corteIgnicaoConfirmado && (rpmReal === 0 || alternadorInativo)) ||
-          tempoSemRespostaObdMs > tempoCorteDesconexaoMs
+        // O motor é considerado desligado se o corte foi confirmado por 5 ciclos com RPM=0 e Vel=0,
+        // ou se houve desconexão definitiva comprovada do OBD com veículo parado.
+        const motorDesligado = !emDeslocamentoReal && veiculoParadoEstrito && !motorComprovadamenteLigado && (
+          (corteIgnicaoConfirmado && rpmReal === 0) ||
+          (obdDesconectado && tempoSemRespostaObdMs > (emSegundoPlano ? 20000 : 8000))
         );
 
         // Se estiver offline/sem internet mas com sessão ativa, garante que o timer de corte NÃO dispare
@@ -1259,7 +1261,7 @@ export const CondutorPWA: React.FC = () => {
           inicioCorteIgnicaoRef.current = null;
         }
 
-        // Se estiver em segundo plano, não encerra por silêncio passageiro de comunicação
+        // Se estiver em segundo plano e com comunicação recente, não interrompe a sessão
         if (emSegundoPlano && tempoSemRespostaObdMs < 15000) {
           inicioCorteIgnicaoRef.current = null;
         }
