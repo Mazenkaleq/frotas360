@@ -657,26 +657,26 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
           }
         });
 
-        // Marcador verde [🟢 Ponto de Partida] no primeiro ponto e vermelho [🔴 Ponto de Chegada] no último
+        // Marcadores minimalistas: Verde Esmeralda (#10B981) no início e Vermelho (#EF4444) no fim
         if (primeiroPonto) {
           L.circleMarker(primeiroPonto, {
-            radius: 7,
-            color: '#ffffff',
-            fillColor: '#10b981',
+            radius: 6,
+            color: '#FFFFFF',
+            fillColor: '#10B981',
             fillOpacity: 1,
-            weight: 2.5
-          }).bindTooltip('🟢 Ponto de Partida', { permanent: false, direction: 'top' })
+            weight: 2
+          }).bindPopup('Início da Corrida')
             .addTo(polylineGroupRef.current);
         }
 
         if (ultimoPonto && totalPontosValidos > 1 && (primeiroPonto![0] !== ultimoPonto[0] || primeiroPonto![1] !== ultimoPonto[1])) {
           L.circleMarker(ultimoPonto, {
-            radius: 7,
-            color: '#ffffff',
-            fillColor: '#ef4444',
+            radius: 6,
+            color: '#FFFFFF',
+            fillColor: '#EF4444',
             fillOpacity: 1,
-            weight: 2.5
-          }).bindTooltip('🔴 Ponto de Chegada', { permanent: false, direction: 'top' })
+            weight: 2
+          }).bindPopup('Fim da Corrida')
             .addTo(polylineGroupRef.current);
         }
       } catch (err) {

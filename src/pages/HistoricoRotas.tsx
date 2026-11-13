@@ -401,11 +401,22 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
       L.polyline(coords, { color: '#0369a1', weight: 4, opacity: 0.95 }).addTo(map);
     }
     if (coords.length >= 1) {
-      const iconeInicio = getIconeStatusDossie('INÍCIO', '#10b981');
-      if (iconeInicio) L.marker(coords[0], { icon: iconeInicio }).addTo(map);
+      L.circleMarker(coords[0], {
+        radius: 6,
+        color: '#FFFFFF',
+        fillColor: '#10B981',
+        weight: 2,
+        fillOpacity: 1
+      }).bindPopup('Início da Corrida').addTo(map);
+
       if (coords.length >= 2) {
-        const iconeFim = getIconeStatusDossie('FINALIZADO', '#ef4444');
-        if (iconeFim) L.marker(coords[coords.length - 1], { icon: iconeFim }).addTo(map);
+        L.circleMarker(coords[coords.length - 1], {
+          radius: 6,
+          color: '#FFFFFF',
+          fillColor: '#EF4444',
+          weight: 2,
+          fillOpacity: 1
+        }).bindPopup('Fim da Corrida').addTo(map);
       }
     }
     dia.paradas
@@ -1415,35 +1426,39 @@ const HistoricoRotas: React.FC = () => {
           const rotuloInicio = temMultiplasSessoes ? `INÍCIO ${sIdx + 1}` : 'INÍCIO';
           const rotuloFim = temMultiplasSessoes ? `FINALIZADO ${sIdx + 1}` : 'FINALIZADO';
 
-          // Marcador de Início da Corrida
-          const iconInicio = getIconeStatus(rotuloInicio, '#10b981');
+          // Marcador de Início da Corrida (Bolinha minimalista verde)
           const horaIniLocal = formatarDataHoraLocal(pInicio.data_hora_gps || pInicio.data_hora);
 
-          const mInicio = L.marker([Number(pInicio.latitude), Number(pInicio.longitude)], {
-            icon: iconInicio,
-            title: `🟢 Início Corrida ${sIdx + 1}`
+          const mInicio = L.circleMarker([Number(pInicio.latitude), Number(pInicio.longitude)], {
+            radius: 6,
+            color: '#FFFFFF',
+            fillColor: '#10B981',
+            weight: 2,
+            fillOpacity: 1
           });
           mInicio.bindPopup(`
             <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
-              <strong style="color: #059669; font-size: 13px;">🟢 Início (Corrida ${sIdx + 1})</strong><br/>
+              <strong style="color: #059669; font-size: 13px;">🟢 Início da Corrida ${temMultiplasSessoes ? `(${sIdx + 1})` : ''}</strong><br/>
               <b>Data/Hora:</b> ${horaIniLocal.dataFormatada} ${horaIniLocal.horaFormatada}<br/>
               <b>Velocidade:</b> ${pInicio.velocidade || 0} km/h
             </div>
           `);
           mInicio.addTo(routeLayerGroup);
 
-          // Marcador de Finalizado da Corrida
+          // Marcador de Finalizado da Corrida (Bolinha minimalista vermelha)
           if (pontosSessao.length > 1) {
-            const iconFim = getIconeStatus(rotuloFim, '#ef4444');
             const horaFimLocal = formatarDataHoraLocal(pFim.data_hora_gps || pFim.data_hora);
 
-            const mFim = L.marker([Number(pFim.latitude), Number(pFim.longitude)], {
-              icon: iconFim,
-              title: `🔴 Finalizado Corrida ${sIdx + 1}`
+            const mFim = L.circleMarker([Number(pFim.latitude), Number(pFim.longitude)], {
+              radius: 6,
+              color: '#FFFFFF',
+              fillColor: '#EF4444',
+              weight: 2,
+              fillOpacity: 1
             });
             mFim.bindPopup(`
               <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
-                <strong style="color: #dc2626; font-size: 13px;">🔴 Finalizado (Corrida ${sIdx + 1})</strong><br/>
+                <strong style="color: #dc2626; font-size: 13px;">🔴 Fim da Corrida ${temMultiplasSessoes ? `(${sIdx + 1})` : ''}</strong><br/>
                 <b>Data/Hora:</b> ${horaFimLocal.dataFormatada} ${horaFimLocal.horaFormatada}<br/>
                 <b>Velocidade:</b> ${pFim.velocidade || 0} km/h
               </div>
@@ -1514,16 +1529,22 @@ const HistoricoRotas: React.FC = () => {
 
           L.polyline(coordsRender, { color: '#0284c7', weight: 5, opacity: 0.9, lineCap: 'round', lineJoin: 'round' }).addTo(routeLayerGroup);
 
-          const getIconeStatus = (texto: string, cor: string) => L.divIcon({
-            className: 'marker-badge-trajeto',
-            html: `<div style="background:${cor};color:#fff;padding:4px 10px;border-radius:9999px;border:2px solid #fff;font-weight:800;font-size:11px;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);text-transform:uppercase;">${texto}</div>`,
-            iconSize: [80, 26],
-            iconAnchor: [40, 13]
-          });
+          L.circleMarker(coordsBrutas[0], {
+            radius: 6,
+            color: '#FFFFFF',
+            fillColor: '#10B981',
+            weight: 2,
+            fillOpacity: 1
+          }).bindPopup('Início da Corrida').addTo(routeLayerGroup);
 
-          L.marker(coordsBrutas[0], { icon: getIconeStatus('INÍCIO', '#10b981') }).addTo(routeLayerGroup);
           if (coordsBrutas.length > 1) {
-            L.marker(coordsBrutas[coordsBrutas.length - 1], { icon: getIconeStatus('FINALIZADO', '#ef4444') }).addTo(routeLayerGroup);
+            L.circleMarker(coordsBrutas[coordsBrutas.length - 1], {
+              radius: 6,
+              color: '#FFFFFF',
+              fillColor: '#EF4444',
+              weight: 2,
+              fillOpacity: 1
+            }).bindPopup('Fim da Corrida').addTo(routeLayerGroup);
           }
 
           map.fitBounds(L.latLngBounds(coordsBrutas), { padding: [50, 50], maxZoom: 16 });
