@@ -14,6 +14,9 @@ export interface ISqliteStorageService {
   deletarPontosSincronizados(ids: (string | number)[]): Promise<void>;
   contarPontosPendentes(): Promise<number>;
   limparTodaFila(): Promise<void>;
+  salvarSessaoLocal(sessao: { id: string; veiculo_id: string | number; motorista_id: string | number; tenant_id: string | number; iniciada_em: string; odometro_inicial?: number }): Promise<void>;
+  encerrarSessaoLocal(id: string, encerrada_em?: string, odometro_final?: number): Promise<void>;
+  obterSessaoAtivaLocal(): Promise<any | null>;
 }
 
 class SqliteStorageServiceImpl implements ISqliteStorageService {
@@ -241,6 +244,50 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
   public async limparTodaFila(): Promise<void> {
     if (!this.isAvailable() || !this.db) return;
     await this.db.execute(`DELETE FROM telemetria_queue;`);
+  }
+
+  public async salvarSessaoLocal(sessao: { id: string; veiculo_id: string | number; motorista_id: string | number; tenant_id: string | number; iniciada_em: string; odometro_inicial?: number }): Promise<void> {
+    if (!this.isAvailable() || !this.db) return;
+    const query = `
+      INSERT OR REPLACE INTO sessoes_locais (
+        id, veiculo_id, motorista_id, tenant_id, iniciada_em, odometro_inicial, status, sync_status
+      ) VALUES (?, ?, ?, ?, ?, ?, 'EM_ANDAMENTO', 'PENDING');
+    `;
+    await this.db.run(query, [
+      String(sessao.id),
+      String(sessao.veiculo_id),
+      String(sessao.motorista_id),
+      String(sessao.tenant_id),
+      sessao.iniciada_em,
+      Number(sessao.odometro_inicial || 0)
+    ]);
+  }
+
+  public async encerrarSessaoLocal(id: string, encerrada_em?: string, odometro_final?: number): Promise<void> {
+    if (!this.isAvailable() || !this.db) return;
+    const fimIso = encerrada_em || new Date().toISOString();
+    const query = `
+      UPDATE sessoes_locais 
+      SET status = 'FINALIZADA', encerrada_em = ?, odometro_final = ?, sync_status = 'PENDING'
+      WHERE id = ?;
+    `;
+    await this.db.run(query, [fimIso, odometro_final !== undefined ? Number(odometro_final) : null, String(id)]);
+  }
+
+  public async obterSessaoAtivaLocal(): Promise<any | null> {
+    if (!this.isAvailable() || !this.db) return null;
+    const query = `
+      SELECT id, veiculo_id, motorista_id, tenant_id, iniciada_em, odometro_inicial, status, sync_status
+      FROM sessoes_locais
+      WHERE status = 'EM_ANDAMENTO'
+      ORDER BY iniciada_em DESC
+      LIMIT 1;
+    `;
+    const res = await this.db.query(query);
+    if (res.values && res.values.length > 0) {
+      return res.values[0];
+    }
+    return null;
   }
 }
 

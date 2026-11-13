@@ -31,6 +31,7 @@ import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../ser
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
 import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase, gravarLoteTelemetriaSupabase, PontoTelemetriaItem } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
+import { sqliteStorage } from '../services/sqliteStorageService';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
 import { Motorista, Veiculo, SessaoViatura, PontoOfflineFila, STATUS_ROTULOS } from '../types';
@@ -207,6 +208,7 @@ export const CondutorPWA: React.FC = () => {
   // Monitoramento autônomo de repouso prolongado, corte de ignição e inatividade (Watchdog Auto-Stop)
   const inicioRepousoRef = useRef<number | null>(null);
   const inicioCorteIgnicaoRef = useRef<number | null>(null);
+  const ciclosRpmZeroConsecutivosRef = useRef<number>(0);
   const inicioInatividadeParadoRef = useRef<number | null>(null);
   const ultimaPosicaoWatchdogRef = useRef<{ lat: number; lng: number } | null>(null);
   const encerrandoRef = useRef<boolean>(false);
@@ -1235,10 +1237,20 @@ export const CondutorPWA: React.FC = () => {
         // Se o veículo estiver em deslocamento (>= 2.5 km/h) ou com RPM > 0, o motor NUNCA é considerado desligado,
         // mesmo que haja ruído temporário na conexão Bluetooth ou ausência de sinal de internet.
         const emDeslocamentoReal = velAtualNum >= 2.5;
-        const tempoCorteDesconexaoMs = emSegundoPlano ? 10000 : 3000;
+        const tempoCorteDesconexaoMs = emSegundoPlano ? 15000 : 5000;
+
+        // Watchdog refinado: exige ciclos consistentes de confirmação de RPM zerado
+        if (rpmReal === 0 && veiculoParadoOuRuidoGps) {
+          ciclosRpmZeroConsecutivosRef.current += 1;
+        } else {
+          ciclosRpmZeroConsecutivosRef.current = 0;
+        }
+
+        // Exige pelo menos 3 ciclos consecutivos de watchdog a cada segundo para confirmar corte real de ignição
+        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 3;
 
         const motorDesligado = !emDeslocamentoReal && veiculoParadoOuRuidoGps && !motorComprovadamenteLigado && (
-          obdDesconectado || rpmReal === 0 || alternadorInativo ||
+          obdDesconectado || (corteIgnicaoConfirmado && (rpmReal === 0 || alternadorInativo)) ||
           tempoSemRespostaObdMs > tempoCorteDesconexaoMs
         );
 
@@ -1248,7 +1260,7 @@ export const CondutorPWA: React.FC = () => {
         }
 
         // Se estiver em segundo plano, não encerra por silêncio passageiro de comunicação
-        if (emSegundoPlano && tempoSemRespostaObdMs < 10000) {
+        if (emSegundoPlano && tempoSemRespostaObdMs < 15000) {
           inicioCorteIgnicaoRef.current = null;
         }
 
@@ -1286,7 +1298,7 @@ export const CondutorPWA: React.FC = () => {
             inicioCorteIgnicaoRef.current = null;
             if (!inicioRepousoRef.current) {
               inicioRepousoRef.current = Date.now();
-              console.log(`[Modo A - Parada Temporária] Motor desligado. Tolerância iniciada: ${tempoToleranciaMinutos} minutos.`);
+              console.log(`[Modo A - Parada Temporária] Motor desligado confirmado. Tolerância iniciada: ${tempoToleranciaMinutos} minutos.`);
               emParadaTemporariaModoARef.current = true;
 
               // Atualiza status do veículo como 'parado_ligado' mantendo em_viagem e condutor vinculado
@@ -1694,31 +1706,51 @@ export const CondutorPWA: React.FC = () => {
     try {
       setIniciandoTurno(true);
 
-      // 1. Obtém coordenadas GPS reais por satélite do dispositivo (maximumAge: 0, enableHighAccuracy: true)
+      // 1. Obtém coordenadas GPS do dispositivo com tolerância e fallback robusto
       let lat: number;
       let lng: number;
       let velKmH = 0;
       let heading = 0;
 
       try {
-        const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-          if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
-            navigator.geolocation.getCurrentPosition(resolve, reject, {
-              enableHighAccuracy: true,
-              timeout: 12000,
-              maximumAge: 0
-            });
-          } else {
-            reject(new Error('Geolocalização não é suportada neste aparelho.'));
-          }
-        });
+        const capturarPosicao = (timeoutMs: number, maxAgeMs: number, highAcc: boolean) => {
+          return new Promise<GeolocationPosition>((resolve, reject) => {
+            if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+              navigator.geolocation.getCurrentPosition(resolve, reject, {
+                enableHighAccuracy: highAcc,
+                timeout: timeoutMs,
+                maximumAge: maxAgeMs
+              });
+            } else {
+              reject(new Error('Geolocalização não é suportada neste aparelho.'));
+            }
+          });
+        };
+
+        let pos: GeolocationPosition;
+        try {
+          // Tentativa primária: alta precisão com timeout confortável de 15 segundos
+          pos = await capturarPosicao(15000, 5000, true);
+        } catch (primeiroErro) {
+          console.warn('[CondutorPWA] Primeira tentativa de GPS timeout/erro. Tentando fallback com cache aceitável:', primeiroErro);
+          // Tentativa secundária: aceita cache recente de até 30s ou precisão padrão para não travar abertura do turno
+          pos = await capturarPosicao(10000, 30000, false);
+        }
+
         lat = pos.coords.latitude;
         lng = pos.coords.longitude;
         velKmH = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0;
         heading = pos.coords.heading || 0;
       } catch (gpsErr: any) {
-        console.error('[CondutorPWA] Falha ao capturar satélite GPS real:', gpsErr);
-        throw new Error('Acesso ao GPS real é obrigatório para iniciar o turno. Por favor, ative a localização do dispositivo e autorize o acesso no navegador.');
+        // Se houver última coordenada conhecida no veículo, usa como contingência para não bloquear o condutor
+        if (veiculo.ultima_latitude && veiculo.ultima_longitude) {
+          console.warn('[CondutorPWA] GPS momentaneamente inacessível. Usando última coordenada registrada do veículo para não travar turno.');
+          lat = Number(veiculo.ultima_latitude);
+          lng = Number(veiculo.ultima_longitude);
+        } else {
+          console.error('[CondutorPWA] Falha ao capturar satélite GPS real:', gpsErr);
+          throw new Error('Acesso ao GPS é obrigatório para iniciar o turno. Por favor, ative a localização do dispositivo e autorize o acesso.');
+        }
       }
 
       // 2. Geocodificação reversa real consultando Nominatim com as coordenadas reais
@@ -1760,6 +1792,23 @@ export const CondutorPWA: React.FC = () => {
 
       await d1Api.iniciarSessaoViatura(novaSessao);
       await d1Api.assumirViatura(veiculo.id, motorista.id, motorista.nome, novaSessao.device_uuid || 'app-apk-nativo');
+
+      // 3.1 Blindagem: Persistência local no motor SQLite nativo
+      if (sqliteStorage.isAvailable()) {
+        try {
+          await sqliteStorage.salvarSessaoLocal({
+            id: String(novaSessao.id),
+            veiculo_id: novaSessao.veiculo_id,
+            motorista_id: novaSessao.motorista_id,
+            tenant_id: novaSessao.tenant_id,
+            iniciada_em: novaSessao.iniciado_em,
+            odometro_inicial: novaSessao.km_inicial
+          });
+          console.log('[CondutorPWA] Sessão blindada localmente no SQLite nativo:', novaSessao.id);
+        } catch (sqlErr) {
+          console.warn('[CondutorPWA] Erro não-bloqueante ao gravar sessão no SQLite:', sqlErr);
+        }
+      }
 
       // Sincronização imediata na tabela 'veiculos'
       await d1Api.atualizarStatusVeiculo(veiculo.id, {
@@ -2103,6 +2152,20 @@ export const CondutorPWA: React.FC = () => {
         await d1Api.finalizarTurno(veiculoIdAtual);
       } catch (e) {
         console.warn('[CondutorPWA] Aviso na finalização no D1:', e);
+      }
+
+      // Encerramento seguro também no SQLite nativo
+      if (sqliteStorage.isAvailable() && sessaoIdAtual) {
+        try {
+          await sqliteStorage.encerrarSessaoLocal(
+            String(sessaoIdAtual), 
+            dadosFechamento.encerrado_em || undefined, 
+            dadosFechamento.km_final
+          );
+          console.log('[CondutorPWA] Sessão local encerrada no SQLite nativo:', sessaoIdAtual);
+        } catch (sqlErr) {
+          console.warn('[CondutorPWA] Erro ao encerrar sessão no SQLite:', sqlErr);
+        }
       }
 
       // Desconecta explicitamente o scanner OBD2 Bluetooth e zera os PIDs
