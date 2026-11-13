@@ -1976,6 +1976,29 @@ export const CondutorPWA: React.FC = () => {
     const veiculoIdAtual = veiculoAtivo.id;
     const motoristaIdAtual = motorista?.id;
 
+    // Regra "Dorme Tudo": Reseta imediatamente contadores visuais na interface
+    setVelocidade(0);
+    setDistanciaTotal(0);
+    distanciaTotalRef.current = 0;
+    distanciaGpsMetrosRef.current = 0;
+    distanciaObdMetrosRef.current = 0;
+    setTempoParado(0);
+    setDuracaoTurno('00:00:00');
+    setCoordenadasTrajeto([]);
+    setObdData({
+      rpm: 0,
+      velocidade: 0,
+      temperaturaMotor: 0,
+      tensaoBateria: 0.0,
+      maf: 0,
+      nivelCombustivel: 0,
+      distanciaAcumuladaMetros: 0,
+      status: 'desconectado',
+      conectado: false,
+      dispositivoNome: null,
+      atualizadoEm: new Date().toISOString()
+    });
+
     try {
       setEncerrando(true);
 
