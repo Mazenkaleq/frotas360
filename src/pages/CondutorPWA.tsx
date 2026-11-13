@@ -1239,21 +1239,21 @@ export const CondutorPWA: React.FC = () => {
         const emDeslocamentoReal = velAtualNum >= 2.0;
 
         // Watchdog estrito baseado UNICAMENTE em RPM = 0 e Velocidade = 0:
-        // Exige 5 leituras consecutivas (5 segundos contínuos) com RPM zero e parado
+        // Exige 3 ciclos consecutivos consistentes (3 segundos) com RPM zero e parado
         if (rpmReal === 0 && veiculoParadoEstrito) {
           ciclosRpmZeroConsecutivosRef.current += 1;
         } else {
           ciclosRpmZeroConsecutivosRef.current = 0;
         }
 
-        // 5 ciclos consecutivos confirmam que o veículo está estacionado com a chave/motor desligado
-        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 5;
+        // 3 ciclos consecutivos de 1s confirmam que a ignição foi desligada
+        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 3;
 
-        // O motor é considerado desligado se o corte foi confirmado por 5 ciclos com RPM=0 e Vel=0,
-        // ou se houve desconexão definitiva comprovada do OBD com veículo parado.
+        // O motor é considerado desligado se o corte foi confirmado com RPM=0 e Vel=0,
+        // ou se houve desconexão do OBD com veículo parado por mais de 5 segundos.
         const motorDesligado = !emDeslocamentoReal && veiculoParadoEstrito && !motorComprovadamenteLigado && (
           (corteIgnicaoConfirmado && rpmReal === 0) ||
-          (obdDesconectado && tempoSemRespostaObdMs > (emSegundoPlano ? 20000 : 8000))
+          (obdDesconectado && tempoSemRespostaObdMs > (emSegundoPlano ? 12000 : 5000))
         );
 
         // Se estiver offline/sem internet mas com sessão ativa, garante que o timer de corte NÃO dispare
@@ -1262,7 +1262,7 @@ export const CondutorPWA: React.FC = () => {
         }
 
         // Se estiver em segundo plano e com comunicação recente, não interrompe a sessão
-        if (emSegundoPlano && tempoSemRespostaObdMs < 15000) {
+        if (emSegundoPlano && tempoSemRespostaObdMs < 12000) {
           inicioCorteIgnicaoRef.current = null;
         }
 
@@ -1272,19 +1272,19 @@ export const CondutorPWA: React.FC = () => {
         if (sessaoAtiva && motorDesligado) {
           if (modoEncerramento === 'MODO_B_IMEDIATO' || tempoToleranciaMinutos === 0) {
             // =====================================================================
-            // MODO B: Corte Imediato por Ignição (Debounce estrito de 3 segundos)
+            // MODO B: Corte Imediato por Ignição (Debounce ágil de 1.5 segundo pós-corte)
             // =====================================================================
             if (!inicioCorteIgnicaoRef.current) {
               inicioCorteIgnicaoRef.current = Date.now();
-              console.log('[Modo B - Watchdog] Possível corte de ignição detectado (RPM=0). Iniciando debounce de 3 segundos...');
+              console.log('[Modo B - Watchdog] Corte de ignição detectado (RPM=0). Aguardando confirmação final...');
             } else {
               const decorridoCorteMs = Date.now() - inicioCorteIgnicaoRef.current;
-              if (decorridoCorteMs >= 3000 && !encerrandoRef.current) {
-                console.log(`[Modo B - Corte Imediato] Motor permaneceu desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s. Encerrando corrida no ato...`);
+              if (decorridoCorteMs >= 1500 && !encerrandoRef.current) {
+                console.log(`[Modo B - Corte Imediato] Motor permaneceu desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s. Encerrando corrida 100% automático...`);
                 encerrandoRef.current = true;
                 audioFeedback.tocarFimCorrida();
                 gerenciarNotificacaoPersistente(false);
-                setToastNotificacao('Corrida e Turno encerrados automaticamente por desligamento do veículo.');
+                setToastNotificacao('Corrida encerrada automaticamente por desligamento do veículo.');
                 handleEncerrarTurno(true, false).catch((err) => {
                   console.error('[Modo B] Falha ao encerrar turno:', err);
                   encerrandoRef.current = false;
