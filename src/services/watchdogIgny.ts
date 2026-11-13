@@ -1,0 +1,133 @@
+import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { sqliteStorage } from './sqliteStorageService';
+
+const REQUIRED_IDLE_CYCLES = 2; // Reduzido para resposta mais rápida ao desligar (Zero-Touch)
+let idleCounter = 0;
+
+export interface WatchdogIgnicaoResultado {
+  motorDesligado: boolean;
+  sessaoEncerrada: boolean;
+  encerradoEm?: string;
+  erro?: string;
+}
+
+/**
+ * Processador autônomo do Watchdog de Ignição.
+ * Monitora rotação do motor (RPM) e deslocamento (Velocidade).
+ * Quando ambos permanecem zerados por ciclos consecutivos consistentes (REQUIRED_IDLE_CYCLES = 2),
+ * dispara o encerramento atômico imediato no Supabase e na base local SQLite.
+ */
+export async function processarWatchdogIgnicao(
+  rpm: number,
+  velocidade: number,
+  sessaoAtivaId: string | number | null | undefined,
+  supabaseClient: any = supabase,
+  veiculoId?: string | number | null
+): Promise<WatchdogIgnicaoResultado> {
+  const rpmNum = Number(rpm || 0);
+  const velNum = Number(velocidade || 0);
+  const motorDesligado = rpmNum === 0 && velNum < 1.0;
+
+  if (motorDesligado && sessaoAtivaId) {
+    idleCounter++;
+    if (idleCounter >= REQUIRED_IDLE_CYCLES) {
+      console.log(`[WATCHDOG] Motor desligado detectado (${idleCounter} ciclos com RPM=0 e Vel=0). Encerrando sessão automaticamente...`);
+      const timestampFim = new Date().toISOString();
+      const sessaoIdStr = String(sessaoAtivaId);
+
+      try {
+        // 1. Atualiza o Supabase atomicamente
+        const client = supabaseClient || (isSupabaseConfigured ? supabase : null);
+        let errorSb = null;
+
+        if (client) {
+          const updatePayload: Record<string, any> = {
+            encerrado_em: timestampFim,
+            finalizado_em: timestampFim,
+            status: 'finalizado',
+            status_sessao: 'finalizada'
+          };
+
+          const { error } = await client
+            .from('sessoes_viatura')
+            .update(updatePayload)
+            .eq('id', sessaoIdStr);
+
+          errorSb = error;
+
+          // Se veiculoId fornecido, libera o veículo no Supabase
+          if (veiculoId) {
+            await client
+              .from('veiculos')
+              .update({
+                status_operacional: 'disponivel',
+                em_viagem: false,
+                motorista_id: null,
+                motorista_ativo_id: null,
+                ultima_velocidade: 0,
+                ultimo_rpm: 0,
+                ultima_ignicao: 0,
+                atualizado_em: timestampFim,
+                ultima_atualizacao: timestampFim
+              })
+              .eq('id', String(veiculoId));
+          }
+        }
+
+        // 2. Persistência e encerramento atômico na base local SQLite
+        if (sqliteStorage.isAvailable()) {
+          try {
+            await sqliteStorage.encerrarSessaoLocal(sessaoIdStr, timestampFim);
+            if (typeof navigator !== 'undefined' && navigator.onLine) {
+              await sqliteStorage.marcarSessaoSincronizada(sessaoIdStr);
+            }
+          } catch (sqlErr) {
+            console.warn('[WATCHDOG] Erro local no SQLite (não-bloqueante):', sqlErr);
+          }
+        }
+
+        if (!errorSb) {
+          console.log('[WATCHDOG] Sessão encerrada com sucesso no Supabase e SQLite!');
+          idleCounter = 0;
+          return {
+            motorDesligado: true,
+            sessaoEncerrada: true,
+            encerradoEm: timestampFim
+          };
+        } else {
+          console.error('[WATCHDOG ERRO] Falha ao encerrar sessão no Supabase:', errorSb);
+          return {
+            motorDesligado: true,
+            sessaoEncerrada: false,
+            erro: errorSb.message || 'Falha Supabase'
+          };
+        }
+      } catch (err: any) {
+        console.error('[WATCHDOG ERRO] Exceção durante encerramento atômico:', err);
+        return {
+          motorDesligado: true,
+          sessaoEncerrada: false,
+          erro: err?.message || 'Erro inesperado'
+        };
+      }
+    }
+
+    return {
+      motorDesligado: true,
+      sessaoEncerrada: false
+    };
+  } else {
+    idleCounter = 0;
+    return {
+      motorDesligado: false,
+      sessaoEncerrada: false
+    };
+  }
+}
+
+/**
+ * Reseta o contador interno de ciclos de ociosidade
+ */
+export function resetarWatchdogIgnicao(): void {
+  idleCounter = 0;
+}

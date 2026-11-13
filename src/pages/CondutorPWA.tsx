@@ -32,6 +32,7 @@ import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothServ
 import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase, gravarLoteTelemetriaSupabase, PontoTelemetriaItem } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { sqliteStorage } from '../services/sqliteStorageService';
+import { processarWatchdogIgnicao, resetarWatchdogIgnicao } from '../services/watchdogIgny';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
 import { Motorista, Veiculo, SessaoViatura, PontoOfflineFila, STATUS_ROTULOS } from '../types';
@@ -1239,15 +1240,38 @@ export const CondutorPWA: React.FC = () => {
         const emDeslocamentoReal = velAtualNum >= 2.0;
 
         // Watchdog estrito baseado UNICAMENTE em RPM = 0 e Velocidade = 0:
-        // Exige 3 ciclos consecutivos consistentes (3 segundos) com RPM zero e parado
+        // Executa o processador dedicado watchdogIgny com sensibilidade de 2 ciclos
+        if (sessaoAtiva?.id) {
+          processarWatchdogIgnicao(
+            rpmReal,
+            velAtualNum,
+            sessaoAtiva.id,
+            undefined,
+            veiculoAtivo?.id
+          ).then(res => {
+            if (res.sessaoEncerrada && !encerrandoRef.current) {
+              console.log('[CondutorPWA] WatchdogIgny encerrou sessão nativa no Supabase/SQLite com sucesso.');
+              encerrandoRef.current = true;
+              audioFeedback.tocarFimCorrida();
+              gerenciarNotificacaoPersistente(false);
+              setToastNotificacao('Corrida encerrada automaticamente por desligamento do motor.');
+              handleEncerrarTurno(true, false).catch((err) => {
+                console.error('[WatchdogIgny] Erro no pós-encerramento:', err);
+                encerrandoRef.current = false;
+              });
+            }
+          }).catch(() => {});
+        }
+
+        // Exige 2 ciclos consecutivos consistentes com RPM zero e parado
         if (rpmReal === 0 && veiculoParadoEstrito) {
           ciclosRpmZeroConsecutivosRef.current += 1;
         } else {
           ciclosRpmZeroConsecutivosRef.current = 0;
         }
 
-        // 3 ciclos consecutivos de 1s confirmam que a ignição foi desligada
-        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 3;
+        // 2 ciclos consecutivos confirmam que a ignição foi desligada
+        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 2;
 
         // O motor é considerado desligado se o corte foi confirmado com RPM=0 e Vel=0,
         // ou se houve desconexão do OBD com veículo parado por mais de 5 segundos.
