@@ -630,20 +630,20 @@ export async function encerrarSessaoCompleta(
       }
     }
 
-    if (idParaFechar) {
-      const payloadSessao: Record<string, any> = {
-        status: 'finalizado',
-        status_sessao: 'finalizada',
-        finalizado_em: agoraIso,
-        encerrado_em: agoraIso,
-        distancia_final_m: distM,
-        distancia_total_km: distKm,
-        distancia_km: distKm,
-        tempo_movimento_segundos: dadosExtras?.tempoMovimento || dadosExtras?.tempo_movimento_segundos || 0,
-        tempo_parado_segundos: dadosExtras?.tempoParado || dadosExtras?.tempo_parado_segundos || 0,
-        ...(dadosExtras || {})
-      };
+    const payloadSessao: Record<string, any> = {
+      status: 'finalizado',
+      status_sessao: 'finalizada',
+      finalizado_em: agoraIso,
+      encerrado_em: agoraIso,
+      distancia_final_m: distM,
+      distancia_total_km: distKm,
+      distancia_km: distKm,
+      tempo_movimento_segundos: dadosExtras?.tempoMovimento || dadosExtras?.tempo_movimento_segundos || 0,
+      tempo_parado_segundos: dadosExtras?.tempoParado || dadosExtras?.tempo_parado_segundos || 0,
+      ...(dadosExtras || {})
+    };
 
+    if (idParaFechar) {
       const { error: erroSessao } = await supabase
         .from('sessoes_viatura')
         .update(payloadSessao)
@@ -672,13 +672,14 @@ export async function encerrarSessaoCompleta(
       }
     }
 
-    // 2. Libera o veículo no snapshot
+    // 2. Libera o veículo no snapshot imediatamente (elimina estado 'em_transito' no CCO)
     const { error: erroVeiculo } = await supabase
       .from('veiculos')
       .update({
         status_operacional: 'disponivel',
         em_viagem: false,
         motorista_id: null,
+        motorista_ativo_id: null,
         ultima_velocidade: 0,
         ultimo_rpm: 0,
         ultima_ignicao: 0,
@@ -688,7 +689,7 @@ export async function encerrarSessaoCompleta(
       .eq('id', String(veiculoId));
 
     if (erroVeiculo) {
-      console.error('[ERRO SUPABASE] Falha ao atualizar veiculos:', erroVeiculo);
+      console.error('[ERRO SUPABASE] Falha ao atualizar veiculos para disponivel:', erroVeiculo);
     }
   };
 

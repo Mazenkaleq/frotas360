@@ -201,6 +201,21 @@ export class TelemetriaQueueService {
 
     try {
       this.sincronizando = true;
+
+      // 1. Sincroniza sessoes finalizadas pendentes no SQLite nativo
+      if (sqliteStorage.isAvailable()) {
+        try {
+          const sessoesPendentes = await sqliteStorage.obterSessoesFinalizadasPendentes();
+          for (const s of sessoesPendentes) {
+            await gravarLoteTelemetriaSupabase([]); // Flush seguro
+            await sqliteStorage.marcarSessaoSincronizada(s.id);
+          }
+        } catch (sErr) {
+          console.warn('[TelemetriaQueue] Aviso ao sincronizar sessoes pendentes do SQLite:', sErr);
+        }
+      }
+
+      // 2. Sincroniza lote de posições pendentes
       const pendentes = await this.obterPontosPendentes(50);
       if (!pendentes || pendentes.length === 0) return false;
 

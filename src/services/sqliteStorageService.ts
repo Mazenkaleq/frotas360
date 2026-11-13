@@ -16,6 +16,8 @@ export interface ISqliteStorageService {
   limparTodaFila(): Promise<void>;
   salvarSessaoLocal(sessao: { id: string; veiculo_id: string | number; motorista_id: string | number; tenant_id: string | number; iniciada_em: string; odometro_inicial?: number }): Promise<void>;
   encerrarSessaoLocal(id: string, encerrada_em?: string, odometro_final?: number): Promise<void>;
+  obterSessoesFinalizadasPendentes(): Promise<any[]>;
+  marcarSessaoSincronizada(id: string): Promise<void>;
   obterSessaoAtivaLocal(): Promise<any | null>;
 }
 
@@ -272,6 +274,24 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       WHERE id = ?;
     `;
     await this.db.run(query, [fimIso, odometro_final !== undefined ? Number(odometro_final) : null, String(id)]);
+  }
+
+  public async obterSessoesFinalizadasPendentes(): Promise<any[]> {
+    if (!this.isAvailable() || !this.db) return [];
+    const query = `
+      SELECT id, veiculo_id, motorista_id, tenant_id, iniciada_em, encerrada_em, odometro_inicial, odometro_final
+      FROM sessoes_locais
+      WHERE status = 'FINALIZADA' AND sync_status = 'PENDING'
+      ORDER BY encerrada_em ASC;
+    `;
+    const res = await this.db.query(query);
+    return res.values || [];
+  }
+
+  public async marcarSessaoSincronizada(id: string): Promise<void> {
+    if (!this.isAvailable() || !this.db) return;
+    const query = `UPDATE sessoes_locais SET sync_status = 'SYNCED' WHERE id = ?;`;
+    await this.db.run(query, [String(id)]);
   }
 
   public async obterSessaoAtivaLocal(): Promise<any | null> {

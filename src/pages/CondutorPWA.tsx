@@ -2141,6 +2141,24 @@ export const CondutorPWA: React.FC = () => {
         console.warn('[CondutorPWA] Erro no encerramento atômico da sessão:', e);
       }
 
+      // Encerramento seguro e marcação na persistência nativa SQLite
+      if (sqliteStorage.isAvailable() && sessaoIdAtual) {
+        try {
+          await sqliteStorage.encerrarSessaoLocal(
+            String(sessaoIdAtual), 
+            dadosFechamento.encerrado_em || undefined, 
+            dadosFechamento.km_final
+          );
+          // Se houver conexão ativa, marca como sincronizada
+          if (typeof navigator !== 'undefined' && navigator.onLine) {
+            await sqliteStorage.marcarSessaoSincronizada(String(sessaoIdAtual));
+          }
+          console.log('[CondutorPWA] Sessão local encerrada no SQLite nativo:', sessaoIdAtual);
+        } catch (sqlErr) {
+          console.warn('[CondutorPWA] Erro ao encerrar sessão no SQLite:', sqlErr);
+        }
+      }
+
       // Dispara o encerramento da sessão e marca viatura como disponível e desligada no D1
       try {
         if (motoristaIdAtual) {
@@ -2152,20 +2170,6 @@ export const CondutorPWA: React.FC = () => {
         await d1Api.finalizarTurno(veiculoIdAtual);
       } catch (e) {
         console.warn('[CondutorPWA] Aviso na finalização no D1:', e);
-      }
-
-      // Encerramento seguro também no SQLite nativo
-      if (sqliteStorage.isAvailable() && sessaoIdAtual) {
-        try {
-          await sqliteStorage.encerrarSessaoLocal(
-            String(sessaoIdAtual), 
-            dadosFechamento.encerrado_em || undefined, 
-            dadosFechamento.km_final
-          );
-          console.log('[CondutorPWA] Sessão local encerrada no SQLite nativo:', sessaoIdAtual);
-        } catch (sqlErr) {
-          console.warn('[CondutorPWA] Erro ao encerrar sessão no SQLite:', sqlErr);
-        }
       }
 
       // Desconecta explicitamente o scanner OBD2 Bluetooth e zera os PIDs
@@ -2195,6 +2199,20 @@ export const CondutorPWA: React.FC = () => {
       // Rotina de expurgo desativada: mantém os registros em historico_posicoes intactos
       await liberarWakeLock();
       gerenciarNotificacaoPersistente(false);
+
+      // Limpeza imediata e atômica dos estados do React para feedback visual sem delay
+      setSessaoAtiva(null);
+      setVeiculoAtivo(null);
+      setModalConfirmarEncerramento(false);
+      encerrandoRef.current = false;
+      inicioCorteIgnicaoRef.current = null;
+      inicioRepousoRef.current = null;
+      emParadaTemporariaModoARef.current = false;
+
+      // Limpeza de chaves de persistência de sessão e turno
+      localStorage.removeItem('frotas360_sessao_ativa');
+      localStorage.removeItem('frotas360_turno_ativo');
+      sessionStorage.removeItem('frotas360_pending_veiculo_id');
 
       // Reset atômico e limpeza total do PWA para repouso (zerando KM, velocidade e temporizador)
       obdBluetoothService.resetOdometria();
@@ -2236,20 +2254,6 @@ export const CondutorPWA: React.FC = () => {
 
       // Toca o som de finalização em encerramento com sucesso
       audioFeedback.tocarFimCorrida();
-
-      // Limpeza de chaves de persistência de sessão e turno
-      localStorage.removeItem('frotas360_sessao_ativa');
-      localStorage.removeItem('frotas360_turno_ativo');
-      sessionStorage.removeItem('frotas360_pending_veiculo_id');
-
-      // Retorna imediatamente ao ESTADO A (Aguardando Viatura)
-      setSessaoAtiva(null);
-      setVeiculoAtivo(null);
-      setModalConfirmarEncerramento(false);
-      encerrandoRef.current = false;
-      inicioCorteIgnicaoRef.current = null;
-      inicioRepousoRef.current = null;
-      emParadaTemporariaModoARef.current = false;
 
       // Atualiza a lista de viaturas disponíveis em background
       if (motorista?.tenant_id) {
