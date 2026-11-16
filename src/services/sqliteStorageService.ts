@@ -19,6 +19,8 @@ export interface ISqliteStorageService {
   obterSessoesFinalizadasPendentes(): Promise<any[]>;
   marcarSessaoSincronizada(id: string): Promise<void>;
   obterSessaoAtivaLocal(): Promise<any | null>;
+  getConnection(): Promise<SQLiteDBConnection | null>;
+  salvarPontoOfflineSeguro(ponto: { sessaoId: string; lat: number; lng: number; timestamp?: number }): Promise<void>;
 }
 
 class SqliteStorageServiceImpl implements ISqliteStorageService {
@@ -116,6 +118,18 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
             status TEXT CHECK(status IN ('EM_ANDAMENTO', 'FINALIZADA')) DEFAULT 'EM_ANDAMENTO',
             sync_status TEXT CHECK(sync_status IN ('PENDING', 'SYNCED')) DEFAULT 'PENDING'
           );
+
+          CREATE TABLE IF NOT EXISTS pontos_trajeto (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sessao_id TEXT NOT NULL,
+            latitude REAL NOT NULL,
+            longitude REAL NOT NULL,
+            criado_em TEXT NOT NULL,
+            sincronizado INTEGER DEFAULT 0
+          );
+
+          CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sessao ON pontos_trajeto (sessao_id);
+          CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sync ON pontos_trajeto (sincronizado);
         `;
 
         await this.db.execute(ddl);
@@ -320,6 +334,49 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
     }
     return null;
   }
+
+  public async getConnection(): Promise<SQLiteDBConnection | null> {
+    if (!this.isInitialized) {
+      await this.init();
+    }
+    return this.db;
+  }
+
+  /**
+   * Salva o ponto de GPS e telemetria no SQLite local com segurança offline-first
+   */
+  public async salvarPontoOfflineSeguro(ponto: { sessaoId: string; lat: number; lng: number; timestamp?: number }): Promise<void> {
+    try {
+      const db = await this.getConnection();
+      if (!db) {
+        // Se não for ambiente nativo ou conexão ainda indisponível, não quebra o fluxo
+        return;
+      }
+
+      // Query parametrizada para evitar falhas de tipagem ou injeção
+      const query = `INSERT INTO pontos_trajeto (sessao_id, latitude, longitude, criado_em, sincronizado) VALUES (?, ?, ?, ?, 0)`;
+
+      await db.run(query, [
+        ponto.sessaoId,
+        ponto.lat,
+        ponto.lng,
+        new Date(ponto.timestamp || Date.now()).toISOString()
+      ]);
+
+      console.log('[FROTAS 360] Ponto offline gravado com sucesso no SQLite local.');
+    } catch (error) {
+      // Captura o erro sem quebrar a thread de rastreio em background
+      console.warn('[FROTAS 360] Aviso: Falha temporária ao gravar ponto offline no SQLite, mantendo fluxo de captura ativo:', error);
+    }
+  }
 }
 
 export const sqliteStorage = new SqliteStorageServiceImpl();
+export const sqliteService = sqliteStorage;
+
+/**
+ * Salva o ponto de GPS e telemetria no SQLite local com segurança offline-first (função exportada para uso direto)
+ */
+export async function salvarPontoOfflineSeguro(ponto: { sessaoId: string; lat: number; lng: number; timestamp?: number }): Promise<void> {
+  return sqliteStorage.salvarPontoOfflineSeguro(ponto);
+}

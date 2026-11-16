@@ -964,8 +964,18 @@ export const CondutorPWA: React.FC = () => {
                 tentativas: 0
               };
               pontoOfflineCriado = novoPontoOffline;
-              // Persistência segura prévia no IndexedDB antes de qualquer chamada de rede
+              // Persistência segura prévia no IndexedDB e no SQLite local antes de qualquer chamada de rede
               await telemetriaQueue.enfileirarPonto(novoPontoOffline);
+
+              // Gravação assíncrona blindada no SQLite local (pontos_trajeto)
+              if (sessaoAtiva?.id) {
+                sqliteStorage.salvarPontoOfflineSeguro({
+                  sessaoId: String(sessaoAtiva.id),
+                  lat: latEnvio,
+                  lng: lngEnvio,
+                  timestamp: agora
+                }).catch(() => {});
+              }
             }
 
             try {
