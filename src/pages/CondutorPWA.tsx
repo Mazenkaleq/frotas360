@@ -45,6 +45,7 @@ import { ClusterAnalogico } from '../components/telemetria/ClusterAnalogico';
 import { audioFeedback } from '../utils/audioFeedback';
 import { dbRouter } from '../services/fleetDatabaseRouter';
 import { formatarDistanciaDisplay } from '../utils/formatters';
+import { executarAutoDetectZeroTouch } from '../services/zeroTouchService';
 
 const CONDUTOR_AUTH_KEY = 'condutor_auth';
 
@@ -585,6 +586,27 @@ export const CondutorPWA: React.FC = () => {
           }
           // Jamais busca globalmente caso não encontre viaturas vinculadas ao tenant
           setVeiculosDisponiveis(todosVeics || []);
+
+          // ZERO-TOUCH NATIVO: Se não há sessão ativa, executa varredura de proximidade OBD2 imediatamente
+          if (!sessao || sessao.status !== 'ativo') {
+            console.log('[Zero-Touch] Executando varredura autônoma de viatura OBD2 pareada...');
+            executarAutoDetectZeroTouch(String(motAuth.id))
+              .then((match) => {
+                if (match && match.placa) {
+                  console.log(`[Zero-Touch] Viatura ${match.placa} encontrada via Bluetooth! Vinculando automaticamente...`);
+                  const viatAuto = (todosVeics || []).find((v: Veiculo) => v.placa.toUpperCase() === match.placa.toUpperCase());
+                  if (viatAuto) {
+                    audioFeedback.tocarInicioCorrida();
+                    assumirViaturaOperacional(viatAuto).catch((err) => {
+                      console.error('[Zero-Touch] Erro ao assumir viatura autônoma:', err);
+                    });
+                  }
+                }
+              })
+              .catch((err) => {
+                console.warn('[Zero-Touch] Varredura inicial sem match:', err);
+              });
+          }
 
           // Se o motorista escaneou a viatura diretamente pela câmera do celular (URL com ?veiculo_id=...)
           const pendingVeicId = urlVeiculoId || sessionStorage.getItem('frotas360_pending_veiculo_id');
@@ -2753,40 +2775,58 @@ export const CondutorPWA: React.FC = () => {
         )}
 
         {/* ============================================================== */}
-        {/* ESTADO A: DISPONÍVEL (AGUARDANDO VIATURA)                      */}
+        {/* ESTADO A: DISPONÍVEL (VARREDURA ZERO-TOUCH ATIVA)             */}
         {/* ============================================================== */}
         {!sessaoAtiva ? (
           <div className="bg-slate-900/80 border border-slate-800 rounded-3xl p-6 text-center space-y-6 shadow-xl my-auto">
-            <div className="w-20 h-20 rounded-3xl bg-slate-800/80 border border-slate-700 flex items-center justify-center mx-auto text-emerald-400 shadow-inner">
+            <div className="w-20 h-20 rounded-3xl bg-slate-800/80 border border-emerald-500/30 flex items-center justify-center mx-auto text-emerald-400 shadow-inner relative">
               <Car className="w-10 h-10" />
+              <div className="absolute -top-1 -right-1 w-4 h-4 bg-emerald-400 rounded-full animate-ping" />
             </div>
 
             <div className="space-y-1.5">
-              <h2 className="text-xl font-black text-white">Disponível para Operação</h2>
+              <div className="flex items-center justify-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <h2 className="text-xl font-black text-white">Zero-Touch Proximidade Ativo</h2>
+              </div>
               <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
-                Aponte a câmera para o QR Code colado no painel da viatura para vincular e iniciar seu trajeto.
+                Aproxime-se do veículo ou ligue a ignição. O Frotas 360 detecta o leitor OBD2 e inicia o trajeto automaticamente sem necessidade de QR Code.
               </p>
             </div>
 
-            {/* BOTÃO LARGO COM ALTO CONTRASTE VISUAL */}
-            <button
-              id="btn-ler-qr-viatura"
-              onClick={() => abrirScanner('viatura')}
-              className="w-full py-4 px-6 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-emerald-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
-            >
-              <Camera className="w-5 h-5" />
-              <span>📷 LER QR CODE DA VIATURA</span>
-            </button>
+            {/* Radar / Status de Busca */}
+            <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-2xl flex items-center justify-center gap-2 text-xs text-emerald-300 font-mono">
+              <Bluetooth className="w-4 h-4 text-emerald-400 animate-pulse" />
+              <span>Escaneando adaptadores Bluetooth pareados...</span>
+            </div>
 
-            {veiculosDisponiveis.length > 0 && (
+            {/* Botão de Contingência (Apenas opcional) */}
+            <div className="pt-2 border-t border-slate-800/80 space-y-2">
               <button
                 type="button"
-                onClick={() => setSelecaoManualAberta(true)}
-                className="text-xs text-slate-500 hover:text-cyan-400 underline font-medium pt-1 block mx-auto cursor-pointer"
+                onClick={() => {
+                  executarAutoDetectZeroTouch(motorista?.id ? String(motorista.id) : undefined).then(match => {
+                    if (match && match.placa) {
+                      const v = veiculosDisponiveis.find(vi => vi.placa.toUpperCase() === match.placa.toUpperCase());
+                      if (v) assumirViaturaOperacional(v);
+                    }
+                  });
+                }}
+                className="w-full py-3 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2"
               >
-                Câmera com falha? Selecionar viatura manualmente
+                <span>🔄 Tentar Reconectar Viatura Agora</span>
               </button>
-            )}
+
+              {veiculosDisponiveis.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelecaoManualAberta(true)}
+                  className="text-[11px] text-slate-500 hover:text-slate-400 underline block mx-auto pt-1 cursor-pointer"
+                >
+                  Contingência: Selecionar veículo manualmente
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           /* ============================================================== */
