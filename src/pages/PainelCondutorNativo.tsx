@@ -115,7 +115,7 @@ async function obterEnderecoReverso(lat: number, lng: number): Promise<string> {
   return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
 }
 
-export const CondutorPWA: React.FC = () => {
+export const PainelCondutorNativo: React.FC = () => {
   const { tenantAtivo, tenantAtual, departamentos } = useStore();
   const activeTenant = tenantAtivo || tenantAtual;
 
@@ -1562,9 +1562,8 @@ export const CondutorPWA: React.FC = () => {
     setVeiculoAtivo(null);
   };
 
-  // Câmera Scanner QR Code
-  const abrirScanner = (modo: 'viatura' | 'cracha') => {
-    setModoScanner(modo);
+  // Câmera Scanner QR Code exclusivo para Crachá do Motorista
+  const abrirScanner = () => {
     setCameraAberta(true);
     setErroScanner(null);
 
@@ -1583,7 +1582,7 @@ export const CondutorPWA: React.FC = () => {
             qrbox: { width: 260, height: 260 }
           },
           (decodedText) => {
-            handleQrCodeLido(decodedText, modo);
+            handleQrCodeLido(decodedText);
           },
           () => {}
         );
@@ -1605,180 +1604,48 @@ export const CondutorPWA: React.FC = () => {
     setErroScanner(null);
   };
 
-  // Processamento do QR Code lido (Auto-detecção: Viatura ou Crachá)
-  const handleQrCodeLido = async (conteudoLido: string, modo: 'viatura' | 'cracha') => {
+  // Processamento do QR Code lido (Exclusivo para Crachá / Token do Condutor)
+  const handleQrCodeLido = async (conteudoLido: string) => {
     await fecharScanner();
     const textoLimpo = (conteudoLido || '').trim();
 
     try {
-      // 0. VERIFICAÇÃO PRIORITÁRIA DE CRACHÁ DE CONDUTOR:
-      // Se a URL ou texto contiver 'token=' ou começar com 'tok-', é indiscutivelmente o Crachá do Condutor
-      if (textoLimpo.includes('token=') || textoLimpo.startsWith('tok-') || modo === 'cracha') {
-        const tokenExtraido = extrairIdentificadorQrCode(textoLimpo);
-        console.log('[CondutorPWA] Prioridade Crachá - Texto:', textoLimpo, '-> Token:', tokenExtraido);
+      const tokenExtraido = extrairIdentificadorQrCode(textoLimpo) || extrairTokenCracha(textoLimpo);
+      console.log('[PainelCondutorNativo] Token extraído do crachá:', tokenExtraido);
 
-        if (tokenExtraido) {
-          setCarregandoAuth(true);
-          try {
-            const mot = await d1Api.buscarMotoristaPorToken(tokenExtraido);
-            if (mot) {
-              localStorage.setItem('frotas360_condutor_token', tokenExtraido);
-              localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(mot));
-              window.history.replaceState({}, document.title, window.location.pathname);
-              setMotorista(mot);
-
-              const sessao = await d1Api.getSessaoAtivaMotorista(mot.id);
-              if (sessao && sessao.status === 'ativo') {
-                setSessaoAtiva(sessao);
-                setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
-                const veics = await d1Api.getVeiculos(undefined, sessao.tenant_id);
-                const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
-                if (v) setVeiculoAtivo(v);
-              }
-
-              // Se havia uma viatura pré-escaneada, assume imediatamente
-              const pendingVeicId = sessionStorage.getItem('frotas360_pending_veiculo_id');
-              if (pendingVeicId && (!sessao || sessao.status !== 'ativo')) {
-                sessionStorage.removeItem('frotas360_pending_veiculo_id');
-                const target = (await d1Api.getVeiculos()).find(v => String(v.id) === String(pendingVeicId));
-                if (target) {
-                  setTimeout(() => {
-                    assumirViaturaOperacional(target);
-                  }, 400);
-                }
-              }
-              return;
-            }
-          } catch (e) {
-            console.error('[CondutorPWA] Erro ao buscar motorista por token:', e);
-          } finally {
-            setCarregandoAuth(false);
-          }
-        }
-      }
-
-      // 1. AUTO-DETECÇÃO: VERIFICA SE É QR CODE DE VIATURA / CARRO
-      // Suporta URLs (ex: ?veiculo_id=UUID ou ?placa=ABC1234), JSON ou ID/Placa direta
-      let veiculoIdDetectado: string | null = null;
-      let placaDetectada: string | null = null;
-
-      if (textoLimpo.includes('veiculo_id=') || textoLimpo.includes('placa=')) {
+      if (tokenExtraido) {
+        setCarregandoAuth(true);
         try {
-          const urlObj = new URL(textoLimpo.startsWith('http') ? textoLimpo : `https://frotas360.local/${textoLimpo.replace(/^\//, '')}`);
-          veiculoIdDetectado = urlObj.searchParams.get('veiculo_id') || urlObj.searchParams.get('veicId');
-          placaDetectada = urlObj.searchParams.get('placa');
+          const mot = await d1Api.buscarMotoristaPorToken(tokenExtraido);
+          if (mot) {
+            localStorage.setItem('frotas360_condutor_token', tokenExtraido);
+            localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(mot));
+            window.history.replaceState({}, document.title, window.location.pathname);
+            setMotorista(mot);
+
+            const sessao = await d1Api.getSessaoAtivaMotorista(mot.id);
+            if (sessao && sessao.status === 'ativo') {
+              setSessaoAtiva(sessao);
+              setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
+              const veics = await d1Api.getVeiculos(undefined, sessao.tenant_id);
+              const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
+              if (v) setVeiculoAtivo(v);
+            }
+            return;
+          } else {
+            alert(`Token "${tokenExtraido}" não foi localizado ou motorista inativo.`);
+          }
         } catch (e) {
-          const mVeic = textoLimpo.match(/[?&]veiculo_id=([^&#]+)/);
-          if (mVeic) veiculoIdDetectado = decodeURIComponent(mVeic[1]);
-          const mPlaca = textoLimpo.match(/[?&]placa=([^&#]+)/);
-          if (mPlaca) placaDetectada = decodeURIComponent(mPlaca[1]);
+          console.error('[PainelCondutorNativo] Erro ao buscar motorista por token:', e);
+          alert('Erro ao validar token do motorista.');
+        } finally {
+          setCarregandoAuth(false);
         }
-      } else if (textoLimpo.startsWith('{') && textoLimpo.endsWith('}')) {
-        try {
-          const parsed = JSON.parse(textoLimpo);
-          veiculoIdDetectado = parsed.veiculo_id ? String(parsed.veiculo_id) : null;
-          placaDetectada = parsed.placa || null;
-        } catch (e) {}
-      }
-
-      // Se já temos a lista de veículos locais ou se o texto bate com um ID / placa
-      let targetVeic: Veiculo | undefined = undefined;
-
-      if (veiculoIdDetectado || placaDetectada) {
-        const veics = (veiculosDisponiveis && veiculosDisponiveis.length > 0)
-          ? veiculosDisponiveis
-          : await d1Api.getVeiculos(undefined, motorista?.tenant_id);
-
-        targetVeic = veics.find(v => 
-          (veiculoIdDetectado && String(v.id) === String(veiculoIdDetectado)) ||
-          (placaDetectada && v.placa.toUpperCase() === placaDetectada.toUpperCase())
-        );
-
-        if (!targetVeic) {
-          const todos = await d1Api.getVeiculos();
-          targetVeic = todos.find(v => 
-            (veiculoIdDetectado && String(v.id) === String(veiculoIdDetectado)) ||
-            (placaDetectada && v.placa.toUpperCase() === placaDetectada.toUpperCase())
-          );
-        }
-      } else if (modo === 'viatura' || veiculosDisponiveis.some(v => String(v.id) === textoLimpo || v.placa.toUpperCase() === textoLimpo.toUpperCase())) {
-        const veics = (veiculosDisponiveis && veiculosDisponiveis.length > 0)
-          ? veiculosDisponiveis
-          : await d1Api.getVeiculos(undefined, motorista?.tenant_id);
-
-        targetVeic = veics.find(v => 
-          String(v.id) === textoLimpo || 
-          v.placa.toUpperCase() === textoLimpo.toUpperCase()
-        );
-
-        if (!targetVeic) {
-          const todos = await d1Api.getVeiculos();
-          targetVeic = todos.find(v => 
-            String(v.id) === textoLimpo || 
-            v.placa.toUpperCase() === textoLimpo.toUpperCase()
-          );
-        }
-      }
-
-      // Se for uma viatura detectada:
-      if (targetVeic) {
-        if (!motorista) {
-          // Condutor ainda não se identificou: armazena a viatura e pede o crachá
-          sessionStorage.setItem('frotas360_pending_veiculo_id', String(targetVeic.id));
-          alert(`Viatura ${targetVeic.placa} identificada! Agora, por favor, aponte a câmera para o QR Code do seu Crachá.`);
-          setTimeout(() => abrirScanner('cracha'), 400);
-          return;
-        }
-
-        // Condutor autenticado: vincula e inicia a operação com o veículo
-        await assumirViaturaOperacional(targetVeic);
-        return;
-      }
-
-      // 2. SE NÃO FOR VIATURA, PROCESSA COMO CRACHÁ DO MOTORISTA
-      const token = extrairTokenCracha(textoLimpo);
-      console.log('[CondutorPWA] Texto lido do crachá:', textoLimpo, '-> Token extraído:', token);
-
-      setCarregandoAuth(true);
-      try {
-        const mot = await d1Api.buscarMotoristaPorToken(token);
-        if (mot) {
-          localStorage.setItem('frotas360_condutor_token', token);
-          localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(mot));
-          window.history.replaceState({}, document.title, window.location.pathname);
-          setMotorista(mot);
-
-          const sessao = await d1Api.getSessaoAtivaMotorista(mot.id);
-          if (sessao && sessao.status === 'ativo') {
-            setSessaoAtiva(sessao);
-            setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
-            const veics = await d1Api.getVeiculos(undefined, sessao.tenant_id);
-            const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
-            if (v) setVeiculoAtivo(v);
-          }
-
-          // Se havia uma viatura pré-escaneada, assume imediatamente
-          const pendingVeicId = sessionStorage.getItem('frotas360_pending_veiculo_id');
-          if (pendingVeicId && (!sessao || sessao.status !== 'ativo')) {
-            sessionStorage.removeItem('frotas360_pending_veiculo_id');
-            const target = (await d1Api.getVeiculos()).find(v => String(v.id) === String(pendingVeicId));
-            if (target) {
-              setTimeout(() => {
-                assumirViaturaOperacional(target);
-              }, 400);
-            }
-          }
-        } else {
-          alert(`Código não reconhecido como Viatura nem como Crachá válido no Cloudflare D1 (Lido: ${conteudoLido}).`);
-        }
-      } catch (e) {
-        alert('Erro ao validar código no Cloudflare D1.');
-      } finally {
-        setCarregandoAuth(false);
+      } else {
+        alert('Código de crachá inválido.');
       }
     } catch (err) {
-      console.error('Erro ao processar QR Code:', err);
-      alert('Código não reconhecido. Certifique-se de apontar para o QR Code da Viatura ou Crachá.');
+      console.error('Erro ao processar QR Code do crachá:', err);
     }
   };
 
@@ -2510,7 +2377,7 @@ export const CondutorPWA: React.FC = () => {
 
             {/* Botão de Leitura de Crachá */}
             <button
-              onClick={() => abrirScanner('cracha')}
+              onClick={() => abrirScanner()}
               className="w-full py-4 px-6 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-emerald-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
             >
               <Camera className="w-5 h-5" />
@@ -2524,7 +2391,7 @@ export const CondutorPWA: React.FC = () => {
                 const form = e.currentTarget;
                 const input = form.elements.namedItem('tokenInput') as HTMLInputElement;
                 if (input && input.value.trim()) {
-                  handleQrCodeLido(input.value.trim(), 'cracha');
+                  handleQrCodeLido(input.value.trim());
                 }
               }}
               className="pt-2 border-t border-slate-800/80 flex items-center gap-2"
@@ -3488,7 +3355,7 @@ export const CondutorPWA: React.FC = () => {
 
       {/* Rodapé informativo */}
       <footer className="p-3 text-center text-[10px] text-slate-600 border-t border-slate-900 bg-slate-950 space-y-1">
-        <div>Frotas 360 CCO • PWA do Condutor Standalone • Supabase Nativo</div>
+        <div>Frotas 360 CCO • Painel do Condutor Nativo • Supabase Nativo</div>
         <div className="text-[11px] text-emerald-400 font-mono font-semibold tracking-wider">
           Frotas 360 {getFullVersionString()}
         </div>
@@ -3496,3 +3363,6 @@ export const CondutorPWA: React.FC = () => {
     </div>
   );
 };
+
+export const CondutorPWA = PainelCondutorNativo;
+export default PainelCondutorNativo;

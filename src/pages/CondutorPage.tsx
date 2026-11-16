@@ -1,4 +1,4 @@
-import { CondutorPWA } from './CondutorPWA';
+import { PainelCondutorNativo } from './PainelCondutorNativo';
 
-export const CondutorPage = CondutorPWA;
-export default CondutorPWA;
+export const CondutorPage = PainelCondutorNativo;
+export default PainelCondutorNativo;

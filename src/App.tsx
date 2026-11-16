@@ -19,7 +19,7 @@ import { Dispositivos } from './pages/Dispositivos';
 import { usePermission } from './hooks/usePermission';
 import { ModuloChave } from './types';
 import { Login } from './pages/Login';
-import { CondutorPWA } from './pages/CondutorPWA';
+import { PainelCondutorNativo } from './pages/PainelCondutorNativo';
 import { obdBluetoothService } from './services/obdBluetoothService';
 
 export function useSilentAutoUpdate() {
@@ -185,24 +185,24 @@ const AppContent: React.FC = () => {
         return isSuper ? <MatrizRBAC /> : <Dashboard />;
       case 'condutor':
       case 'motorista':
-        return <CondutorPWA />;
+        return <PainelCondutorNativo />;
       default:
         return <Dashboard />;
     }
   };
 
-  // Rota direta PWA do Condutor (Acesso via QR Code sem necessidade de login administrativo)
+  // Rota direta do Condutor (Acesso via Token/Crachá)
   if (typeof window !== 'undefined' && (window.location.pathname.startsWith('/condutor') || window.location.pathname.startsWith('/motorista'))) {
-    return <CondutorPWA />;
+    return <PainelCondutorNativo />;
   }
 
   // MODO NATIVO CAPACITOR (APK ANDROID):
-  // O APK é o cockpit operacional do condutor com Bluetooth Serial SPP (sem credenciais de e-mail/senha)
+  // O APK é o cockpit operacional nativo do condutor com Bluetooth Serial SPP
   const isNative = typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
   const querLoginAdmin = typeof window !== 'undefined' && (window.location.pathname === '/login' || window.location.search.includes('admin=true') || window.sessionStorage.getItem('frotas360_acesso_admin') === '1');
 
   if (isNative && !querLoginAdmin && !usuarioAtual) {
-    return <CondutorPWA />;
+    return <PainelCondutorNativo />;
   }
 
   if (carregandoDados) {
