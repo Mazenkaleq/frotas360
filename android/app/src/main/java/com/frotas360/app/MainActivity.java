@@ -38,11 +38,16 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void startService() {
             try {
-                Intent serviceIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
+                // Inicia tanto o TrackingForegroundService quanto o FrotasForegroundService com Wakelock dedicado
+                Intent trackingIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
+                Intent frotasIntent = new Intent(MainActivity.this, FrotasForegroundService.class);
+                
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(serviceIntent);
+                    startForegroundService(trackingIntent);
+                    startForegroundService(frotasIntent);
                 } else {
-                    MainActivity.this.startService(serviceIntent);
+                    MainActivity.this.startService(trackingIntent);
+                    MainActivity.this.startService(frotasIntent);
                 }
             } catch (Exception e) {
                 e.printStackTrace();
@@ -72,9 +77,12 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void stopService() {
             try {
-                Intent serviceIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
-                serviceIntent.setAction("STOP_SERVICE");
-                MainActivity.this.startService(serviceIntent);
+                Intent trackingIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
+                trackingIntent.setAction("STOP_SERVICE");
+                MainActivity.this.startService(trackingIntent);
+
+                Intent frotasIntent = new Intent(MainActivity.this, FrotasForegroundService.class);
+                MainActivity.this.stopService(frotasIntent);
             } catch (Exception e) {
                 e.printStackTrace();
             }
