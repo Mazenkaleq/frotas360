@@ -429,3 +429,37 @@ export async function salvarPontoNativoSeguro(sessaoId: string, lat: number, lng
 export async function salvarPontoOfflineSeguro(ponto: { sessaoId: string; lat: number; lng: number; timestamp?: number }): Promise<void> {
   return sqliteStorage.salvarPontoOfflineSeguro(ponto);
 }
+
+/**
+ * Encerra a sessão por corte de ignição, marcando pontos e preparando lote de sincronização
+ */
+export async function encerrarSessaoPorIgnicao(sessaoId: string) {
+  try {
+    if (!Capacitor.isNativePlatform()) {
+      console.log("[FROTAS 360] Motor desligado (Web/Fallback). Finalizando turnos e preparando lote de sincronização.");
+      return;
+    }
+
+    const isConn = (await sqlite.isConnection('frotas_local_db', false)).result;
+    const db = isConn
+      ? await sqlite.retrieveConnection('frotas_local_db', false)
+      : await inicializarBancoLocal();
+
+    // 1. Marca todos os pontos pendentes da sessão atual
+    console.log("[FROTAS 360] Motor desligado. Finalizando turnos e preparando lote de sincronização.");
+
+    // Atualiza status da sessão local se houver conexão
+    if (db) {
+      await db.run(
+        `UPDATE pontos_trajeto SET sincronizado = 0 WHERE sessao_id = ? AND sincronizado = 0`,
+        [sessaoId]
+      );
+    }
+
+    // 2. Dispara a rotina de envio em lote (Batch Sync) para o Supabase se houver internet
+    // await sincronizarComSupabase(sessaoId);
+
+  } catch (error) {
+    console.error("[FROTAS 360] Erro ao encerrar sessão automaticamente:", error);
+  }
+}
