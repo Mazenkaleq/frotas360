@@ -32,6 +32,7 @@ import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothServ
 import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase, gravarLoteTelemetriaSupabase, PontoTelemetriaItem } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { sqliteStorage } from '../services/sqliteStorageService';
+import { supabase } from '../services/supabaseClient';
 import { processarWatchdogIgnicao, resetarWatchdogIgnicao } from '../services/watchdogIgny';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
@@ -289,6 +290,66 @@ export const CondutorPWA: React.FC = () => {
 
   // Screen WakeLock para manter a CPU e sensores ativos durante tela apagada ou em suporte
   const wakeLockRef = useRef<any>(null);
+
+  /**
+   * Executado autonomamente quando o motor é desligado em campo
+   */
+  const processarEncerramentoAutomaticoTurno = async (sessaoId: string) => {
+    console.log('[FROTAS 360] Motor desligado detectado. Iniciando limpeza e encerramento de turno...');
+
+    try {
+      // 1. Zera imediatamente as variáveis visuais no painel do condutor
+      setDistanciaTotal(0);
+      distanciaTotalRef.current = 0;
+      distanciaGpsMetrosRef.current = 0;
+      distanciaObdMetrosRef.current = 0;
+      setVelocidade(0);
+      setTempoParado(0);
+      setDuracaoTurno('00:00:00');
+      setCoordenadasTrajeto([]);
+      setObdData({
+        rpm: 0,
+        velocidade: 0,
+        temperaturaMotor: 0,
+        tensaoBateria: 0.0,
+        maf: 0,
+        nivelCombustivel: 0,
+        distanciaAcumuladaMetros: 0,
+        status: 'desconectado',
+        conectado: false,
+        dispositivoNome: null,
+        atualizadoEm: new Date().toISOString()
+      });
+
+      // 2. Persistência local SQLite e PATCH no Supabase
+      if (sqliteStorage.isAvailable()) {
+        try {
+          await sqliteStorage.atualizarStatusSessao(sessaoId, 'encerrado');
+          await sqliteStorage.encerrarSessaoLocal(sessaoId);
+        } catch (sqlErr) {
+          console.warn('[SQLite] Erro ao registrar encerramento local:', sqlErr);
+        }
+      }
+
+      if (supabase) {
+        const { error } = await supabase
+          .from('sessoes_viatura')
+          .update({
+            encerrado_em: new Date().toISOString(),
+            status_sessao: 'encerrado'
+          })
+          .eq('id', sessaoId);
+
+        if (error) {
+          console.warn('[Supabase] Aviso ao atualizar sessoes_viatura:', error);
+        }
+      }
+
+      console.log('[FROTAS 360] Turno encerrado e sincronizado com sucesso. Painel limpo.');
+    } catch (err) {
+      console.error('[FROTAS 360] Erro ao processar encerramento automático:', err);
+    }
+  };
 
   const solicitarWakeLock = async () => {
     try {
@@ -1250,31 +1311,8 @@ export const CondutorPWA: React.FC = () => {
             veiculoAtivo?.id
           ).then(res => {
             if (res.sessaoEncerrada && !encerrandoRef.current) {
-              console.log('[FROTAS 360] Motor desligado detectado. Iniciando limpeza e encerramento de turno...');
               encerrandoRef.current = true;
-
-              // 1. Zera imediatamente os contadores visuais para evitar valores congelados (Acorda Tudo / Dorme Tudo)
-              setVelocidade(0);
-              setDistanciaTotal(0);
-              distanciaTotalRef.current = 0;
-              distanciaGpsMetrosRef.current = 0;
-              distanciaObdMetrosRef.current = 0;
-              setTempoParado(0);
-              setDuracaoTurno('00:00:00');
-              setCoordenadasTrajeto([]);
-              setObdData({
-                rpm: 0,
-                velocidade: 0,
-                temperaturaMotor: 0,
-                tensaoBateria: 0.0,
-                maf: 0,
-                nivelCombustivel: 0,
-                distanciaAcumuladaMetros: 0,
-                status: 'desconectado',
-                conectado: false,
-                dispositivoNome: null,
-                atualizadoEm: new Date().toISOString()
-              });
+              processarEncerramentoAutomaticoTurno(String(sessaoAtiva.id));
 
               audioFeedback.tocarFimCorrida();
               gerenciarNotificacaoPersistente(false);
