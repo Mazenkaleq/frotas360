@@ -15,6 +15,7 @@
 
 import { Capacitor } from '@capacitor/core';
 import { BluetoothSerial } from '@awesome-cordova-plugins/bluetooth-serial';
+import { supabase } from './supabaseClient';
 
 export interface ObdTelemetria {
   rpm: number;
@@ -1293,3 +1294,113 @@ class ObdBluetoothService {
 }
 
 export const obdBluetoothService = ObdBluetoothService.getInstance();
+
+/**
+ * Tenta autoconexão por proximidade cruzando viaturas cadastradas no Supabase com dispositivos pareados no Android (Zero-Touch)
+ */
+export async function tentarAutoConexaoZeroTouch(): Promise<{ placa: string; conectado: boolean } | null> {
+  try {
+    console.log("[ZERO-TOUCH] Iniciando varredura automática de proximidade OBD2...");
+
+    // 1. Busca no Supabase as viaturas cadastradas que usam OBD2 Bluetooth (tabela 'veiculos' ou 'viaturas')
+    let viaturas: any[] | null = null;
+    if (supabase) {
+      try {
+        const { data: vts, error: errVts } = await supabase
+          .from('viaturas')
+          .select('placa, modelo, obd_nome_bluetooth')
+          .eq('modalidade_rastreio', 'OBD2_BLUETOOTH');
+
+        if (!errVts && vts && vts.length > 0) {
+          viaturas = vts;
+        } else {
+          // Fallback para tabela padrão veiculos
+          const { data: veics } = await supabase
+            .from('veiculos')
+            .select('placa, modelo, obd_nome_bluetooth, modalidade_rastreio, tipo_fonte_rastreamento');
+          if (veics) {
+            viaturas = veics.filter((v: any) => 
+              v.modalidade_rastreio === 'OBD2_BLUETOOTH' || 
+              v.tipo_fonte_rastreamento === 'obd_bluetooth' || 
+              v.tipo_fonte_rastreamento === 'obd2' || 
+              Boolean(v.obd_nome_bluetooth)
+            );
+          }
+        }
+      } catch (errDb) {
+        console.warn("[ZERO-TOUCH] Falha ao consultar Supabase:", errDb);
+      }
+    }
+
+    if (!viaturas || viaturas.length === 0) {
+      console.warn("[ZERO-TOUCH] Nenhuma viatura OBD2 encontrada no Supabase.");
+      return null;
+    }
+
+    // 2. Lista os dispositivos Bluetooth já pareados no celular Android
+    const btSerial = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+    let pairedDevices: any[] = [];
+
+    if (btSerial && typeof btSerial.list === 'function') {
+      pairedDevices = await new Promise((resolve) => {
+        btSerial.list(
+          (devices: any[]) => resolve(devices || []),
+          () => resolve([])
+        );
+      });
+    } else {
+      try {
+        pairedDevices = await BluetoothSerial.list();
+      } catch {
+        pairedDevices = [];
+      }
+    }
+
+    if (!pairedDevices || pairedDevices.length === 0) {
+      console.warn("[ZERO-TOUCH] Nenhum dispositivo Bluetooth pareado no Android.");
+      return null;
+    }
+
+    // 3. Cruza os dispositivos pareados com as viaturas cadastradas no Supabase
+    for (const viatura of viaturas) {
+      const nomeAlvo = (viatura.obd_nome_bluetooth || 'OBDII').trim().toUpperCase();
+
+      const match = pairedDevices.find(dev => 
+        dev.name && dev.name.toUpperCase().includes(nomeAlvo)
+      );
+
+      if (match) {
+        console.log(`[ZERO-TOUCH] Viatura identificada por proximidade: ${viatura.placa} (${match.name})`);
+
+        // Tenta conexão serial automática com o MAC Address do OBD2 encontrado
+        let conectado = false;
+        if (btSerial && typeof btSerial.connect === 'function') {
+          conectado = await new Promise<boolean>((resolve) => {
+            btSerial.connect(
+              match.address || match.id,
+              () => resolve(true),
+              () => resolve(false)
+            );
+          });
+        } else {
+          try {
+            await BluetoothSerial.connect(match.address || match.id).toPromise();
+            conectado = true;
+          } catch {
+            conectado = false;
+          }
+        }
+
+        if (conectado) {
+          console.log(`[ZERO-TOUCH] Conexão bem-sucedida com o OBD2 da viatura ${viatura.placa}!`);
+          return { placa: viatura.placa, conectado: true };
+        }
+      }
+    }
+
+    return null;
+  } catch (err) {
+    console.error("[ZERO-TOUCH] Erro na rotina de auto-detecção:", err);
+    return null;
+  }
+}
