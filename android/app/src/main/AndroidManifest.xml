@@ -87,5 +87,12 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="location|connectedDevice" />
+
+        <!-- Declaração do Serviço FrotasForegroundService com tipo location -->
+        <service
+            android:name=".FrotasForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="location" />
     </application>
 </manifest>
