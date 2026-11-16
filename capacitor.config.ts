@@ -7,6 +7,9 @@ const config: CapacitorConfig = {
   server: {
     url: 'https://frotas360.vercel.app',
     cleartext: true
+  },
+  android: {
+    versionCode: 245
   }
 };
 

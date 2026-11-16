@@ -1,7 +1,9 @@
 {
   "name": "frotas-360",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.3.0",
+  "build": "build-245",
+  "versionCode": 245,
   "type": "module",
   "scripts": {
     "dev": "vite",

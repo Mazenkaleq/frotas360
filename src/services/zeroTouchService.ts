@@ -2,3 +2,4 @@ import { executarAutoDetectZeroTouch, ViaturaDetectada } from './obdBluetoothSer
 
 export { executarAutoDetectZeroTouch };
 export type { ViaturaDetectada };
+
