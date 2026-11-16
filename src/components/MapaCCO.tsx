@@ -594,7 +594,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
         if (livePolylineRef.current) {
           // Atualiza apenas os pontos da linha existente com o novo array de coordenadas da sessão ativa
           livePolylineRef.current.setLatLngs(coordenadasDoTrajeto);
-        } else if (polylineGroupRef.current && coordenadasDoTrajeto.length > 0) {
+        } else if (mapInstanceRef.current && coordenadasDoTrajeto.length > 0) {
           // Cria a linha fininha caso ainda não exista no mapa
           livePolylineRef.current = L.polyline(coordenadasDoTrajeto, {
             color: '#3b82f6', // Azul padrão do rastro
@@ -602,13 +602,37 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
             opacity: 0.8,
             lineCap: 'round',
             lineJoin: 'round'
-          }).addTo(polylineGroupRef.current);
+          }).addTo(mapInstanceRef.current);
         }
 
         // Se a opção "Seguir Carro" estiver ativa, centraliza suavemente no último ponto
         if (seguirCamera && mapInstanceRef.current && coordenadasDoTrajeto.length > 0) {
           const ultimoPonto = coordenadasDoTrajeto[coordenadasDoTrajeto.length - 1];
           mapInstanceRef.current.panTo(ultimoPonto, { animate: true, duration: 1.0 });
+        }
+
+        // Marcadores discretos (Bolinhas Verde e Vermelha) no início e fim do trajeto
+        if (coordenadasDoTrajeto.length > 0 && mapInstanceRef.current) {
+          const primeiroPonto = coordenadasDoTrajeto[0];
+          const ultimoPonto = coordenadasDoTrajeto[coordenadasDoTrajeto.length - 1];
+
+          L.circleMarker(primeiroPonto, {
+            radius: 6,
+            fillColor: '#10B981', // Verde Início
+            color: '#FFFFFF',
+            weight: 2,
+            fillOpacity: 1
+          }).addTo(mapInstanceRef.current).bindPopup("Início da Corrida");
+
+          if (coordenadasDoTrajeto.length > 1 && (primeiroPonto[0] !== ultimoPonto[0] || primeiroPonto[1] !== ultimoPonto[1])) {
+            L.circleMarker(ultimoPonto, {
+              radius: 6,
+              fillColor: '#EF4444', // Vermelho Fim
+              color: '#FFFFFF',
+              weight: 2,
+              fillOpacity: 1
+            }).addTo(mapInstanceRef.current).bindPopup("Fim da Corrida");
+          }
         }
 
         // Processa os pontos através do RouteMatchingService (filtro cinemático + segmentação + OSRM match)
