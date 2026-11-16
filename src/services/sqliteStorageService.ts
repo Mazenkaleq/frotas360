@@ -374,6 +374,55 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
 export const sqliteStorage = new SqliteStorageServiceImpl();
 export const sqliteService = sqliteStorage;
 
+const sqlite = new SQLiteConnection(CapacitorSQLite);
+
+/**
+ * Inicialização explícita do banco local SQLite nativo (frotas_local_db)
+ */
+export async function inicializarBancoLocal() {
+  if (!Capacitor.isNativePlatform()) {
+    return null;
+  }
+  const isConn = (await sqlite.isConnection('frotas_local_db', false)).result;
+  const db = isConn 
+    ? await sqlite.retrieveConnection('frotas_local_db', false)
+    : await sqlite.createConnection('frotas_local_db', false, 'no-encryption', 1, false);
+  await db.open();
+
+  // Criação da tabela blindada para offline-first
+  const schema = `
+    CREATE TABLE IF NOT EXISTS pontos_trajeto (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sessao_id TEXT NOT NULL,
+      latitude REAL NOT NULL,
+      longitude REAL NOT NULL,
+      criado_em TEXT NOT NULL,
+      sincronizado INTEGER DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_pontos_sync ON pontos_trajeto (sincronizado);
+  `;
+  await db.execute(schema);
+  return db;
+}
+
+/**
+ * Salva o ponto de GPS e telemetria no SQLite nativo com tratamento de exceção seguro
+ */
+export async function salvarPontoNativoSeguro(sessaoId: string, lat: number, lng: number) {
+  try {
+    if (!Capacitor.isNativePlatform()) return;
+    const isConn = (await sqlite.isConnection('frotas_local_db', false)).result;
+    const db = isConn
+      ? await sqlite.retrieveConnection('frotas_local_db', false)
+      : await inicializarBancoLocal();
+    if (!db) return;
+    const query = `INSERT INTO pontos_trajeto (sessao_id, latitude, longitude, criado_em, sincronizado) VALUES (?, ?, ?, ?, 0)`;
+    await db.run(query, [sessaoId, lat, lng, new Date().toISOString()]);
+  } catch (error) {
+    console.warn("[FROTAS 360 NATIVO] Falha temporária no SQLite local, mantendo thread ativa:", error);
+  }
+}
+
 /**
  * Salva o ponto de GPS e telemetria no SQLite local com segurança offline-first (função exportada para uso direto)
  */
