@@ -1,7 +1,7 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { sqliteStorage } from './sqliteStorageService';
 
-const REQUIRED_IDLE_CYCLES = 2; // Reduzido para resposta mais rápida ao desligar (Zero-Touch)
+const REQUIRED_IDLE_CYCLES = 8; // ~12 segundos (8 ciclos de 1.5s) com RPM=0 e Vel=0 para confirmação robusta de corte
 let idleCounter = 0;
 
 export interface WatchdogIgnicaoResultado {
@@ -14,7 +14,7 @@ export interface WatchdogIgnicaoResultado {
 /**
  * Processador autônomo do Watchdog de Ignição.
  * Monitora rotação do motor (RPM) e deslocamento (Velocidade).
- * Quando ambos permanecem zerados por ciclos consecutivos consistentes (REQUIRED_IDLE_CYCLES = 2),
+ * Quando ambos permanecem zerados por 10-15 segundos (REQUIRED_IDLE_CYCLES = 8 em loops de 1.5s),
  * dispara o encerramento atômico imediato no Supabase e na base local SQLite.
  */
 export async function processarWatchdogIgnicao(

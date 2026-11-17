@@ -1357,24 +1357,24 @@ export const PainelCondutorNativo: React.FC = () => {
           }).catch(() => {});
         }
 
-        // Exige 2 ciclos consecutivos consistentes com RPM zero e parado
+        // Exige 4 ciclos consecutivos com RPM zero e parado antes de disparar o timer de corte
         if (rpmReal === 0 && veiculoParadoEstrito) {
           ciclosRpmZeroConsecutivosRef.current += 1;
         } else {
           ciclosRpmZeroConsecutivosRef.current = 0;
         }
 
-        // 2 ciclos consecutivos confirmam que a ignição foi desligada
-        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 2;
+        // Ciclos consecutivos confirmam pré-condição de motor em repouso
+        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 4;
 
         // O motor é considerado desligado se o corte foi confirmado com RPM=0 e Vel=0,
-        // ou se houve desconexão do OBD com veículo parado por mais de 5 segundos.
+        // ou se houve desconexão do OBD com veículo parado por mais de 10-12 segundos.
         const motorDesligado = !emDeslocamentoReal && veiculoParadoEstrito && !motorComprovadamenteLigado && (
           (corteIgnicaoConfirmado && rpmReal === 0) ||
-          (obdDesconectado && tempoSemRespostaObdMs > (emSegundoPlano ? 12000 : 5000))
+          (obdDesconectado && tempoSemRespostaObdMs >= 12000)
         );
 
-        // Se estiver offline/sem internet mas com sessão ativa, garante que o timer de corte NÃO dispare
+        // Se estiver offline/sem internet mas com sessão ativa, garante que o timer de corte NÃO dispare se houver motor ligado
         if (estaSemConexaoInternet && (emDeslocamentoReal || motorComprovadamenteLigado)) {
           inicioCorteIgnicaoRef.current = null;
         }
@@ -1385,20 +1385,20 @@ export const PainelCondutorNativo: React.FC = () => {
         }
 
         // =========================================================================
-        // MÁQUINA DE ESTADOS: MODO A (PARADAS UNIFICADAS) vs MODO B (CORTE IMEDIATO)
+        // MÁQUINA DE ESTADOS: MODO B (CORTE POR IGNIÇÃO 10-15s) vs MODO A (PARADAS UNIFICADAS)
         // =========================================================================
         if (sessaoAtiva && motorDesligado) {
           if (modoEncerramento === 'MODO_B_IMEDIATO' || tempoToleranciaMinutos === 0) {
             // =====================================================================
-            // MODO B: Corte Imediato por Ignição (Debounce ágil de 1.5 segundo pós-corte)
+            // MODO B: Corte por Ignição desligada (persistente por 10 a 15 segundos)
             // =====================================================================
             if (!inicioCorteIgnicaoRef.current) {
               inicioCorteIgnicaoRef.current = Date.now();
-              console.log('[Modo B - Watchdog] Corte de ignição detectado (RPM=0). Aguardando confirmação final...');
+              console.log('[Modo B - Watchdog] Corte de ignição detectado (RPM=0). Iniciando janela de confirmação de 12 segundos...');
             } else {
               const decorridoCorteMs = Date.now() - inicioCorteIgnicaoRef.current;
-              if (decorridoCorteMs >= 1500 && !encerrandoRef.current) {
-                console.log(`[Modo B - Corte Imediato] Motor permaneceu desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s. Encerrando corrida 100% automático...`);
+              if (decorridoCorteMs >= 12000 && !encerrandoRef.current) {
+                console.log(`[Modo B - Corte Confirmado] Motor permaneceu desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s (faixa 10-15s). Encerrando turno e liberando viatura...`);
                 encerrandoRef.current = true;
                 audioFeedback.tocarFimCorrida();
                 gerenciarNotificacaoPersistente(false);
