@@ -1346,6 +1346,12 @@ export const PainelCondutorNativo: React.FC = () => {
               encerrandoRef.current = true;
               processarEncerramentoAutomaticoTurno(String(sessaoAtiva.id));
 
+              // Limpeza visual imediata no disparo do evento por RPM 0
+              setDistanciaTotal(0);
+              distanciaTotalRef.current = 0;
+              setVelocidade(0);
+              setObdData(prev => ({ ...prev, tensaoBateria: 0.0, rpm: 0, velocidade: 0 }));
+
               audioFeedback.tocarFimCorrida();
               gerenciarNotificacaoPersistente(false);
               setToastNotificacao('Corrida encerrada automaticamente por desligamento do motor.');
@@ -1400,6 +1406,13 @@ export const PainelCondutorNativo: React.FC = () => {
               if (decorridoCorteMs >= 12000 && !encerrandoRef.current) {
                 console.log(`[Modo B - Corte Confirmado] Motor permaneceu desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s (faixa 10-15s). Encerrando turno e liberando viatura...`);
                 encerrandoRef.current = true;
+
+                // Limpeza visual imediata no disparo do evento por RPM 0
+                setDistanciaTotal(0);
+                distanciaTotalRef.current = 0;
+                setVelocidade(0);
+                setObdData(prev => ({ ...prev, tensaoBateria: 0.0, rpm: 0, velocidade: 0 }));
+
                 audioFeedback.tocarFimCorrida();
                 gerenciarNotificacaoPersistente(false);
                 setToastNotificacao('Corrida encerrada automaticamente por desligamento do veículo.');
@@ -1444,6 +1457,13 @@ export const PainelCondutorNativo: React.FC = () => {
               console.log(`[Modo A - Tolerância Expirada] Tempo de parada (${tempoToleranciaMinutos} min) esgotado sem religamento. Encerrando sessão...`);
               encerrandoRef.current = true;
               emParadaTemporariaModoARef.current = false;
+
+              // Limpeza visual imediata no disparo do evento por RPM 0
+              setDistanciaTotal(0);
+              distanciaTotalRef.current = 0;
+              setVelocidade(0);
+              setObdData(prev => ({ ...prev, tensaoBateria: 0.0, rpm: 0, velocidade: 0 }));
+
               audioFeedback.tocarFimCorrida();
               gerenciarNotificacaoPersistente(false);
               setToastNotificacao('Corrida e Turno encerrados automaticamente por tempo limite de parada (Modo A).');
