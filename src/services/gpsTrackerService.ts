@@ -364,6 +364,7 @@ class GpsTrackerService {
     this.ultimoPontoValidoAntiSalto = null;
     this.queue = [];
     this.salvarFilaLocal();
+    this.lastPoint = null;
     telemetriaQueue.limparTodaFila().catch(() => {});
     this.notify();
     console.log('[GpsTrackerService] Turno de condução encerrado. Viatura liberada.');

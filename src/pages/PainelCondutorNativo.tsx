@@ -1937,6 +1937,11 @@ export const PainelCondutorNativo: React.FC = () => {
     const veiculoIdAtual = veiculoAtivo.id;
     const motoristaIdAtual = motorista?.id;
 
+    // Snapshot das distâncias acumuladas no turno antes do reset atômico
+    const distTotalSnapshotKm = +(distanciaTotalRef.current || distanciaTotal).toFixed(2);
+    const distGpsSnapshotM = Math.round(distanciaGpsMetrosRef.current || (distTotalSnapshotKm * 1000));
+    const distObdSnapshotM = Math.round(obdBluetoothService.getDistanciaAcumuladaMetros() || distanciaObdMetrosRef.current || 0);
+
     // Regra "Dorme Tudo": Reseta imediatamente contadores visuais na interface
     setVelocidade(0);
     setDistanciaTotal(0);
@@ -1986,7 +1991,7 @@ export const PainelCondutorNativo: React.FC = () => {
 
       // 2. Gravar Obrigatoriamente a Coordenada Final ao Encerrar Turno / Liberar Carro
       // Envie imediatamente o pacote de liberação com sessao_id vinculado:
-      const odoFinalLiberacao = +((Number(veiculoAtivo.odometro_km) || 0) + (distanciaTotalRef.current || distanciaTotal)).toFixed(2);
+      const odoFinalLiberacao = +((Number(veiculoAtivo.odometro_km) || 0) + distTotalSnapshotKm).toFixed(2);
       try {
         await gravarPontoTelemetriaSupabase({
           sessaoId: sessaoIdAtual,
@@ -2033,7 +2038,7 @@ export const PainelCondutorNativo: React.FC = () => {
       // 4. Atualiza sessoes_viatura (finalizado_em: datetime('now'), status: 'finalizado')
       const inicioTime = sessaoAtiva?.iniciado_em ? new Date(sessaoAtiva.iniciado_em).getTime() : Date.now();
       const duracaoMinutos = Math.max(1, Math.round((Date.now() - inicioTime) / 60000));
-      const kmPercorrido = +distanciaTotal.toFixed(2);
+      const kmPercorrido = distTotalSnapshotKm;
       const kmFinal = +((veiculoAtivo.odometro_km || 0) + kmPercorrido).toFixed(2);
 
       // Ajusta os pontos de GPS na malha viária real (Snap to Roads) para o asfalto das vias
@@ -2067,8 +2072,8 @@ export const PainelCondutorNativo: React.FC = () => {
       const tensaoMin = minTensaoRef.current ?? 12.6;
 
       // Fusão e consolidação das distâncias por modalidade de hardware
-      const distGpsM = Math.round(distanciaGpsMetrosRef.current || (kmPercorrido * 1000));
-      const distObdM = Math.round(obdBluetoothService.getDistanciaAcumuladaMetros() || distanciaObdMetrosRef.current || 0);
+      const distGpsM = distGpsSnapshotM;
+      const distObdM = distObdSnapshotM;
 
       const tipoFonte = veiculoAtivo.tipo_fonte_rastreamento || 'celular';
       let qualidadeMedicao: 'OBD2_4G_NATIVO' | 'OBD2_BLUETOOTH' | 'FUSAO_HIBRIDA' | 'GPS_PURO' = 'GPS_PURO';
@@ -2993,14 +2998,10 @@ export const PainelCondutorNativo: React.FC = () => {
                       const rpmVal = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
                       const tensaoLida = obdData.tensaoBateria > 0 ? obdData.tensaoBateria : (trackerState.lastPoint?.tensao_bateria || 0);
                       
-                      // Motor desligado (RPM = 0):
-                      if (rpmVal === 0) {
-                        // Tensão não pode manter valor de alternador carregando (> 13.0V)
-                        if (tensaoLida > 13.0) {
-                          // Se tiver tensão real de repouso típica ou zerado
-                          return '12.4 V';
-                        }
-                        return tensaoLida > 0 ? `${tensaoLida} V` : '0.0 V';
+                      // Motor desligado (RPM = 0) ou desconectado:
+                      // Reseta para 0.0 V, sinalizando visualmente que o veículo está desligado
+                      if (rpmVal === 0 || obdData.status === 'desconectado') {
+                        return '0.0 V';
                       }
 
                       return tensaoLida > 0 ? `${tensaoLida} V` : '--';
