@@ -3,6 +3,7 @@ import { d1Api } from './d1Api';
 import { obdBluetoothService } from './obdBluetoothService';
 import { telemetriaService, filtrarPontoValido, calcularHaversineMetros } from './telemetriaService';
 import { telemetriaQueue } from './telemetriaQueue';
+import { sqliteStorage } from './sqliteStorageService';
 import { SnapToRoadService } from './snapToRoadService';
 
 export { SnapToRoadService, filtrarPontoValido };
@@ -297,6 +298,9 @@ class GpsTrackerService {
       this.bluetoothDeviceName = null;
     }
 
+    // Garante que o Foreground Service e WakeLock de CPU nativo estejam ativos
+    telemetriaService.ativarWakeLock().catch(() => {});
+
     return new Promise((resolve) => {
       try {
         this.watchId = navigator.geolocation.watchPosition(
@@ -341,6 +345,9 @@ class GpsTrackerService {
     if (this.fonteDado === 'obd_bluetooth') {
       obdBluetoothService.desconectar();
     }
+
+    // Libera o WakeLock do sistema e Foreground Service
+    telemetriaService.liberarWakeLock().catch(() => {});
 
     this.isTracking = false;
     this.isPaused = false;
@@ -434,7 +441,7 @@ class GpsTrackerService {
       // Trava oscilação do GPS: se OBD2 estiver conectado indicando 0 km/h, distFromLastMove é forçada a 0
       if (isObdConectado && velObdCheck === 0) {
         distFromLastMove = 0;
-      } else if (distFromLastMove >= 15 && velocidadeKmH >= 4) {
+      } else if (distFromLastMove >= 5 && velocidadeKmH >= 2.0) {
         this.lastMovementTime = now;
         this.lastMovementLat = currentLat;
         this.lastMovementLng = currentLng;
@@ -517,16 +524,26 @@ class GpsTrackerService {
 
     this.lastPoint = ponto;
 
-    // DEPOIS (Precisão Horizontal Estrita):
+    // DEPOIS (Precisão Horizontal Estrita com suporte a curvas de rua):
     const precisaoSatelite = Number(pos.coords.accuracy) || 999;
-    const precisaoConfiavel = precisaoSatelite <= 20;
-    const isDeslocamentoReal = (velocidadeKmH >= 2.5) && (distFromLastMove >= 10) && precisaoConfiavel;
+    const precisaoConfiavel = precisaoSatelite <= 35;
+    const isDeslocamentoReal = (velocidadeKmH >= 2.0) && (distFromLastMove >= 5) && precisaoConfiavel;
 
-    // 1. Armazena na fila offline (IndexedDB e memória) apenas se houver deslocamento real (>= 15m e >= 3.5 km/h)
+    // 1. Armazena na fila offline (IndexedDB, SQLite nativo e memória) apenas se houver deslocamento real (>= 5m e >= 2.0 km/h)
     if (isDeslocamentoReal) {
       this.queue.push(ponto);
       this.salvarFilaLocal();
       telemetriaQueue.enfileirarPonto(ponto).catch(e => console.warn('[GpsTrackerService] Erro ao enfileirar no IndexedDB:', e));
+
+      // Persistência imediata blindada no SQLite nativo local (pontos_trajeto)
+      if (this.sessaoId) {
+        sqliteStorage.salvarPontoOfflineSeguro({
+          sessaoId: String(this.sessaoId),
+          lat: ponto.latitude,
+          lng: ponto.longitude,
+          timestamp: Date.now()
+        }).catch(() => {});
+      }
     }
 
     // 2. Dispara callback para atualização instantânea no CCO

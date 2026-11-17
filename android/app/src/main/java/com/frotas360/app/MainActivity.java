@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -30,6 +31,15 @@ public class MainActivity extends BridgeActivity {
             if (getBridge() != null && getBridge().getWebView() != null) {
                 WebView webView = getBridge().getWebView();
                 webView.addJavascriptInterface(new ForegroundServiceInterface(), "NativeForegroundService");
+                
+                // Configuração essencial para evitar suspensão de timers JS e WebView em segundo plano
+                WebSettings settings = webView.getSettings();
+                if (settings != null) {
+                    settings.setJavaScriptEnabled(true);
+                    settings.setDomStorageEnabled(true);
+                    settings.setDatabaseEnabled(true);
+                    settings.setGeolocationEnabled(true);
+                }
             }
         } catch (Exception ignored) {}
     }

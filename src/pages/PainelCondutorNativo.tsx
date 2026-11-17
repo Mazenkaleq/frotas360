@@ -836,8 +836,8 @@ export const PainelCondutorNativo: React.FC = () => {
           distanciaMetros = 999; // Primeiro ponto do turno (origem)
         }
 
-        const emMovimentoReal = velKmH >= 3.0 && distanciaMetros >= 10;
-        const statusOperacional = velKmH >= 3.0 ? 'em_transito' : 'parado_ligado';
+        const emMovimentoReal = velKmH >= 2.0 && distanciaMetros >= 5;
+        const statusOperacional = velKmH >= 2.0 ? 'em_transito' : 'parado_ligado';
 
         // Atualiza a viatura ativa na memória da tela
         setVeiculoAtivo(prev => prev ? {
@@ -851,7 +851,7 @@ export const PainelCondutorNativo: React.FC = () => {
         } : null);
 
         // 4. Acúmulo de distância percorrida na corrida atual com Trava Estrita de Odômetro Parado
-        if (velKmH >= 3.5) {
+        if (velKmH >= 2.0) {
           if (ultimaPosicaoOdometroRef.current) {
             const distMetrosOdo = calcularDistanciaMetros(
               ultimaPosicaoOdometroRef.current.lat,
@@ -861,7 +861,7 @@ export const PainelCondutorNativo: React.FC = () => {
             );
 
             // Rejeição estrita de pontos GPS com baixa precisão (> 25m) para odometria pura
-            if (distMetrosOdo >= 15 && distMetrosOdo <= 300 && precisaoGps <= 25) {
+            if (distMetrosOdo >= 5 && distMetrosOdo <= 300 && precisaoGps <= 25) {
               distanciaGpsMetrosRef.current += Math.round(distMetrosOdo);
 
               // Odometria OBD2 integrada da ECU (Modalidade B)
@@ -883,7 +883,7 @@ export const PainelCondutorNativo: React.FC = () => {
               distanciaTotalRef.current = novaDistKm;
               setDistanciaTotal(novaDistKm);
               ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
-            } else if (distMetrosOdo >= 15 && distMetrosOdo <= 300 && precisaoGps <= 50) {
+            } else if (distMetrosOdo >= 5 && distMetrosOdo <= 300 && precisaoGps <= 50) {
               // Permite avanço em condições intermediárias caso já tenha GPS consolidado
               distanciaGpsMetrosRef.current += Math.round(distMetrosOdo);
               const obdAcum = obdBluetoothService.getDistanciaAcumuladaMetros();
@@ -1063,8 +1063,8 @@ export const PainelCondutorNativo: React.FC = () => {
                   capturadoEm: new Date(agora).toISOString()
                 });
 
-                // Se o buffer atingir 6 pontos ou for o primeiro ponto de partida, dispara envio em lote imediatamente
-                if (bufferPontosSupabaseRef.current.length >= 6 || isPrimeiroPonto) {
+                // Se o buffer atingir 3 pontos (ou for o primeiro ponto), dispara envio em lote imediatamente para resposta ultrarrápida no CCO
+                if (bufferPontosSupabaseRef.current.length >= 3 || isPrimeiroPonto) {
                   descarregarBufferSupabase().catch(() => {});
                 }
               }
@@ -1213,11 +1213,11 @@ export const PainelCondutorNativo: React.FC = () => {
       }).catch(() => {});
     }, 1500);
 
-    // Timer periódico de 30 segundos para descarregar o buffer de telemetria em batch no Supabase e fila offline
+    // Timer periódico de 6 segundos para descarregar o buffer de telemetria em batch no Supabase e fila offline
     const batchTimer = setInterval(() => {
       descarregarBufferSupabase().catch(() => {});
       descarregarFilaOffline().catch(() => {});
-    }, 30000);
+    }, 6000);
 
     return () => {
       clearInterval(heartbeatTimer);

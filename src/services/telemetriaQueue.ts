@@ -279,7 +279,7 @@ export class TelemetriaQueueService {
 
     this.syncInterval = setInterval(() => {
       this.descarregarParaSupabase().catch(() => {});
-    }, 12000);
+    }, 5000);
   }
 
   /**
