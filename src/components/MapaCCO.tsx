@@ -4,6 +4,7 @@ import { Veiculo, EventoAlerta } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
 import { d1Api } from '../services/d1Api';
+import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 import { RouteMatchingService } from '../services/routeMatchingService';
 import { Crosshair, Route, Eye, EyeOff, Navigation2, Compass } from 'lucide-react';
 
@@ -500,12 +501,17 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
     // 2. Carrega o histórico recente de coordenadas da viatura em historico_posicoes e traça o trajeto
     const carregarETraçarRota = async () => {
-      if (!polylineGroupRef.current) return;
+      const mapInst = mapInstanceRef.current;
+      const polyGrp = polylineGroupRef.current;
+      if (!polyGrp || !mapInst) return;
 
       // Se não houver viatura selecionada ou exibirTrajeto for falso, limpa as linhas imediatamente
       if (!veiculoSelecionadoId || !exibirTrajeto) {
-        polylineGroupRef.current.clearLayers();
-        livePolylineRef.current = null;
+        polyGrp.clearLayers();
+        if (livePolylineRef.current) {
+          mapInst.removeLayer(livePolylineRef.current);
+          livePolylineRef.current = null;
+        }
         return;
       }
 
@@ -514,24 +520,65 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
         let historico: any[] = [];
         const hoje = new Date().toISOString().slice(0, 10);
 
-        // 1. Tenta obter a sessão ativa apenas se o veículo não estiver explicitamente livre/disponível
-        let sAtiva = null;
-        const isDisponivelOuLivre = vAtual?.status_operacional === 'disponivel' && !vAtual?.em_viagem && !vAtual?.motorista_id && !vAtual?.motorista_ativo_id;
-        if (!isDisponivelOuLivre) {
-          sAtiva = await d1Api.getSessaoAtivaVeiculo(veiculoSelecionadoId);
+        // 1. Tenta buscar pontos no Supabase primeiro (FONTE NATIVA DE TELEMETRIA)
+        if (isSupabaseConfigured && supabase) {
+          try {
+            let querySupabase = supabase
+              .from('historico_posicoes')
+              .select('*')
+              .eq('veiculo_id', String(veiculoSelecionadoId))
+              .gte('capturado_em', `${hoje}T00:00:00Z`)
+              .order('capturado_em', { ascending: true })
+              .limit(3000);
+
+            const { data: posSupabase, error: errSupabase } = await querySupabase;
+            if (!errSupabase && posSupabase && posSupabase.length > 0) {
+              historico = posSupabase.map((p: any) => ({
+                id: p.id,
+                tenant_id: p.tenant_id,
+                veiculo_id: p.veiculo_id,
+                dispositivo_id: p.dispositivo_id || 0,
+                motorista_id: p.motorista_id || null,
+                sessao_id: p.sessao_id || null,
+                latitude: Number(p.latitude),
+                longitude: Number(p.longitude),
+                velocidade: Number(p.velocidade || 0),
+                rumo: Number(p.rumo || 0),
+                ignicao: Boolean(p.ignicao),
+                temperatura_motor: p.temperatura_motor ? Number(p.temperatura_motor) : undefined,
+                rpm: p.rpm ? Number(p.rpm) : undefined,
+                tensao_bateria: p.tensao_bateria ? Number(p.tensao_bateria) : undefined,
+                odometro: Number(p.odometro_km || p.odometro || 0),
+                capturado_em: p.capturado_em || p.criado_em,
+                data_hora: p.capturado_em || p.criado_em,
+                data_hora_gps: p.capturado_em || p.criado_em
+              }));
+            }
+          } catch (eSup) {
+            console.warn('[MapaCCO] Erro ao buscar trajeto no Supabase, tentando fallback local/D1:', eSup);
+          }
         }
 
-        if (sAtiva && sAtiva.iniciado_em) {
-          historico = await d1Api.getHistoricoPeriodo(
-            veiculoSelecionadoId,
-            sAtiva.iniciado_em,
-            sAtiva.finalizado_em || null,
-            sAtiva.motorista_id,
-            sAtiva.id
-          );
+        // 2. Se não encontrou no Supabase, busca por sessão ativa no D1 / LocalDB
+        if (!historico || historico.length === 0) {
+          let sAtiva = null;
+          const isDisponivelOuLivre = vAtual?.status_operacional === 'disponivel' && !vAtual?.em_viagem && !vAtual?.motorista_id && !vAtual?.motorista_ativo_id;
+          if (!isDisponivelOuLivre) {
+            sAtiva = await d1Api.getSessaoAtivaVeiculo(veiculoSelecionadoId);
+          }
+
+          if (sAtiva && sAtiva.iniciado_em) {
+            historico = await d1Api.getHistoricoPeriodo(
+              veiculoSelecionadoId,
+              sAtiva.iniciado_em,
+              sAtiva.finalizado_em || null,
+              sAtiva.motorista_id,
+              sAtiva.id
+            );
+          }
         }
 
-        // 2. Se não houver sessão ativa ou se estiver vazia, busca a última sessão finalizada da viatura no dia de hoje
+        // 3. Se ainda não encontrou, busca última sessão do dia no D1
         if (!historico || historico.length === 0) {
           const todasSessoes = await d1Api.getSessoesViatura(veiculoSelecionadoId);
           const sessaoHoje = (todasSessoes || []).find(s => {
@@ -550,15 +597,18 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
           }
         }
 
-        // 3. Caso ainda assim não haja sessões, busca o histórico de posições da data de hoje para a viatura
+        // 4. Caso ainda assim não haja sessões, busca histórico direto da data de hoje para a viatura
         if (!historico || historico.length === 0) {
           const tid = vAtual?.tenant_id || d1Api.getTenantAtivoId();
           historico = await d1Api.getHistorico(veiculoSelecionadoId, tid, 'hoje');
         }
 
         if (!historico || historico.length === 0) {
-          polylineGroupRef.current.clearLayers();
-          livePolylineRef.current = null;
+          polyGrp.clearLayers();
+          if (livePolylineRef.current) {
+            mapInst.removeLayer(livePolylineRef.current);
+            livePolylineRef.current = null;
+          }
           return;
         }
 
@@ -585,123 +635,115 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
           }
         }
 
-        // Extrai todas as coordenadas sequenciais da sessão ativa
+        // Extrai todas as coordenadas sequenciais da sessão / dia
         const coordenadasDoTrajeto: [number, number][] = historico
           .map(h => [Number(h.latitude), Number(h.longitude)] as [number, number])
           .filter(([lat, lng]) => !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0));
 
-        // Ajuste cirúrgico na camada de polylines do Leaflet
-        if (livePolylineRef.current) {
-          // Atualiza apenas os pontos da linha existente com o novo array de coordenadas da sessão ativa
-          livePolylineRef.current.setLatLngs(coordenadasDoTrajeto);
-        } else if (mapInstanceRef.current && coordenadasDoTrajeto.length > 0) {
-          // Cria a linha fininha caso ainda não exista no mapa
-          livePolylineRef.current = L.polyline(coordenadasDoTrajeto, {
-            color: '#3b82f6', // Azul padrão do rastro
-            weight: 3,        // Linha fina conforme o padrão desejado
-            opacity: 0.8,
-            lineCap: 'round',
-            lineJoin: 'round'
-          }).addTo(mapInstanceRef.current);
-        }
-
-        // Se a opção "Seguir Carro" estiver ativa, centraliza suavemente no último ponto
-        if (seguirCamera && mapInstanceRef.current && coordenadasDoTrajeto.length > 0) {
-          const ultimoPonto = coordenadasDoTrajeto[coordenadasDoTrajeto.length - 1];
-          mapInstanceRef.current.panTo(ultimoPonto, { animate: true, duration: 1.0 });
-        }
-
-        // Marcadores discretos (Bolinhas Verde e Vermelha) no início e fim do trajeto
-        if (coordenadasDoTrajeto.length > 0 && mapInstanceRef.current) {
-          const primeiroPonto = coordenadasDoTrajeto[0];
-          const ultimoPonto = coordenadasDoTrajeto[coordenadasDoTrajeto.length - 1];
-
-          L.circleMarker(primeiroPonto, {
-            radius: 6,
-            fillColor: '#10B981', // Verde Início
-            color: '#FFFFFF',
-            weight: 2,
-            fillOpacity: 1
-          }).addTo(mapInstanceRef.current).bindPopup("Início da Corrida");
-
-          if (coordenadasDoTrajeto.length > 1 && (primeiroPonto[0] !== ultimoPonto[0] || primeiroPonto[1] !== ultimoPonto[1])) {
-            L.circleMarker(ultimoPonto, {
-              radius: 6,
-              fillColor: '#EF4444', // Vermelho Fim
-              color: '#FFFFFF',
-              weight: 2,
-              fillOpacity: 1
-            }).addTo(mapInstanceRef.current).bindPopup("Fim da Corrida");
+        if (coordenadasDoTrajeto.length < 2) {
+          polyGrp.clearLayers();
+          if (livePolylineRef.current) {
+            mapInst.removeLayer(livePolylineRef.current);
+            livePolylineRef.current = null;
           }
+          return;
         }
 
         // Processa os pontos através do RouteMatchingService (filtro cinemático + segmentação + OSRM match)
         const segmentosProcessados = await RouteMatchingService.processarTrajetoCompleto(historico);
 
-        polylineGroupRef.current.clearLayers();
+        // Limpa camadas anteriores de traçado antes de renderizar os novos segmentos
+        polyGrp.clearLayers();
+        if (livePolylineRef.current) {
+          mapInst.removeLayer(livePolylineRef.current);
+          livePolylineRef.current = null;
+        }
 
         let totalPontosValidos = 0;
         let primeiroPonto: [number, number] | null = null;
         let ultimoPonto: [number, number] | null = null;
 
-        segmentosProcessados.forEach((seg) => {
-          if (!seg.coordenadas || seg.coordenadas.length < 2) return;
+        // Se o processamento do RouteMatching retornar segmentos, renderiza com destaque
+        if (segmentosProcessados && segmentosProcessados.length > 0) {
+          segmentosProcessados.forEach((seg) => {
+            if (!seg.coordenadas || seg.coordenadas.length < 2) return;
 
-          totalPontosValidos += seg.coordenadas.length;
-          if (!primeiroPonto) primeiroPonto = seg.coordenadas[0];
-          ultimoPonto = seg.coordenadas[seg.coordenadas.length - 1];
+            totalPontosValidos += seg.coordenadas.length;
+            if (!primeiroPonto) primeiroPonto = seg.coordenadas[0];
+            ultimoPonto = seg.coordenadas[seg.coordenadas.length - 1];
 
-          if (seg.tipo === 'rua') {
-            // Trecho casado à malha viária: Polilinha azul #0284c7 (largura 5, opacidade 0.95)
+            // Traçado com destaque vibrante:
+            // 1. Glow amarelo/dourado de fundo
             L.polyline(seg.coordenadas, {
-              color: '#38bdf8',
+              color: '#fbbf24', // Âmbar/Amarelo Glow
               weight: 8,
-              opacity: 0.3,
+              opacity: 0.35,
               lineCap: 'round',
               lineJoin: 'round'
-            }).addTo(polylineGroupRef.current!);
+            }).addTo(polyGrp);
 
+            // 2. Linha principal em Amarelo/Ouro vibrante (#eab308 / #facc15)
             L.polyline(seg.coordenadas, {
-              color: '#0284c7',
+              color: '#eab308', // Linha amarela destacada do percurso
               weight: 5,
               opacity: 0.95,
               lineCap: 'round',
               lineJoin: 'round'
-            }).addTo(polylineGroupRef.current!);
-          } else {
-            // Trechos de trilha original ou sinal fraco: linha tracejada amarela
-            L.polyline(seg.coordenadas, {
-              color: '#f59e0b',
-              weight: 4,
-              opacity: 0.9,
-              dashArray: '6, 8',
-              lineCap: 'round',
-              lineJoin: 'round'
-            }).addTo(polylineGroupRef.current!);
-          }
-        });
+            }).addTo(polyGrp);
+          });
+        }
 
-        // Marcadores minimalistas: Verde Esmeralda (#10B981) no início e Vermelho (#EF4444) no fim
+        // Fallback imediato: se o matching viário não gerou polilinhas, traça as coordenadas brutas do trajeto
+        if (totalPontosValidos === 0 && coordenadasDoTrajeto.length >= 2) {
+          primeiroPonto = coordenadasDoTrajeto[0];
+          ultimoPonto = coordenadasDoTrajeto[coordenadasDoTrajeto.length - 1];
+          totalPontosValidos = coordenadasDoTrajeto.length;
+
+          // Glow amarelo
+          L.polyline(coordenadasDoTrajeto, {
+            color: '#fbbf24',
+            weight: 8,
+            opacity: 0.35,
+            lineCap: 'round',
+            lineJoin: 'round'
+          }).addTo(polyGrp);
+
+          // Linha amarela destacada
+          L.polyline(coordenadasDoTrajeto, {
+            color: '#eab308',
+            weight: 5,
+            opacity: 0.95,
+            lineCap: 'round',
+            lineJoin: 'round'
+          }).addTo(polyGrp);
+        }
+
+        // Marcadores discretos (Bolinhas Verde e Vermelha) no início e fim do trajeto
         if (primeiroPonto) {
           L.circleMarker(primeiroPonto, {
             radius: 6,
             color: '#FFFFFF',
-            fillColor: '#10B981',
+            fillColor: '#10B981', // Verde Início
             fillOpacity: 1,
             weight: 2
-          }).bindPopup('Início da Corrida')
-            .addTo(polylineGroupRef.current);
+          }).bindPopup('Início da Corrida / Dia')
+            .addTo(polyGrp);
         }
 
         if (ultimoPonto && totalPontosValidos > 1 && (primeiroPonto![0] !== ultimoPonto[0] || primeiroPonto![1] !== ultimoPonto[1])) {
           L.circleMarker(ultimoPonto, {
             radius: 6,
             color: '#FFFFFF',
-            fillColor: '#EF4444',
+            fillColor: '#EF4444', // Vermelho Fim
             fillOpacity: 1,
             weight: 2
-          }).bindPopup('Fim da Corrida')
-            .addTo(polylineGroupRef.current);
+          }).bindPopup('Fim da Corrida / Atual')
+            .addTo(polyGrp);
+        }
+
+        // Se a opção "Seguir Carro" estiver ativa, centraliza suavemente no último ponto
+        if (seguirCamera && ultimoPonto) {
+          mapInst.panTo(ultimoPonto, { animate: true, duration: 1.0 });
         }
       } catch (err) {
         console.warn('[MapaCCO] Erro ao carregar trajeto da viatura:', err);
