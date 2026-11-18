@@ -233,9 +233,12 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
     }
   };
 
-  // 1. Condição estrita de condutor ativo em operação (evita renderizar condutor se o carro estiver explicitamente livre/sem sessão)
+  // 1. Condição estrita de condutor ativo em operação:
+  // Requer ignição ativa (ou RPM > 0) e telemetria recente para não manter condutor preso em sessão fantasma
   const temCondutorAtivo = Boolean(
     veiculo.status_operacional !== 'disponivel' &&
+    veiculo.status_operacional !== 'desligado' &&
+    (ignicaoAtiva || (Number(veiculo.ultimo_rpm || 0) > 0)) &&
     (veiculo.em_viagem || veiculo.motorista_ativo_id || veiculo.motorista_id || veiculo.motorista_ativo_nome)
   );
 

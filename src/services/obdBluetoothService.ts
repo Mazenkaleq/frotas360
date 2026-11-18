@@ -27,6 +27,7 @@ export interface ObdTelemetria {
   distanciaAcumuladaMetros: number;
   status: 'desconectado' | 'conectando' | 'conectado_bluetooth' | 'emulado';
   conectado?: boolean;
+  ignicao?: boolean;
   dispositivoNome: string | null;
   ultimoComando?: string;
   atualizadoEm: string;
@@ -113,6 +114,7 @@ class ObdBluetoothService {
   private notify(): void {
     this.ultimoPacoteRecebidoTime = Date.now();
     this.telemetria.conectado = this.isConnected;
+    this.telemetria.ignicao = this.isConnected && (this.telemetria.rpm > 0 || (this.telemetria.tensaoBateria >= 13.2));
     this.telemetria.atualizadoEm = new Date().toISOString();
     this.listeners.forEach(fn => fn({ ...this.telemetria }));
   }

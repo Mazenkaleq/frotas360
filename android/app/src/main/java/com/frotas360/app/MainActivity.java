@@ -48,8 +48,10 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void startService() {
             try {
-                // Inicia tanto o TrackingForegroundService quanto o FrotasForegroundService com Wakelock dedicado
+                // Inicia o TrackingForegroundService com ação explícita para ativar PARTIAL_WAKE_LOCK e GPS
                 Intent trackingIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
+                trackingIntent.setAction(TrackingForegroundService.ACTION_START_TRACKING);
+
                 Intent frotasIntent = new Intent(MainActivity.this, FrotasForegroundService.class);
                 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -59,6 +61,65 @@ public class MainActivity extends BridgeActivity {
                     MainActivity.this.startService(trackingIntent);
                     MainActivity.this.startService(frotasIntent);
                 }
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+
+        @JavascriptInterface
+        public void acquireWakeLock() {
+            try {
+                Intent trackingIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
+                trackingIntent.setAction(TrackingForegroundService.ACTION_START_TRACKING);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(trackingIntent);
+                } else {
+                    MainActivity.this.startService(trackingIntent);
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+
+        @JavascriptInterface
+        public void releaseWakeLock() {
+            try {
+                Intent trackingIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
+                trackingIntent.setAction(TrackingForegroundService.ACTION_STOP);
+                MainActivity.this.startService(trackingIntent);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+
+        @JavascriptInterface
+        public boolean isWakeLockHeld() {
+            return TrackingForegroundService.isWakeLockAtivo();
+        }
+
+        @JavascriptInterface
+        public String drainNativeLocations() {
+            try {
+                return TrackingForegroundService.drenarPontosJson();
+            } catch (Exception e) {
+                e.printStackTrace();
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public void setTrackingContext(String veiculoId, String sessaoId, String tenantId, String supabaseUrl, String anonKey) {
+            try {
+                TrackingForegroundService.configurarContextoRastreamento(veiculoId, sessaoId, tenantId, supabaseUrl, anonKey);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+
+        @JavascriptInterface
+        public void updateObdTelemetry(int rpm, boolean ignicao) {
+            try {
+                TrackingForegroundService.atualizarTelemetriaObd(rpm, ignicao);
             } catch (Exception e) {
                 e.printStackTrace();
             }

@@ -486,13 +486,26 @@ class TelemetriaService {
   /**
    * Solicita WakeLock da tela / CPU para evitar suspensão profunda do dispositivo móvel
    */
-  public async ativarWakeLock(): Promise<boolean> {
+  public async ativarWakeLock(contexto?: { veiculoId?: string | number; sessaoId?: string | number; tenantId?: string | number }): Promise<boolean> {
     try {
       // 1. Invoca Foreground Service Nativo Android via JavascriptInterface se disponível no APK
       if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.startService) {
         try {
           (window as any).NativeForegroundService.startService();
           console.log('[TelemetriaService] NativeForegroundService iniciado no APK Android.');
+
+          // Configura contexto do veículo/sessão e chaves do Supabase para o envio 100% nativo em Java
+          if (contexto && (window as any).NativeForegroundService.setTrackingContext) {
+            const url = import.meta.env.VITE_SUPABASE_URL || 'https://uyxiudoatazmtxatuitg.supabase.co';
+            const anon = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_knvtLX1E4xIAKI5LWmciqw_NN057PBo';
+            (window as any).NativeForegroundService.setTrackingContext(
+              String(contexto.veiculoId || ''),
+              String(contexto.sessaoId || ''),
+              String(contexto.tenantId || 'tenant-pmcv'),
+              url,
+              anon
+            );
+          }
 
           // Solicita exclusão de otimização de bateria se aplicável
           if ((window as any).NativeForegroundService.isIgnoringBatteryOptimizations && 

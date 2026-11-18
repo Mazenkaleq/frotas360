@@ -384,8 +384,10 @@ export const Veiculos: React.FC = () => {
                           const motId = v.motorista_ativo_id || v.motorista_id;
                           const motEncontrado = motId ? (motoristas || []).find(m => String(m.id) === String(motId)) : null;
                           const nomeExibicao = v.motorista_ativo_nome || motEncontrado?.nome || v.motorista?.nome;
+                          const ignicaoAtiva = v.ultima_ignicao === 1 || Number(v.ultimo_rpm || 0) > 0;
+                          const emOperacaoReal = v.status_operacional !== 'disponivel' && v.status_operacional !== 'desligado' && ignicaoAtiva;
                           
-                          if (nomeExibicao) {
+                          if (nomeExibicao && emOperacaoReal) {
                             return (
                               <span className="font-bold text-emerald-400 flex items-center gap-1 justify-end">
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -460,7 +462,7 @@ export const Veiculos: React.FC = () => {
                         <LogOut className="w-3.5 h-3.5" />
                         <span>{finalizandoId === v.id ? 'Liberando...' : 'Finalizar Turno / Liberar Viatura'}</span>
                       </button>
-                    ) : v.motorista_ativo_id ? (
+                    ) : (v.motorista_ativo_id && (v.ultima_ignicao === 1 || Number(v.ultimo_rpm || 0) > 0)) ? (
                       <div className="flex items-center gap-1.5 text-xs text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-xl border border-amber-500/20">
                         <Radio className="w-3.5 h-3.5 animate-pulse" />
                         <span>Em uso por <strong>{v.motorista_ativo_nome}</strong></span>

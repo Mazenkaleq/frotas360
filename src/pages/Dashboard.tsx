@@ -175,76 +175,88 @@ export const Dashboard: React.FC = () => {
         });
 
         // Atualiza reativamente as cores dos botões, badges e marcadores do mapa:
-        // 🟢 Verde (Em Trânsito): Sessão ativa ou em trânsito
-        // 🟡 Amarelo (Parado Ligado): Sessão ativa + velocidade < 2 km/h
-        // 🔵 Azul (Disponível): Sem motorista / liberado
-        // 🔴 Vermelho / Cinza (Desligado / Offline): Sem comunicação recente (> 3 minutos) ou desligado
+        // 🟢 Verde (Em Trânsito): Ignição ligada + velocidade >= 2.5 km/h
+        // 🟡 Amarelo (Parado Ligado): Ignição ligada + velocidade < 2.5 km/h
+        // 🔵 Azul (Disponível): Sem motorista / liberado ou motor desligado sem telemetria recente
+        // 🔴 Vermelho / Cinza (Desligado / Offline): Sem comunicação recente (> 5 minutos) ou desligado
         const veiculosAtualizados = veiculosBanco.map(v => {
           // Busca a sessão ativa vinculada a este veículo
           const sessao = mapaSessoes.get(String(v.id));
 
-          // Veículo só é considerado livre/disponível se não houver sessão ativa nem vínculo operacional
-          const isLivreOuDisponivel = !sessao && (v.status_operacional === 'disponivel' || v.em_viagem === false || !v.motorista_id);
-          const sessaoValida = isLivreOuDisponivel ? null : sessao;
-          const temSessao = Boolean(sessaoValida || (!isLivreOuDisponivel && (v.motorista_id || v.motorista_ativo_id)));
           const vel = Number(v.ultima_velocidade) || 0;
+          const rpmVal = Number(v.ultimo_rpm) || 0;
+          const velTratada = vel;
 
           // Verifica última comunicação (> 5 minutos tolerância UTC)
           let semComunicacao = false;
+          let diffMin = 999;
           const dataSinc = v.sincronizado_em || v.ultima_atualizacao;
           const ms = parseDataUtcMs(dataSinc);
           if (ms > 0) {
-            const diffMin = Math.abs(agora - ms) / 60000;
-            // Tolerância de 5 minutos para comunicação ativa
+            diffMin = Math.abs(agora - ms) / 60000;
             if (diffMin > 5) {
               semComunicacao = true;
             }
           }
 
-          let statusOperacional: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | 'sem_comunicacao' = 'disponivel';
+          // Validação estrita de ignição e telemetria ativa recente (últimos 5 minutos):
+          // Motor só é considerado ligado se houver sinal recente com RPM > 0 ou ignição explícita
+          const telemetriaRecente = diffMin <= 5;
+          const ignicaoLigada = telemetriaRecente && (
+            v.ultima_ignicao === 1 || 
+            rpmVal > 0 || 
+            (v.ultima_ignicao == null && (rpmVal > 400 || velTratada >= 2.0))
+          );
 
-          const rpmVal = Number(v.ultimo_rpm) || 0;
-          // Exibe a velocidade real sem arredondar manobras lentas para zero
-          const velTratada = vel;
-          const ignicaoLigada = v.ultima_ignicao === 1 || (v.ultima_ignicao == null && (rpmVal > 400 || velTratada >= 2.0));
+          // Validação estrita de sessão ativa:
+          // Se a sessão existe no banco mas o veículo está sem telemetria recente (> 10 min) e com motor desligado,
+          // a sessão é considerada expirada/fantasma no painel CCO para não prender o motorista.
+          const sessaoExpirada = Boolean(sessao && !telemetriaRecente && !ignicaoLigada && diffMin > 10);
+          const sessaoValida = (sessao && !sessaoExpirada) ? sessao : null;
+
+          // Veículo só é considerado operacional se houver condutor E (ignição ligada OU sessão válida com telemetria ativa recente)
+          const temVinculoOperacional = Boolean(sessaoValida || ((v.motorista_id || v.motorista_ativo_id) && !sessaoExpirada));
+          const isOperacionalReal = Boolean(temVinculoOperacional && (ignicaoLigada || (telemetriaRecente && v.status_operacional !== 'disponivel' && v.status_operacional !== 'desligado')));
+
+          const isLivreOuDisponivel = !isOperacionalReal && (
+            v.status_operacional === 'disponivel' || 
+            v.status_operacional === 'desligado' || 
+            !ignicaoLigada || 
+            sessaoExpirada
+          );
+
+          let statusOperacional: 'em_transito' | 'parado_ligado' | 'desligado' | 'disponivel' | 'sem_comunicacao' = 'disponivel';
 
           if (isLivreOuDisponivel) {
             statusOperacional = 'disponivel';
           } else if (semComunicacao) {
-            // Se perdeu conexão (> 5 min) mas há sessão aberta ou motor com indicação de ignição/deslocamento:
-            // Marca como 'sem_comunicacao' (zona cega/buffer local), NUNCA encerrando como desligado
-            if (temSessao || ignicaoLigada || rpmVal > 0) {
+            // Se perdeu conexão (> 5 min) mas estava com ignição ligada ou em deslocamento recente (<= 15 min):
+            if (ignicaoLigada || (diffMin <= 15 && velTratada >= 2.0)) {
               statusOperacional = 'sem_comunicacao';
             } else {
-              statusOperacional = 'desligado';
+              statusOperacional = 'disponivel';
             }
-          } else if (v.status_operacional === 'desligado') {
-            statusOperacional = temSessao ? 'sem_comunicacao' : 'desligado';
           } else if (ignicaoLigada && velTratada >= 2.5) {
             statusOperacional = 'em_transito'; // 🟢 Verde (Em Trânsito)
           } else if (ignicaoLigada && velTratada < 2.5) {
             statusOperacional = 'parado_ligado'; // 🟡 Amarelo (Parado Ligado / Marcha Lenta)
-          } else if (v.status_operacional === 'disponivel' || (!temSessao && !v.motorista_id)) {
-            statusOperacional = 'disponivel'; // 🔵 Azul / Disponível (Livre para assumir)
-          } else if (temSessao) {
-            statusOperacional = velTratada >= 2.5 ? 'em_transito' : 'parado_ligado';
           } else {
-            statusOperacional = (v.status_operacional as any) || 'disponivel';
+            statusOperacional = 'disponivel'; // 🔵 Azul / Disponível (Aguardando Ignição)
           }
 
-          // Nome do motorista ativo extraído da sessão ou motorista_id
-          const motIdFinal = isLivreOuDisponivel ? null : (sessaoValida?.motorista_id || v.motorista_ativo_id || v.motorista_id || null);
-          const motNomeFinal = isLivreOuDisponivel ? null : (sessaoValida?.motorista_nome || (sessaoValida as any)?.motoristas?.nome || v.motorista_ativo_nome || v.motorista?.nome || null);
+          // Nome do motorista ativo extraído apenas se o veículo estiver de fato em operação real
+          const motIdFinal = isOperacionalReal ? (sessaoValida?.motorista_id || v.motorista_ativo_id || v.motorista_id || null) : null;
+          const motNomeFinal = isOperacionalReal ? (sessaoValida?.motorista_nome || (sessaoValida as any)?.motoristas?.nome || v.motorista_ativo_nome || v.motorista?.nome || null) : null;
 
           return {
             ...v,
-            em_viagem: isLivreOuDisponivel ? false : (v.em_viagem || Boolean(sessaoValida)),
+            em_viagem: isOperacionalReal,
             motorista_id: motIdFinal,
             motorista_ativo_id: motIdFinal,
             motorista_ativo_nome: motNomeFinal,
-            motorista: isLivreOuDisponivel ? undefined : (motNomeFinal 
+            motorista: isOperacionalReal ? (motNomeFinal 
               ? (v.motorista ? { ...v.motorista, id: motIdFinal || v.motorista.id, nome: motNomeFinal } : ({ id: motIdFinal || 'mot-ativo', nome: motNomeFinal, tenant_id: v.tenant_id, cpf: '', cnh_numero: '', cnh_categoria: '', cnh_validade: '', rfid_tag: '', telefone: '', status: 'ativo', criado_em: '' } as any))
-              : v.motorista),
+              : v.motorista) : undefined,
             status_operacional: statusOperacional as any
           };
         });

@@ -118,7 +118,8 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
     }
   }
 
-  const ignicaoLigada = veiculo.ultima_ignicao === 1 || veiculo.ultima_ignicao === true || String(veiculo.ultima_ignicao) === '1';
+  const rpmAtual = Number(veiculo.ultimo_rpm) || 0;
+  const ignicaoLigada = veiculo.ultima_ignicao === 1 || veiculo.ultima_ignicao === true || String(veiculo.ultima_ignicao) === '1' || rpmAtual > 0;
 
   // 3. Status Operacional Disponível (Viatura liberada / sem condutor ativo)
   if (veiculo.status_operacional === 'disponivel') {
@@ -137,8 +138,26 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
     };
   }
 
-  // 4. Parado Ligado em tempo real
-  if (veiculo.status_operacional === 'parado_ligado' && minutosAtras <= 3) {
+  // Se a viatura estiver com motor desligado ou telemetria expirada (> 5 min)
+  if (!ignicaoLigada && veiculo.status_operacional === 'desligado') {
+    return {
+      status: 'desligado',
+      label: 'Desligado / Em Espera',
+      corTexto: 'text-slate-400',
+      corBg: 'bg-slate-800/80',
+      corBorda: 'border-slate-700',
+      corPonto: 'bg-slate-500',
+      ultimaColetaTexto,
+      minutosAtras,
+      fonte,
+      badgeFonte,
+      tipoRastreamento,
+      armazenandoLocalmente: false
+    };
+  }
+
+  // 4. Parado Ligado em tempo real (requer ignição/RPM ativo e comunicação recente <= 5 min)
+  if (veiculo.status_operacional === 'parado_ligado' && minutosAtras <= 5 && ignicaoLigada) {
     return {
       status: 'online',
       label: 'PARADO LIGADO',
@@ -154,8 +173,8 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
     };
   }
 
-  // 5. Em Trânsito em tempo real
-  if (minutosAtras <= 3 && ignicaoLigada) {
+  // 5. Em Trânsito em tempo real (requer comunicação recente <= 5 min e ignição ativa)
+  if (minutosAtras <= 5 && ignicaoLigada) {
     return {
       status: 'online',
       label: 'EM TRÂNSITO (ONLINE)',
@@ -172,14 +191,12 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
   }
 
   // 6. Regra de Ausência de Sinal / Perda de Conexão com Motor Ligado ou em Sessão Ativa
-  const rpmAtual = Number(veiculo.ultimo_rpm) || 0;
   const emDeslocamentoOuLigado = ignicaoLigada || rpmAtual > 0 || Number(veiculo.ultima_velocidade) >= 2.0;
   const temSessaoOuCondutor = Boolean(veiculo.motorista_ativo_id || veiculo.motorista_id || (veiculo as any).em_viagem);
 
-  if (minutosAtras > 3 || veiculo.status_operacional === 'sem_comunicacao') {
-    // Se o veículo possui motor comprovadamente ligado, estava em deslocamento ou tem sessão aberta:
-    // NÃO está desligado: trata-se de perda de conexão / zona de sombra 4G com dados acumulando no IndexedDB
-    if (emDeslocamentoOuLigado || temSessaoOuCondutor) {
+  if (minutosAtras > 5 || veiculo.status_operacional === 'sem_comunicacao') {
+    // Se o veículo possui motor comprovadamente ligado ou estava em deslocamento recente:
+    if (emDeslocamentoOuLigado && minutosAtras <= 15) {
       return {
         status: 'sem_sinal',
         label: 'Sem Conexão / Armazenando Localmente',
@@ -196,10 +213,10 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
       };
     }
 
-    // Caso contrário, veículo sem sessão e sem telemetria recente
+    // Caso contrário, veículo sem telemetria recente/motor desligado
     return {
       status: 'desligado',
-      label: 'Desligado',
+      label: 'Desligado / Em Espera',
       corTexto: 'text-slate-400',
       corBg: 'bg-slate-800/80',
       corBorda: 'border-slate-700',
@@ -221,7 +238,7 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
   if (corteCorrente || ignicaoDesligada || veiculo.status_operacional === 'desligado') {
     return {
       status: corteCorrente ? 'sem_alimentacao' : 'desligado',
-      label: corteCorrente ? 'Corte de Alimentação' : 'Desligado',
+      label: corteCorrente ? 'Corte de Alimentação' : 'Desligado / Em Espera',
       corTexto: 'text-slate-400',
       corBg: 'bg-slate-800/80',
       corBorda: 'border-slate-700',
@@ -235,18 +252,35 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
     };
   }
 
-  // 6. Online Geral
+  // 8. Online Geral (se ignição ativa)
+  if (ignicaoLigada) {
+    return {
+      status: 'online',
+      label: 'Online',
+      corTexto: 'text-emerald-400',
+      corBg: 'bg-emerald-500/10',
+      corBorda: 'border-emerald-500/30',
+      corPonto: 'bg-emerald-400',
+      ultimaColetaTexto: 'Sinal em tempo real',
+      minutosAtras,
+      fonte,
+      badgeFonte,
+      tipoRastreamento
+    };
+  }
+
   return {
-    status: 'online',
-    label: 'Online',
-    corTexto: 'text-emerald-400',
-    corBg: 'bg-emerald-500/10',
-    corBorda: 'border-emerald-500/30',
-    corPonto: 'bg-emerald-400',
-    ultimaColetaTexto: 'Sinal em tempo real',
+    status: 'desligado',
+    label: 'Aguardando Ignição',
+    corTexto: 'text-slate-400',
+    corBg: 'bg-slate-800/80',
+    corBorda: 'border-slate-700',
+    corPonto: 'bg-slate-500',
+    ultimaColetaTexto,
     minutosAtras,
     fonte,
     badgeFonte,
-    tipoRastreamento
+    tipoRastreamento,
+    armazenandoLocalmente: false
   };
 }

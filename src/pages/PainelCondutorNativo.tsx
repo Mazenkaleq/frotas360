@@ -354,7 +354,11 @@ export const PainelCondutorNativo: React.FC = () => {
 
   const solicitarWakeLock = async () => {
     try {
-      await telemetriaService.ativarWakeLock();
+      await telemetriaService.ativarWakeLock({
+        veiculoId: veiculoAtivo?.id,
+        sessaoId: sessaoAtiva?.id,
+        tenantId: veiculoAtivo?.tenant_id || sessaoAtiva?.tenant_id || motorista?.tenant_id
+      });
       if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
         wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
         console.log('[CondutorPWA] Screen WakeLock ativado com sucesso.');
@@ -383,6 +387,36 @@ export const PainelCondutorNativo: React.FC = () => {
 
     try {
       sincronizandoFilaRef.current = true;
+
+      // 0. Drena pontos capturados nativamente pelo Foreground Service Android (quando em segundo plano / tela bloqueada)
+      if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.drainNativeLocations && sessaoAtiva && veiculoAtivo) {
+        try {
+          const pontosNativosStr = (window as any).NativeForegroundService.drainNativeLocations();
+          if (pontosNativosStr) {
+            const pontosNativos = JSON.parse(pontosNativosStr);
+            if (Array.isArray(pontosNativos) && pontosNativos.length > 0) {
+              const loteNativo: PontoTelemetriaItem[] = pontosNativos.map((p: any) => ({
+                sessaoId: sessaoAtiva.id,
+                veiculoId: veiculoAtivo.id,
+                tenantId: veiculoAtivo.tenant_id || sessaoAtiva.tenant_id || motorista?.tenant_id,
+                latitude: p.lat,
+                longitude: p.lng,
+                velocidade: typeof p.speed === 'number' && p.speed >= 0 ? +(p.speed * 3.6).toFixed(1) : 0,
+                rpm: obdBluetoothService.getTelemetria().rpm || 0,
+                ignicao: 1,
+                distanciaPercorridaM: 0,
+                precisaoGps: p.accuracy || 10,
+                rumo: p.heading >= 0 ? p.heading : 0,
+                capturadoEm: p.timestamp ? new Date(p.timestamp).toISOString() : new Date().toISOString()
+              }));
+              await gravarLoteTelemetriaSupabase(loteNativo);
+              console.log(`[ForegroundService] ${loteNativo.length} pontos nativos descarregados no Supabase.`);
+            }
+          }
+        } catch (eNative) {
+          console.warn('[ForegroundService] Falha ao drenar pontos nativos:', eNative);
+        }
+      }
 
       // Obtém lote de até 50 pontos para manter a requisição leve
       const pontosPendentes = await telemetriaQueue.obterPontosPendentes(50);
@@ -717,6 +751,56 @@ export const PainelCondutorNativo: React.FC = () => {
 
     return () => clearInterval(interval);
   }, [sessaoAtiva]);
+
+  // 4.1 Monitoramento de Ignição e Auto-Checkout em Segundo Plano (Zero-Touch)
+  // Escuta contínua da propriedade ignicao === false (ou RPM=0 e Vel=0) com debounce de segurança de 5s
+  useEffect(() => {
+    let contadorIgnicaoDesligada = 0;
+
+    const verificarEstadoIgnicao = async () => {
+      // Estado de ignição fornecido pelo OBD2 / telemetria viva
+      const telemetriaAtual = obdData;
+      const ignicaoDesligada = telemetriaAtual?.ignicao === false || 
+        (telemetriaAtual?.rpm === 0 && (telemetriaAtual?.velocidade || 0) < 1.0 && (telemetriaAtual?.tensaoBateria || 0) < 13.0);
+
+      if (ignicaoDesligada) {
+        contadorIgnicaoDesligada++;
+
+        // Se a ignição permanecer desligada por 5 segundos consecutivos (evita falso positivo em oscilação)
+        if (contadorIgnicaoDesligada >= 5 && sessaoAtiva && !encerrandoRef.current) {
+          console.log('[Zero-Touch] Ignição desligada detectada. Encerrando turno automaticamente...');
+          encerrandoRef.current = true;
+
+          try {
+            // 1. Limpeza visual imediata dos mostradores
+            setDistanciaTotal(0);
+            distanciaTotalRef.current = 0;
+            setVelocidade(0);
+            setObdData(prev => ({ ...prev, tensaoBateria: 0.0, rpm: 0, velocidade: 0, ignicao: false }));
+
+            // 2. Feedback sonoro e notificação persistente
+            audioFeedback.tocarFimCorrida();
+            gerenciarNotificacaoPersistente(false);
+            setToastNotificacao('Turno encerrado automaticamente por corte de ignição.');
+            setTimeout(() => setToastNotificacao(null), 4000);
+
+            // 3. Executa a rotina padrão de encerramento de turno e liberação do veículo
+            await handleEncerrarTurno(true, false);
+            console.log('[Zero-Touch] Turno e viatura encerrados e sincronizados com sucesso.');
+          } catch (error) {
+            console.error('[Zero-Touch] Erro ao encerrar turno automaticamente:', error);
+            encerrandoRef.current = false;
+          }
+        }
+      } else {
+        // Se a ignição estiver ligada, reseta o contador de segurança
+        contadorIgnicaoDesligada = 0;
+      }
+    };
+
+    const intervalo = setInterval(verificarEstadoIgnicao, 1000);
+    return () => clearInterval(intervalo);
+  }, [obdData?.ignicao, obdData?.rpm, obdData?.velocidade, obdData?.tensaoBateria, sessaoAtiva]);
 
   // 5. Rastreamento e persistência contínua de telemetria no D1 e CCO via watchPosition durante o turno
   useEffect(() => {
