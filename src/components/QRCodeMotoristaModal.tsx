@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Motorista } from '../types';
 import { useStore } from '../store/useStore';
+import { APP_BUILD_ID, getFullVersionString } from '../version';
 
 interface QRCodeMotoristaModalProps {
   isOpen: boolean;
@@ -193,6 +194,13 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
                 <code className="bg-slate-200/80 px-2 py-0.5 rounded text-[11px] font-mono text-slate-700">
                   {token}
                 </code>
+              </div>
+
+              <div className="flex items-center justify-between pt-1 text-[10px] text-slate-500">
+                <span className="font-medium text-slate-500">Versão Disponível:</span>
+                <span className="font-semibold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200/80">
+                  {getFullVersionString()}
+                </span>
               </div>
             </div>
           </div>
