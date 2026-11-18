@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.location.LocationRequest;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -257,8 +258,31 @@ public class TrackingForegroundService extends Service implements LocationListen
             return;
         }
         try {
-            // Tenta registrar o GPS_PROVIDER com alta prioridade
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            // Android 12+ (API 31+): Força LocationRequest com QUALITY_HIGH_ACCURACY contínua
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    LocationRequest request = new LocationRequest.Builder(INTERVALO_GPS_MS)
+                        .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+                        .setMinUpdateDistanceMeters(DISTANCIA_MIN_GPS_M)
+                        .setMinUpdateIntervalMillis(1000L)
+                        .setMaxUpdateDelayMillis(INTERVALO_GPS_MS)
+                        .build();
+
+                    locationManager.requestLocationUpdates(
+                        LocationManager.GPS_PROVIDER,
+                        request,
+                        ContextCompat.getMainExecutor(this),
+                        this
+                    );
+                    gpsRegistrado = true;
+                    Log.d(TAG, "LocationRequest (QUALITY_HIGH_ACCURACY) registrado com sucesso no Android S+.");
+                } catch (Throwable t) {
+                    Log.w(TAG, "Falha ao registrar LocationRequest no Android S+, usando fallback: " + t.getMessage());
+                }
+            }
+
+            // Fallback / Registro Padrão de Alta Precisão (GPS_PROVIDER direto do hardware)
+            if (!gpsRegistrado && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
                     INTERVALO_GPS_MS,
@@ -270,8 +294,7 @@ public class TrackingForegroundService extends Service implements LocationListen
                 Log.d(TAG, "GPS_PROVIDER registrado com sucesso.");
             }
 
-            // Fallback / Complemento com PASSIVE_PROVIDER ou NETWORK_PROVIDER para garantir 
-            // que os pontos continuem fluindo mesmo com a tela bloqueada e o chip GPS em latência
+            // Provedor complementar (NETWORK_PROVIDER) para cobrir túneis, garagens e transições
             if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 locationManager.requestLocationUpdates(
                     LocationManager.NETWORK_PROVIDER,
@@ -281,7 +304,7 @@ public class TrackingForegroundService extends Service implements LocationListen
                     Looper.getMainLooper()
                 );
                 gpsRegistrado = true;
-                Log.d(TAG, "NETWORK_PROVIDER registrado como suporte em segundo plano.");
+                Log.d(TAG, "NETWORK_PROVIDER registrado como suporte contínuo em segundo plano.");
             }
         } catch (SecurityException se) {
             Log.w(TAG, "SecurityException ao registrar GPS: " + se.getMessage());
