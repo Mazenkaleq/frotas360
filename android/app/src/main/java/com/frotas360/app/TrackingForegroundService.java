@@ -64,6 +64,8 @@ public class TrackingForegroundService extends Service implements LocationListen
     private static final long INTERVALO_GPS_MS = 2000L;                   // amostragem de 2s para máxima precisão contínua
     private static final float DISTANCIA_MIN_GPS_M = 0f;                  // 0m: garante captura temporal mesmo parado/baixa velocidade sem corte
     private static final long INTERVALO_TICK_MS = 5000L;
+    private static final long INTERVALO_MIN_GRAVACAO_MS = 1000L;          // Trava anti-duplicidade: mínimo de 1.000ms entre gravações
+    private static final double TOLERANCIA_DESLOCAMENTO_GRAUS = 0.000005; // ~0.5 metros em latitude/longitude
     private static final int MAX_PONTOS_FILA = 20000;
 
     // Fila nativa de pontos GPS (sobrevive à suspensão da WebView; drenada pelo JS)
@@ -98,6 +100,11 @@ public class TrackingForegroundService extends Service implements LocationListen
     private LocationManager locationManager;
     private boolean gpsRegistrado = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
+
+    // Controle anti-duplicidade em intervalos curtos
+    private long ultimoTimestampGravacaoMs = 0L;
+    private double ultimaLatGravada = 0.0;
+    private double ultimaLngGravada = 0.0;
 
     private final Runnable tickRunnable = new Runnable() {
         @Override
@@ -346,6 +353,25 @@ public class TrackingForegroundService extends Service implements LocationListen
     public void onLocationChanged(Location loc) {
         if (!rastreando || loc == null) return;
         garantirWakeLock();
+
+        long agoraMs = SystemClock.elapsedRealtime();
+        long diffTempo = agoraMs - ultimoTimestampGravacaoMs;
+        double diffLat = Math.abs(loc.getLatitude() - ultimaLatGravada);
+        double diffLng = Math.abs(loc.getLongitude() - ultimaLngGravada);
+
+        // Trava anti-duplicidade: bloqueia disparos de gravação em intervalos inferiores a 1.000 ms
+        // ou quando a variação de posição for praticamente nula em ciclos consecutivos curtos
+        if (ultimoTimestampGravacaoMs > 0 && diffTempo < INTERVALO_MIN_GRAVACAO_MS) {
+            return;
+        }
+        if (ultimoTimestampGravacaoMs > 0 && diffTempo < INTERVALO_GPS_MS && diffLat < TOLERANCIA_DESLOCAMENTO_GRAUS && diffLng < TOLERANCIA_DESLOCAMENTO_GRAUS) {
+            return;
+        }
+
+        ultimoTimestampGravacaoMs = agoraMs;
+        ultimaLatGravada = loc.getLatitude();
+        ultimaLngGravada = loc.getLongitude();
+
         try {
             JSONObject o = new JSONObject();
             o.put("lat", loc.getLatitude());
