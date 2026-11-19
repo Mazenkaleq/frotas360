@@ -301,7 +301,7 @@ public class TrackingForegroundService extends Service implements LocationListen
                         .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
                         .setMinUpdateDistanceMeters(DISTANCIA_MIN_GPS_M)
                         .setMinUpdateIntervalMillis(1000L)
-                        .setMaxUpdateDelayMillis(0L) // Desativa batching: entrega imediata de cada coordenada capturada
+                        .setMaxUpdateDelayMillis(0L) // Desativa batching: entrega imediata de cada coordenada capturada sem retenção
                         .build();
 
                     locationManager.requestLocationUpdates(
@@ -594,14 +594,18 @@ public class TrackingForegroundService extends Service implements LocationListen
             .setSound(null)
             .build();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        // Conforme manuais Android: valida permissão antes de invocar ServiceCompat.startForeground com FOREGROUND_SERVICE_TYPE_LOCATION
+        boolean temPermissaoLocalizacao = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && temPermissaoLocalizacao) {
             int serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
             }
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType);
         } else {
-            startForeground(NOTIFICATION_ID, notification);
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, 0);
         }
     }
 
