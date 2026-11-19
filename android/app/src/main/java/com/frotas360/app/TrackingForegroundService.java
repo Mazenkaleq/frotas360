@@ -469,6 +469,25 @@ public class TrackingForegroundService extends Service implements LocationListen
         ultimaLatGravada = loc.getLatitude();
         ultimaLngGravada = loc.getLongitude();
 
+        // Log estruturado de Fix GPS nativo para observabilidade em tempo real
+        boolean telaLigada = false;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+                    telaLigada = pm.isInteractive();
+                } else {
+                    telaLigada = pm.isScreenOn();
+                }
+            }
+        } catch (Exception ignored) {}
+
+        float precisaoM = loc.hasAccuracy() ? loc.getAccuracy() : 999f;
+        String sessaoIdLog = (sessaoIdAtiva != null && !sessaoIdAtiva.isEmpty()) ? sessaoIdAtiva : "sem_sessao";
+        Log.i(TAG, String.format(Locale.US,
+                "[Frotas360_FixGPS] sessao=%s | lat=%.6f | lng=%.6f | vel_kmh=%.1f | precisao_m=%.1f | tela_ligada=%b",
+                sessaoIdLog, loc.getLatitude(), loc.getLongitude(), velKmh, precisaoM, telaLigada));
+
         try {
             JSONObject o = new JSONObject();
             o.put("lat", loc.getLatitude());

@@ -212,6 +212,14 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
     ];
 
     await this.db.run(query, params);
+
+    // Log estruturado de persistência local SQLite
+    try {
+      const pendentesCount = await this.contarPontosPendentes();
+      console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${ponto.sessao_id || 'sem_sessao'} | lat=${ponto.latitude} | lng=${ponto.longitude} | pendentes=${pendentesCount}`);
+    } catch {
+      console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${ponto.sessao_id || 'sem_sessao'} | lat=${ponto.latitude} | lng=${ponto.longitude}`);
+    }
   }
 
   public async obterPontosPendentes(limite: number = 50): Promise<PontoOfflineFila[]> {
@@ -394,7 +402,7 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
         new Date(ponto.timestamp || Date.now()).toISOString()
       ]);
 
-      console.log('[FROTAS 360] Ponto offline gravado com sucesso no SQLite local.');
+      console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${ponto.sessaoId || 'sem_sessao'} | lat=${ponto.lat} | lng=${ponto.lng}`);
     } catch (error) {
       // Captura o erro sem quebrar a thread de rastreio em background
       console.warn('[FROTAS 360] Aviso: Falha temporária ao gravar ponto offline no SQLite, mantendo fluxo de captura ativo:', error);
@@ -449,6 +457,7 @@ export async function salvarPontoNativoSeguro(sessaoId: string, lat: number, lng
     if (!db) return;
     const query = `INSERT INTO pontos_trajeto (sessao_id, latitude, longitude, criado_em, sincronizado) VALUES (?, ?, ?, ?, 0)`;
     await db.run(query, [sessaoId, lat, lng, new Date().toISOString()]);
+    console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${sessaoId || 'sem_sessao'} | lat=${lat} | lng=${lng}`);
   } catch (error) {
     console.warn("[FROTAS 360 NATIVO] Falha temporária no SQLite local, mantendo thread ativa:", error);
   }

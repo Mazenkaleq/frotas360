@@ -444,11 +444,31 @@ export const PainelCondutorNativo: React.FC = () => {
         if (sucesso) {
           const idsSincronizados = pontosPendentes.map(p => p.id);
           await telemetriaQueue.deletarPontosSincronizados(idsSincronizados);
-          console.log(`[CondutorPWA] ${pontosPendentes.length} pontos sincronizados com sucesso no Supabase.`);
+          let restantes = 0;
+          try {
+            if (sqliteStorage.isAvailable()) {
+              restantes = await sqliteStorage.contarPontosPendentes();
+            }
+          } catch {}
+          console.info(`[Frotas360_Sync] Lote sincronizado | enviados=${pontosPendentes.length} | restantes=${restantes}`);
+        } else {
+          let pendentesTotal = pontosPendentes.length;
+          try {
+            if (sqliteStorage.isAvailable()) {
+              pendentesTotal = await sqliteStorage.contarPontosPendentes();
+            }
+          } catch {}
+          console.warn(`[Frotas360_Sync] Offline - pontos retidos na fila local | pendentes=${pendentesTotal}`);
         }
       }
     } catch (err) {
-      console.warn('[CondutorPWA] Falha temporária ao sincronizar lote no Supabase:', err);
+      let pendentesTotal = 0;
+      try {
+        if (sqliteStorage.isAvailable()) {
+          pendentesTotal = await sqliteStorage.contarPontosPendentes();
+        }
+      } catch {}
+      console.warn(`[Frotas360_Sync] Offline - pontos retidos na fila local | pendentes=${pendentesTotal}`);
     } finally {
       sincronizandoFilaRef.current = false;
     }

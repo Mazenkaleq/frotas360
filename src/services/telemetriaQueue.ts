@@ -248,16 +248,35 @@ export class TelemetriaQueueService {
       if (sucesso) {
         // Regra de retenção: remove itens confirmados para liberar espaço
         await this.deletarPontosSincronizados(ids);
-        console.log(`[TelemetriaQueue] ${pendentes.length} pontos offline sincronizados e purgados com sucesso.`);
+        let restantes = 0;
+        try {
+          if (sqliteStorage.isAvailable()) {
+            restantes = await sqliteStorage.contarPontosPendentes();
+          }
+        } catch {}
+        console.info(`[Frotas360_Sync] Lote sincronizado | enviados=${pendentes.length} | restantes=${restantes}`);
         return true;
       } else {
         if (sqliteStorage.isAvailable()) {
           await sqliteStorage.marcarComoErro(ids, 'Falha no endpoint Supabase');
         }
+        let pendentesTotal = pendentes.length;
+        try {
+          if (sqliteStorage.isAvailable()) {
+            pendentesTotal = await sqliteStorage.contarPontosPendentes();
+          }
+        } catch {}
+        console.warn(`[Frotas360_Sync] Offline - pontos retidos na fila local | pendentes=${pendentesTotal}`);
         return false;
       }
     } catch (e: any) {
-      console.warn('[TelemetriaQueue] Falha temporária na sincronização:', e);
+      let pendentesTotal = 0;
+      try {
+        if (sqliteStorage.isAvailable()) {
+          pendentesTotal = await sqliteStorage.contarPontosPendentes();
+        }
+      } catch {}
+      console.warn(`[Frotas360_Sync] Offline - pontos retidos na fila local | pendentes=${pendentesTotal}`);
       return false;
     } finally {
       this.sincronizando = false;
