@@ -17,6 +17,7 @@ import android.location.LocationRequest;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -64,7 +65,7 @@ public class TrackingForegroundService extends Service implements LocationListen
     private static final long INTERVALO_GPS_MS = 2000L;                   // amostragem de 2s para máxima precisão contínua
     private static final float DISTANCIA_MIN_GPS_M = 0f;                  // 0m: garante captura temporal mesmo parado/baixa velocidade sem corte
     private static final long INTERVALO_TICK_MS = 5000L;
-    private static final long INTERVALO_MIN_GRAVACAO_MS = 1500L;          // Trava calibrada: mínimo de 1.500ms entre gravações
+    private static final long INTERVALO_MIN_GRAVACAO_MS = 1000L;          // Trava estrita anti-duplicidade: mínimo absoluto de 1.000ms
     private static final float DISTANCIA_MIN_PARADO_M = 2.0f;             // Deslocamento mínimo de 2m quando parado/baixa velocidade (< 3 km/h)
     private static final float VELOCIDADE_LIMIAR_PARADO_KMH = 3.0f;       // Limiar para detecção de veículo parado/drift
     private static final int MAX_PONTOS_FILA = 20000;
@@ -102,6 +103,10 @@ public class TrackingForegroundService extends Service implements LocationListen
     private boolean gpsRegistrado = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
+    // HandlerThread dedicado para manter o loop de GPS 100% autônomo com a tela bloqueada
+    private HandlerThread gpsThread;
+    private Handler gpsHandler;
+
     // Controle anti-duplicidade em intervalos curtos
     private long ultimoTimestampGravacaoMs = 0L;
     private double ultimaLatGravada = 0.0;
@@ -112,10 +117,23 @@ public class TrackingForegroundService extends Service implements LocationListen
         public void run() {
             if (!rastreando) return;
             garantirWakeLock();
+            revalidarGpsSeNecessario();
             emitir("tick");
             handler.postDelayed(this, INTERVALO_TICK_MS);
         }
     };
+
+    /** Revalida e rearma o listener de GPS caso o sistema tenha pausado as atualizações */
+    private void revalidarGpsSeNecessario() {
+        if (!rastreando) return;
+        long agoraMs = SystemClock.elapsedRealtime();
+        // Se estiver rastreando há mais de 10 segundos sem receber nenhum ponto, rearma os listeners
+        if (ultimoTimestampGravacaoMs > 0 && (agoraMs - ultimoTimestampGravacaoMs) > 12000L) {
+            Log.d(TAG, "Watchdog GPS: Mais de 12s sem pontos. Revalidando listeners nativos...");
+            removerGps();
+            registrarGps();
+        }
+    }
 
     // ---------------------------------------------------------------------
     // API estática consumida pela MainActivity / JavascriptInterface
@@ -265,6 +283,15 @@ public class TrackingForegroundService extends Service implements LocationListen
             Log.w(TAG, "Permissão ACCESS_FINE_LOCATION ausente; GPS nativo não registrado.");
             return;
         }
+
+        // Inicializa HandlerThread próprio para isolar o loop de GPS e não depender da MainThread/WebView com tela apagada
+        if (gpsThread == null || !gpsThread.isAlive()) {
+            gpsThread = new HandlerThread("Frotas360-GpsThread");
+            gpsThread.start();
+            gpsHandler = new Handler(gpsThread.getLooper());
+        }
+        Looper targetLooper = gpsThread.getLooper();
+
         try {
             // Android 12+ (API 31+): Força LocationRequest com QUALITY_HIGH_ACCURACY contínua
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -279,7 +306,7 @@ public class TrackingForegroundService extends Service implements LocationListen
                     locationManager.requestLocationUpdates(
                         LocationManager.GPS_PROVIDER,
                         request,
-                        ContextCompat.getMainExecutor(this),
+                        targetLooper != null ? ContextCompat.getMainExecutor(this) : ContextCompat.getMainExecutor(this),
                         this
                     );
                     gpsRegistrado = true;
@@ -307,17 +334,17 @@ public class TrackingForegroundService extends Service implements LocationListen
                 }
             }
 
-            // Fallback / Registro Padrão de Alta Precisão (GPS_PROVIDER direto do hardware)
+            // Fallback / Registro Padrão de Alta Precisão no HandlerThread do Foreground Service
             if (!gpsRegistrado && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
                     INTERVALO_GPS_MS,
                     DISTANCIA_MIN_GPS_M,
                     this,
-                    Looper.getMainLooper()
+                    targetLooper != null ? targetLooper : Looper.getMainLooper()
                 );
                 gpsRegistrado = true;
-                Log.d(TAG, "GPS_PROVIDER registrado com sucesso.");
+                Log.d(TAG, "GPS_PROVIDER registrado com sucesso em HandlerThread nativo.");
             }
 
             // Provedor complementar (NETWORK_PROVIDER) para cobrir túneis, garagens e transições (fallback legacy)
@@ -327,7 +354,7 @@ public class TrackingForegroundService extends Service implements LocationListen
                     INTERVALO_GPS_MS,
                     DISTANCIA_MIN_GPS_M,
                     this,
-                    Looper.getMainLooper()
+                    targetLooper != null ? targetLooper : Looper.getMainLooper()
                 );
                 gpsRegistrado = true;
                 Log.d(TAG, "NETWORK_PROVIDER registrado como suporte contínuo em segundo plano.");
@@ -345,6 +372,11 @@ public class TrackingForegroundService extends Service implements LocationListen
             locationManager.removeUpdates(this);
         } catch (Exception ignored) {}
         gpsRegistrado = false;
+        if (gpsThread != null) {
+            gpsThread.quitSafely();
+            gpsThread = null;
+            gpsHandler = null;
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -358,7 +390,7 @@ public class TrackingForegroundService extends Service implements LocationListen
         long agoraMs = SystemClock.elapsedRealtime();
         long diffTempo = agoraMs - ultimoTimestampGravacaoMs;
 
-        // 1. Trava anti-duplicidade estrita de rajada: mínimo de 1.500 ms entre gravações
+        // 1. Trava anti-duplicidade estrita de rajada: bloqueia absolutamente qualquer disparo < 1.000 ms
         if (ultimoTimestampGravacaoMs > 0 && diffTempo < INTERVALO_MIN_GRAVACAO_MS) {
             return;
         }
