@@ -1,40 +1,43 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
   <defs>
-    <linearGradient id="pwaGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#06b6d4" />
+    <linearGradient id="carGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00f0ff" />
       <stop offset="100%" stop-color="#10b981" />
     </linearGradient>
-    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="2" result="blur" />
-      <feComposite in="SourceGraphic" in2="blur" operator="over" />
-    </filter>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#050d1a" />
+      <stop offset="100%" stop-color="#0f213d" />
+    </linearGradient>
   </defs>
-  <!-- Background -->
-  <rect width="100" height="100" rx="22" fill="#0b0f17" stroke="#0ea5e9" stroke-width="1.5" stroke-opacity="0.4" />
+
+  <!-- Fundo Squircle com borda brilhante -->
+  <rect width="96" height="96" x="2" y="2" rx="22" fill="url(#bgGrad)" stroke="#0ea5e9" stroke-width="2.5" />
   
   <!-- Radar Orbit Rings -->
-  <circle cx="50" cy="50" r="38" fill="none" stroke="#0284c7" stroke-width="1" stroke-dasharray="3,3" opacity="0.4" />
-  <circle cx="50" cy="50" r="28" fill="none" stroke="url(#pwaGrad)" stroke-width="1.5" opacity="0.6" />
-  <circle cx="50" cy="50" r="18" fill="none" stroke="#10b981" stroke-width="1.2" opacity="0.5" />
-  
-  <!-- Central Vehicle Symbol -->
-  <g filter="url(#glow)">
-    <!-- Car silhouette -->
-    <path d="M30 55 L35 44 C36 41 39 39 43 39 L57 39 C61 39 64 41 65 44 L70 55 C72 55.5 73 57 73 59 L73 66 C73 67 72 68 71 68 L68 68 C67 68 66 67 66 66 L66 63 L34 63 L34 66 C34 67 33 68 32 68 L29 68 C28 68 27 67 27 66 L27 59 C27 57 28 55.5 30 55 Z" fill="#0f172a" stroke="url(#pwaGrad)" stroke-width="2.5" stroke-linejoin="round" />
-    
-    <!-- Windshield -->
-    <path d="M37 45 L63 45 L60 52 L40 52 Z" fill="url(#pwaGrad)" opacity="0.85" />
-    
-    <!-- Headlights -->
-    <circle cx="34" cy="58" r="2.2" fill="#38bdf8" />
-    <circle cx="66" cy="58" r="2.2" fill="#38bdf8" />
-    
-    <!-- Satellite beacon beacon dot -->
-    <circle cx="50" cy="26" r="3.5" fill="#34d399" />
-    <path d="M43 23 A8 8 0 0 1 57 23" fill="none" stroke="#34d399" stroke-width="1.8" stroke-linecap="round" />
-    <path d="M38 18 A15 15 0 0 1 62 18" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" />
+  <circle cx="50" cy="50" r="38" fill="none" stroke="#0284c7" stroke-width="1.2" stroke-dasharray="3,3" opacity="0.35" />
+  <circle cx="50" cy="50" r="28" fill="none" stroke="url(#carGrad)" stroke-width="1.2" opacity="0.45" />
+
+  <!-- Beacon GPS ondas -->
+  <circle cx="50" cy="22" r="3.2" fill="#34d399" />
+  <path d="M42 19 C45 15 55 15 58 19" fill="none" stroke="#34d399" stroke-width="1.8" stroke-linecap="round" />
+  <path d="M37 14 C43 9 57 9 63 14" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" />
+
+  <!-- Carro Central Frotas 360 -->
+  <g id="car-body">
+    <!-- Carroceria -->
+    <path d="M26 53 L33 39 C34 36 38 34 42 34 L58 34 C62 34 66 36 67 39 L74 53 C77 54 78 56 78 59 L78 68 C78 70 76 71 74 71 L71 71 C70 71 69 70 69 68 L69 65 L31 65 L31 68 C31 70 30 71 29 71 L26 71 C24 71 22 70 22 68 L22 59 C22 56 23 54 26 53 Z" fill="#0b1528" stroke="#00f0ff" stroke-width="2.6" stroke-linejoin="round" />
+
+    <!-- Para-brisa -->
+    <path d="M35 41 L65 41 L61 50 L39 50 Z" fill="url(#carGrad)" opacity="0.9" />
+
+    <!-- Faróis Cyan Neon -->
+    <circle cx="30" cy="57" r="2.8" fill="#00ffff" />
+    <circle cx="70" cy="57" r="2.8" fill="#00ffff" />
+
+    <!-- Friso frontal -->
+    <line x1="41" y1="58" x2="59" y2="58" stroke="#0ea5e9" stroke-width="1.8" stroke-linecap="round" />
   </g>
-  
-  <!-- 360 Badge -->
-  <text x="50" y="86" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="13" fill="#38bdf8" letter-spacing="1">360°</text>
+
+  <!-- 360 Badge no Rodapé -->
+  <text x="50" y="85" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="900" font-size="12.5" fill="#38bdf8" letter-spacing="1.2">360°</text>
 </svg>
