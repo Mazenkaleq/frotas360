@@ -50,26 +50,19 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void startService() {
             try {
-                // Inicia o TrackingForegroundService com ação explícita para ativar PARTIAL_WAKE_LOCK e GPS
+                // TrackingForegroundService gerencia diretamente o WakeLock de CPU, amostragem contínua de GPS
+                // e sincronização REST com o Supabase sem dependência da WebView suspensa
                 Intent trackingIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
                 trackingIntent.setAction(TrackingForegroundService.ACTION_START_TRACKING);
 
-                Intent frotasIntent = new Intent(MainActivity.this, FrotasForegroundService.class);
-                
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try {
                         startForegroundService(trackingIntent);
                     } catch (Exception errTrack) {
                         Log.e(TAG, "Erro ao iniciar TrackingForegroundService: " + errTrack.getMessage());
                     }
-                    try {
-                        startForegroundService(frotasIntent);
-                    } catch (Exception errFrotas) {
-                        Log.e(TAG, "Erro ao iniciar FrotasForegroundService: " + errFrotas.getMessage());
-                    }
                 } else {
                     MainActivity.this.startService(trackingIntent);
-                    MainActivity.this.startService(frotasIntent);
                 }
             } catch (Exception e) {
                 e.printStackTrace();
