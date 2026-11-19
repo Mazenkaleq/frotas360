@@ -60,9 +60,9 @@ public class TrackingForegroundService extends Service implements LocationListen
     public static final String ACTION_STOP = "STOP_SERVICE";
 
     private static final long WAKELOCK_TIMEOUT_MS = 12L * 60 * 60 * 1000; // teto de segurança: 12h
-    private static final long WAKELOCK_RENOVACAO_MS = 60L * 60 * 1000;    // renova o teto a cada 1h
-    private static final long INTERVALO_GPS_MS = 3000L;
-    private static final float DISTANCIA_MIN_GPS_M = 3f;
+    private static final long WAKELOCK_RENOVACAO_MS = 30L * 60 * 1000;    // renova o teto a cada 30min
+    private static final long INTERVALO_GPS_MS = 2000L;                   // amostragem de 2s para máxima precisão contínua
+    private static final float DISTANCIA_MIN_GPS_M = 0f;                  // 0m: garante captura temporal mesmo parado/baixa velocidade sem corte
     private static final long INTERVALO_TICK_MS = 5000L;
     private static final int MAX_PONTOS_FILA = 20000;
 
@@ -275,7 +275,25 @@ public class TrackingForegroundService extends Service implements LocationListen
                         this
                     );
                     gpsRegistrado = true;
-                    Log.d(TAG, "LocationRequest (QUALITY_HIGH_ACCURACY) registrado com sucesso no Android S+.");
+                    Log.d(TAG, "LocationRequest (QUALITY_HIGH_ACCURACY) registrado com sucesso no GPS_PROVIDER (Android S+).");
+
+                    // Adiciona também NETWORK_PROVIDER com alta precisão via LocationRequest no Android 12+ para redundância
+                    if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                        LocationRequest netRequest = new LocationRequest.Builder(INTERVALO_GPS_MS)
+                            .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+                            .setMinUpdateDistanceMeters(DISTANCIA_MIN_GPS_M)
+                            .setMinUpdateIntervalMillis(1000L)
+                            .setMaxUpdateDelayMillis(INTERVALO_GPS_MS)
+                            .build();
+
+                        locationManager.requestLocationUpdates(
+                            LocationManager.NETWORK_PROVIDER,
+                            netRequest,
+                            ContextCompat.getMainExecutor(this),
+                            this
+                        );
+                        Log.d(TAG, "LocationRequest registrado com sucesso no NETWORK_PROVIDER (Android S+).");
+                    }
                 } catch (Throwable t) {
                     Log.w(TAG, "Falha ao registrar LocationRequest no Android S+, usando fallback: " + t.getMessage());
                 }
@@ -294,8 +312,8 @@ public class TrackingForegroundService extends Service implements LocationListen
                 Log.d(TAG, "GPS_PROVIDER registrado com sucesso.");
             }
 
-            // Provedor complementar (NETWORK_PROVIDER) para cobrir túneis, garagens e transições
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            // Provedor complementar (NETWORK_PROVIDER) para cobrir túneis, garagens e transições (fallback legacy)
+            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 locationManager.requestLocationUpdates(
                     LocationManager.NETWORK_PROVIDER,
                     INTERVALO_GPS_MS,
