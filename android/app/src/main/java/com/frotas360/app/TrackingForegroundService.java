@@ -191,6 +191,9 @@ public class TrackingForegroundService extends Service implements LocationListen
         super.onCreate();
         instancia = this;
         criarCanalNotificacao();
+        // Chama startForeground imediatamente no onCreate para atender ao contrato estrito do Android
+        // e impedir ForegroundServiceDidNotStartInTimeException
+        iniciarEmPrimeiroPlano();
 
         PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (powerManager != null) {

@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.Log;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -19,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class MainActivity extends BridgeActivity {
+    private static final String TAG = "Frotas360_MainActivity";
     private static final int PERMISSION_REQUEST_CODE = 1001;
 
     @Override
@@ -55,8 +57,16 @@ public class MainActivity extends BridgeActivity {
                 Intent frotasIntent = new Intent(MainActivity.this, FrotasForegroundService.class);
                 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(trackingIntent);
-                    startForegroundService(frotasIntent);
+                    try {
+                        startForegroundService(trackingIntent);
+                    } catch (Exception errTrack) {
+                        Log.e(TAG, "Erro ao iniciar TrackingForegroundService: " + errTrack.getMessage());
+                    }
+                    try {
+                        startForegroundService(frotasIntent);
+                    } catch (Exception errFrotas) {
+                        Log.e(TAG, "Erro ao iniciar FrotasForegroundService: " + errFrotas.getMessage());
+                    }
                 } else {
                     MainActivity.this.startService(trackingIntent);
                     MainActivity.this.startService(frotasIntent);
@@ -72,7 +82,11 @@ public class MainActivity extends BridgeActivity {
                 Intent trackingIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
                 trackingIntent.setAction(TrackingForegroundService.ACTION_START_TRACKING);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(trackingIntent);
+                    try {
+                        startForegroundService(trackingIntent);
+                    } catch (Exception err) {
+                        Log.e(TAG, "Erro ao iniciar TrackingForegroundService no acquireWakeLock: " + err.getMessage());
+                    }
                 } else {
                     MainActivity.this.startService(trackingIntent);
                 }
@@ -150,10 +164,14 @@ public class MainActivity extends BridgeActivity {
             try {
                 Intent trackingIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
                 trackingIntent.setAction("STOP_SERVICE");
-                MainActivity.this.startService(trackingIntent);
+                try {
+                    MainActivity.this.startService(trackingIntent);
+                } catch (Exception ignored) {}
 
                 Intent frotasIntent = new Intent(MainActivity.this, FrotasForegroundService.class);
-                MainActivity.this.stopService(frotasIntent);
+                try {
+                    MainActivity.this.stopService(frotasIntent);
+                } catch (Exception ignored) {}
             } catch (Exception e) {
                 e.printStackTrace();
             }
