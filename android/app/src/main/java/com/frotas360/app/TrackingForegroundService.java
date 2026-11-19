@@ -24,6 +24,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -62,8 +63,8 @@ public class TrackingForegroundService extends Service implements LocationListen
 
     private static final long WAKELOCK_TIMEOUT_MS = 12L * 60 * 60 * 1000; // teto de segurança: 12h
     private static final long WAKELOCK_RENOVACAO_MS = 30L * 60 * 1000;    // renova o teto a cada 30min
-    private static final long INTERVALO_GPS_MS = 2000L;                   // amostragem de 2s para máxima precisão contínua
-    private static final float DISTANCIA_MIN_GPS_M = 0f;                  // 0m: garante captura temporal mesmo parado/baixa velocidade sem corte
+    private static final long INTERVALO_GPS_MS = 1000L;                   // amostragem contínua de 1000ms (1s) para máxima densidade e curvas perfeitas
+    private static final float DISTANCIA_MIN_GPS_M = 0f;                  // 0m: sem limiar de distância para evitar saltos em lote
     private static final long INTERVALO_TICK_MS = 5000L;
     private static final long INTERVALO_MIN_GRAVACAO_MS = 1000L;          // Trava estrita anti-duplicidade: mínimo absoluto de 1.000ms
     private static final float DISTANCIA_MIN_PARADO_M = 2.0f;             // Deslocamento mínimo de 2m quando parado/baixa velocidade (< 3 km/h)
@@ -293,14 +294,14 @@ public class TrackingForegroundService extends Service implements LocationListen
         Looper targetLooper = gpsThread.getLooper();
 
         try {
-            // Android 12+ (API 31+): Força LocationRequest com QUALITY_HIGH_ACCURACY contínua
+            // Android 12+ (API 31+): Força LocationRequest com QUALITY_HIGH_ACCURACY contínua e maxUpdateDelay=0 (sem batching longo)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 try {
                     LocationRequest request = new LocationRequest.Builder(INTERVALO_GPS_MS)
                         .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
                         .setMinUpdateDistanceMeters(DISTANCIA_MIN_GPS_M)
                         .setMinUpdateIntervalMillis(1000L)
-                        .setMaxUpdateDelayMillis(INTERVALO_GPS_MS)
+                        .setMaxUpdateDelayMillis(0L) // Desativa batching: entrega imediata de cada coordenada capturada
                         .build();
 
                     locationManager.requestLocationUpdates(
@@ -310,15 +311,15 @@ public class TrackingForegroundService extends Service implements LocationListen
                         this
                     );
                     gpsRegistrado = true;
-                    Log.d(TAG, "LocationRequest (QUALITY_HIGH_ACCURACY) registrado com sucesso no GPS_PROVIDER (Android S+).");
+                    Log.d(TAG, "LocationRequest (QUALITY_HIGH_ACCURACY, maxUpdateDelay=0) registrado no GPS_PROVIDER (Android S+).");
 
-                    // Adiciona também NETWORK_PROVIDER com alta precisão via LocationRequest no Android 12+ para redundância
+                    // Adiciona também NETWORK_PROVIDER com alta precisão e sem batching no Android 12+ para redundância
                     if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                         LocationRequest netRequest = new LocationRequest.Builder(INTERVALO_GPS_MS)
                             .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
                             .setMinUpdateDistanceMeters(DISTANCIA_MIN_GPS_M)
                             .setMinUpdateIntervalMillis(1000L)
-                            .setMaxUpdateDelayMillis(INTERVALO_GPS_MS)
+                            .setMaxUpdateDelayMillis(0L)
                             .build();
 
                         locationManager.requestLocationUpdates(
@@ -327,7 +328,7 @@ public class TrackingForegroundService extends Service implements LocationListen
                             ContextCompat.getMainExecutor(this),
                             this
                         );
-                        Log.d(TAG, "LocationRequest registrado com sucesso no NETWORK_PROVIDER (Android S+).");
+                        Log.d(TAG, "LocationRequest (maxUpdateDelay=0) registrado no NETWORK_PROVIDER (Android S+).");
                     }
                 } catch (Throwable t) {
                     Log.w(TAG, "Falha ao registrar LocationRequest no Android S+, usando fallback: " + t.getMessage());
@@ -598,7 +599,7 @@ public class TrackingForegroundService extends Service implements LocationListen
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
             }
-            startForeground(NOTIFICATION_ID, notification, serviceType);
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType);
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
