@@ -6,7 +6,7 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   // Removemos o bloco 'server: { url: ... }' para que o app carregue os arquivos da pasta 'dist' localmente no aparelho
   android: {
-    versionCode: 256
+    versionCode: 257
   }
 };
 

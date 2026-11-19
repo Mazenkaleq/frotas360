@@ -368,8 +368,8 @@ export const PainelCondutorNativo: React.FC = () => {
     }
   };
 
-  const liberarWakeLock = async () => {
-    await telemetriaService.liberarWakeLock();
+  const liberarWakeLock = async (encerrarServicoNativo: boolean = false) => {
+    await telemetriaService.liberarWakeLock(encerrarServicoNativo);
     if (wakeLockRef.current) {
       try {
         await wakeLockRef.current.release();
@@ -1317,7 +1317,7 @@ export const PainelCondutorNativo: React.FC = () => {
   // 6. Prevenção de Tela Apagada e Reativação de GPS para iPhone (iOS Safari)
   useEffect(() => {
     if (!sessaoAtiva) {
-      liberarWakeLock();
+      liberarWakeLock(true);
       return;
     }
 
@@ -1621,7 +1621,9 @@ export const PainelCondutorNativo: React.FC = () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('online', handleOnline);
       clearInterval(syncInterval);
-      liberarWakeLock();
+      // ATENÇÃO: NÃO chamar liberarWakeLock() aqui! Esse cleanup de useEffect dispara em qualquer
+      // re-render de estado, pausa temporária ou mudança de visibilidade de tela (SCREEN_OFF),
+      // o que enviava STOP_SERVICE prematuro e derrubava o TrackingForegroundService com a tela bloqueada.
     };
   // Manter dependências essenciais estáveis
   }, [sessaoAtiva?.id, tempoLimiteParadaMinutos]);
@@ -2316,7 +2318,8 @@ export const PainelCondutorNativo: React.FC = () => {
       await telemetriaQueue.limparTodaFila();
 
       // Rotina de expurgo desativada: mantém os registros em historico_posicoes intactos
-      await liberarWakeLock();
+      // Encerra explicitamente o serviço de primeiro plano nativo (STOP_SERVICE) apenas aqui no encerramento real da corrida
+      await liberarWakeLock(true);
       gerenciarNotificacaoPersistente(false);
 
       // Limpeza imediata e atômica dos estados do React para feedback visual sem delay

@@ -532,14 +532,16 @@ class TelemetriaService {
   }
 
   /**
-   * Libera o WakeLock do sistema
+   * Libera o WakeLock do sistema e opcionalmente encerra o serviço de rastreamento nativo.
+   * Por padrão (encerrarServicoNativo = false), NÃO interrompe o TrackingForegroundService,
+   * permitindo que o GPS nativo continue ativo com a tela apagada/bloqueada.
    */
-  public async liberarWakeLock(): Promise<void> {
-    // Para o Foreground Service Nativo no APK
-    if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.stopService) {
+  public async liberarWakeLock(encerrarServicoNativo: boolean = false): Promise<void> {
+    // Para o Foreground Service Nativo no APK SOMENTE se for encerramento explícito de corrida/turno
+    if (encerrarServicoNativo && typeof window !== 'undefined' && (window as any).NativeForegroundService?.stopService) {
       try {
         (window as any).NativeForegroundService.stopService();
-        console.log('[TelemetriaService] NativeForegroundService interrompido.');
+        console.log('[TelemetriaService] NativeForegroundService interrompido explicitamente.');
       } catch (e) {}
     }
 

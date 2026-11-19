@@ -53,21 +53,52 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
         console.log('[SqliteStorage] Inicializando conexão SQLite nativa...');
         this.sqliteConnection = new SQLiteConnection(CapacitorSQLite);
 
-        // Verifica consistência de conexões
-        const isConn = (await this.sqliteConnection.isConnection(SQLITE_DB_NAME, false)).result;
-        if (isConn) {
-          this.db = await this.sqliteConnection.retrieveConnection(SQLITE_DB_NAME, false);
-        } else {
-          this.db = await this.sqliteConnection.createConnection(
-            SQLITE_DB_NAME,
-            false,
-            'no-encryption',
-            1,
-            false
-          );
+        // Verifica consistência de conexões de forma idempotente
+        let isConn = false;
+        try {
+          const checkRes = await this.sqliteConnection.isConnection(SQLITE_DB_NAME, false);
+          isConn = !!checkRes?.result;
+        } catch (errCheck) {
+          isConn = false;
         }
 
-        await this.db.open();
+        if (isConn) {
+          try {
+            this.db = await this.sqliteConnection.retrieveConnection(SQLITE_DB_NAME, false);
+          } catch (retErr) {
+            console.warn('[SqliteStorage] Falha ao recuperar conexão existente, recriando:', retErr);
+            this.db = await this.sqliteConnection.createConnection(
+              SQLITE_DB_NAME,
+              false,
+              'no-encryption',
+              1,
+              false
+            );
+          }
+        } else {
+          try {
+            this.db = await this.sqliteConnection.createConnection(
+              SQLITE_DB_NAME,
+              false,
+              'no-encryption',
+              1,
+              false
+            );
+          } catch (createErr: any) {
+            if (createErr?.message && createErr.message.includes('already exists')) {
+              console.log('[SqliteStorage] Conexão já constava no pool CapacitorSQLite, recuperando com segurança...');
+              this.db = await this.sqliteConnection.retrieveConnection(SQLITE_DB_NAME, false);
+            } else {
+              throw createErr;
+            }
+          }
+        }
+
+        // Abre apenas se ainda não estiver aberta
+        const isOpen = (await this.db.isDBOpen())?.result;
+        if (!isOpen) {
+          await this.db.open();
+        }
 
         // Configuração de alta performance e não-bloqueio para telemetria em tempo real
         try {
