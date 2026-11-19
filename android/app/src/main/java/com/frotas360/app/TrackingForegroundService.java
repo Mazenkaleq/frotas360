@@ -545,8 +545,8 @@ public class TrackingForegroundService extends Service implements LocationListen
                     Log.d(TAG, "[Supabase Nativo] Snapshot de viatura atualizado: " + veiculoIdAtivo);
                 }
             } catch (Exception e) {
-                // Falhas transitórias de conexão são silenciosas para não interromper o loop de captura
-                Log.w(TAG, "[Supabase Nativo] Falha silenciosa de envio na thread em background: " + e.getMessage());
+                // Em zonas de sombra ou viagens longas sem conectividade imediata, os pontos permanecem intactos na fila nativa e no SQLite
+                Log.d(TAG, "[Supabase Nativo] Zona sem sinal / rede em segundo plano (ponto retido com segurança na fila): " + e.getMessage());
             }
         });
     }
