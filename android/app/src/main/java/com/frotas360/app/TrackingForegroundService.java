@@ -8,6 +8,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.location.Location;
@@ -60,6 +61,14 @@ public class TrackingForegroundService extends Service implements LocationListen
 
     public static final String ACTION_START_TRACKING = "START_TRACKING";
     public static final String ACTION_STOP = "STOP_SERVICE";
+
+    public static final String PREFS_NAME = "Frotas360_Prefs";
+    public static final String PREF_TRACKING_ATIVO = "tracking_ativo";
+    public static final String PREF_VEICULO_ID = "tracking_veiculo_id";
+    public static final String PREF_SESSAO_ID = "tracking_sessao_id";
+    public static final String PREF_TENANT_ID = "tracking_tenant_id";
+    public static final String PREF_SUPABASE_URL = "tracking_supabase_url";
+    public static final String PREF_SUPABASE_KEY = "tracking_supabase_key";
 
     private static final long WAKELOCK_TIMEOUT_MS = 12L * 60 * 60 * 1000; // teto de segurança: 12h
     private static final long WAKELOCK_RENOVACAO_MS = 30L * 60 * 1000;    // renova o teto a cada 30min
@@ -159,6 +168,21 @@ public class TrackingForegroundService extends Service implements LocationListen
         if (tenantId != null && !tenantId.isEmpty()) tenantIdAtivo = tenantId;
         if (url != null && !url.isEmpty()) supabaseUrl = url;
         if (anonKey != null && !anonKey.isEmpty()) supabaseAnonKey = anonKey;
+
+        TrackingForegroundService s = instancia;
+        if (s != null) {
+            try {
+                SharedPreferences.Editor editor = s.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit();
+                if (veiculoIdAtivo != null) editor.putString(PREF_VEICULO_ID, veiculoIdAtivo);
+                if (sessaoIdAtiva != null) editor.putString(PREF_SESSAO_ID, sessaoIdAtiva);
+                if (tenantIdAtivo != null) editor.putString(PREF_TENANT_ID, tenantIdAtivo);
+                if (supabaseUrl != null) editor.putString(PREF_SUPABASE_URL, supabaseUrl);
+                if (supabaseAnonKey != null) editor.putString(PREF_SUPABASE_KEY, supabaseAnonKey);
+                editor.apply();
+            } catch (Exception e) {
+                Log.w(TAG, "Erro ao persistir contexto em SharedPreferences: " + e.getMessage());
+            }
+        }
         Log.d(TAG, "Contexto de rastreamento nativo configurado: veiculo=" + veiculoIdAtivo + ", sessao=" + sessaoIdAtiva);
     }
 
@@ -206,6 +230,7 @@ public class TrackingForegroundService extends Service implements LocationListen
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
 
         if (ACTION_STOP.equals(action)) {
             pararRastreamento();
@@ -220,10 +245,19 @@ public class TrackingForegroundService extends Service implements LocationListen
 
         iniciarEmPrimeiroPlano();
 
+        boolean trackingAtivoSalvo = prefs.getBoolean(PREF_TRACKING_ATIVO, false);
+
         if (ACTION_START_TRACKING.equals(action)) {
             iniciarRastreamento();
-        } else if (intent == null && rastreando) {
-            // Reinício pelo sistema (START_STICKY) durante um turno: restaura WakeLock e GPS
+        } else if (intent == null || trackingAtivoSalvo || rastreando) {
+            // Reinício pelo sistema (START_STICKY) durante um turno ou processo recriado com tracking ativo:
+            // Restaura credenciais persistidas e reinicia rastreamento resiliente com WakeLock e GPS
+            if (veiculoIdAtivo == null) veiculoIdAtivo = prefs.getString(PREF_VEICULO_ID, null);
+            if (sessaoIdAtiva == null) sessaoIdAtiva = prefs.getString(PREF_SESSAO_ID, null);
+            if (tenantIdAtivo == null) tenantIdAtivo = prefs.getString(PREF_TENANT_ID, "tenant-pmcv");
+            if (supabaseUrl == null) supabaseUrl = prefs.getString(PREF_SUPABASE_URL, supabaseUrl);
+            if (supabaseAnonKey == null) supabaseAnonKey = prefs.getString(PREF_SUPABASE_KEY, supabaseAnonKey);
+            Log.d(TAG, "onStartCommand: Retomando rastreamento resiliente (START_STICKY / tracking_ativo=true)");
             iniciarRastreamento();
         }
 
@@ -247,6 +281,14 @@ public class TrackingForegroundService extends Service implements LocationListen
     // ---------------------------------------------------------------------
     private void iniciarRastreamento() {
         rastreando = true;
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_TRACKING_ATIVO, true)
+                    .apply();
+        } catch (Exception e) {
+            Log.w(TAG, "Erro ao gravar tracking_ativo em SharedPreferences: " + e.getMessage());
+        }
         ultimaRenovacaoWakeLock = 0L;
         garantirWakeLock();
         registrarGps();
@@ -257,6 +299,14 @@ public class TrackingForegroundService extends Service implements LocationListen
 
     private void pararRastreamento() {
         rastreando = false;
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_TRACKING_ATIVO, false)
+                    .apply();
+        } catch (Exception e) {
+            Log.w(TAG, "Erro ao limpar tracking_ativo em SharedPreferences: " + e.getMessage());
+        }
         handler.removeCallbacks(tickRunnable);
         removerGps();
         if (wakeLock != null && wakeLock.isHeld()) {
