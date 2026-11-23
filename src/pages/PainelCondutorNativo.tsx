@@ -24,7 +24,9 @@ import {
   UserCheck,
   Play,
   Check,
-  CheckCircle
+  CheckCircle,
+  Activity,
+  RefreshCw
 } from 'lucide-react';
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
@@ -155,6 +157,9 @@ export const PainelCondutorNativo: React.FC = () => {
   const [selecaoManualAberta, setSelecaoManualAberta] = useState<boolean>(false);
   const [veiculosDisponiveis, setVeiculosDisponiveis] = useState<Veiculo[]>([]);
   const [modalConfirmarEncerramento, setModalConfirmarEncerramento] = useState<boolean>(false);
+  const [modalDiagnosticosAberto, setModalDiagnosticosAberto] = useState<boolean>(false);
+  const [listaDiagnosticos, setListaDiagnosticos] = useState<any[]>([]);
+  const [carregandoDiagnosticos, setCarregandoDiagnosticos] = useState<boolean>(false);
   const [toastNotificacao, setToastNotificacao] = useState<string | null>(null);
   const [modalAvisoOcupado, setModalAvisoOcupado] = useState<{
     veiculo: Veiculo;
@@ -471,6 +476,19 @@ export const PainelCondutorNativo: React.FC = () => {
       console.warn(`[Frotas360_Sync] Offline - pontos retidos na fila local | pendentes=${pendentesTotal}`);
     } finally {
       sincronizandoFilaRef.current = false;
+    }
+  };
+
+  const carregarRelogioDiagnostico = async () => {
+    try {
+      setCarregandoDiagnosticos(true);
+      const registros = await sqliteStorage.obterUltimosDiagnosticos(60);
+      setListaDiagnosticos(registros || []);
+    } catch (e) {
+      console.warn('[Diagnostico] Erro ao carregar logs:', e);
+      setListaDiagnosticos([]);
+    } finally {
+      setCarregandoDiagnosticos(false);
     }
   };
 
@@ -3485,12 +3503,134 @@ export const PainelCondutorNativo: React.FC = () => {
       )}
 
       {/* Rodapé informativo */}
-      <footer className="p-3 text-center text-[10px] text-slate-600 border-t border-slate-900 bg-slate-950 space-y-1">
+      <footer className="p-3 text-center text-[10px] text-slate-600 border-t border-slate-900 bg-slate-950 space-y-1.5">
         <div>Frotas 360 CCO • Painel do Condutor Nativo • Supabase Nativo</div>
-        <div className="text-[11px] text-emerald-400 font-mono font-semibold tracking-wider">
-          Frotas 360 {getFullVersionString()}
+        <div className="flex items-center justify-center gap-2">
+          <span className="text-[11px] text-emerald-400 font-mono font-semibold tracking-wider">
+            Frotas 360 {getFullVersionString()}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              carregarRelogioDiagnostico();
+              setModalDiagnosticosAberto(true);
+            }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-900 hover:bg-slate-800 text-amber-400 border border-slate-800 hover:border-amber-500/40 rounded text-[10px] font-mono cursor-pointer transition"
+            title="Abrir 'Relógio' de Diagnósticos (Tela, Energia e Heartbeats)"
+          >
+            <Activity className="w-3 h-3 text-amber-400" />
+            <span>Relógio de Diagnóstico</span>
+          </button>
         </div>
       </footer>
+
+      {/* MODAL DE DIAGNÓSTICOS DO 'RELÓGIO' NATIVO */}
+      {modalDiagnosticosAberto && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 animate-fade-in backdrop-blur-sm">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-lg overflow-hidden flex flex-col shadow-2xl max-h-[85vh]">
+            <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950">
+              <div className="flex items-center gap-2.5">
+                <div className="p-1.5 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-400">
+                  <Activity className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Relógio de Diagnóstico Nativo</h3>
+                  <p className="text-[10px] text-slate-400">Eventos de Tela, Doze Mode, WakeLock e Heartbeats (build-258)</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={carregarRelogioDiagnostico}
+                  disabled={carregandoDiagnosticos}
+                  className="p-1.5 text-slate-400 hover:text-white bg-slate-800 rounded-lg cursor-pointer"
+                  title="Atualizar"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${carregandoDiagnosticos ? 'animate-spin text-amber-400' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalDiagnosticosAberto(false)}
+                  className="p-1.5 text-slate-400 hover:text-white bg-slate-800 rounded-lg cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-2 text-xs font-mono">
+              {carregandoDiagnosticos ? (
+                <div className="p-8 text-center text-slate-400 text-xs">
+                  <div className="inline-block animate-spin rounded-full h-6 w-6 border-b-2 border-amber-400 mb-2" />
+                  <p>Lendo batimentos de diagnóstico do SQLite local...</p>
+                </div>
+              ) : listaDiagnosticos.length === 0 ? (
+                <div className="p-8 text-center text-slate-500 text-xs">
+                  <p>Nenhum batimento registrado no SQLite ainda.</p>
+                  <p className="text-[10px] mt-1 text-slate-600">Inicie uma corrida para disparar o Heartbeat nativo a cada 12 segundos.</p>
+                </div>
+              ) : (
+                listaDiagnosticos.map((item: any, idx: number) => {
+                  const isScreenOff = item.evento === 'SCREEN_OFF' || (!item.tela_ligada && item.evento === 'HEARTBEAT');
+                  const horaFmt = item.criado_em ? item.criado_em.split('T')[1]?.replace('Z', '') : '';
+                  return (
+                    <div
+                      key={item.id || idx}
+                      className={`p-2.5 rounded-xl border text-[11px] space-y-1 transition ${
+                        item.evento === 'SCREEN_OFF'
+                          ? 'bg-purple-950/40 border-purple-800/60 text-purple-200'
+                          : item.evento === 'SCREEN_ON'
+                          ? 'bg-amber-950/40 border-amber-800/60 text-amber-200'
+                          : 'bg-slate-950/80 border-slate-800 text-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-bold">
+                        <span className="flex items-center gap-1.5">
+                          <span className={`w-2 h-2 rounded-full ${item.tela_ligada ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                          <span className="uppercase tracking-wider">{item.evento}</span>
+                        </span>
+                        <span className="text-[10px] text-slate-500 font-normal">{horaFmt}</span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] text-slate-400 pt-1 border-t border-slate-800/60">
+                        <div>
+                          Tela: <strong className={item.tela_ligada ? 'text-emerald-400' : 'text-rose-400'}>{item.tela_ligada ? 'LIGADA' : 'BLOQUEADA'}</strong>
+                        </div>
+                        <div>
+                          WakeLock: <strong className={item.wakelock_ativo ? 'text-emerald-400' : 'text-rose-400'}>{item.wakelock_ativo ? 'ATIVO' : 'INATIVO'}</strong>
+                        </div>
+                        <div>
+                          Idle/Doze: <strong className={item.idle_mode ? 'text-rose-400' : 'text-slate-200'}>{item.idle_mode ? 'DOZE ATIVO' : 'NORMAL'}</strong>
+                        </div>
+                        <div>
+                          Provedor GPS: <strong className="text-sky-300">{item.provedor_ultimo_ponto || 'gps'}</strong>
+                        </div>
+                        <div>
+                          Último Ponto: <strong className="text-slate-200">{item.ultimo_ponto_age_s >= 0 ? `${item.ultimo_ponto_age_s}s atrás` : 'Sem fix'}</strong>
+                        </div>
+                        <div>
+                          Falhas Watchdog: <strong className={item.contador_falhas_watchdog > 0 ? 'text-amber-400' : 'text-emerald-400'}>{item.contador_falhas_watchdog}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="p-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between text-[10px] text-slate-500">
+              <span>Total registros: {listaDiagnosticos.length}</span>
+              <button
+                type="button"
+                onClick={() => setModalDiagnosticosAberto(false)}
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg cursor-pointer font-bold"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

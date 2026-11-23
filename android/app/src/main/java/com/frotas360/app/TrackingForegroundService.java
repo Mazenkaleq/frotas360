@@ -23,6 +23,11 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
+import java.io.File;
 import android.util.Log;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
@@ -128,6 +133,22 @@ public class TrackingForegroundService extends Service implements LocationListen
     private static final long WATCHDOG_INTERVALO_BASE_MS = 25000L; // Checagem a cada 25s (em vez de 5s agressivo)
     private static final long WATCHDOG_LIMIAR_ESTAGNACAO_MS = 30000L; // Só atua após 30s sem nenhum ponto
     private static final long WATCHDOG_MAX_BACKOFF_MS = 120000L; // Backoff progressivo máximo de 2min
+
+    // Diagnóstico e Batimento Cardíaco (Heartbeat) de tela e energia
+    private static final long INTERVALO_HEARTBEAT_MS = 12000L; // Batimento a cada 12 segundos
+    private String ultimoProvedorGps = "nenhum";
+    private BroadcastReceiver screenAndPowerReceiver = null;
+    private SQLiteDatabase localDbInstance = null;
+    private static final String NOME_BANCO_SQLITE = "frotas360_local_dbSQLite.db";
+
+    private final Runnable heartbeatRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!rastreando) return;
+            gravarBatimentoDiagnostico("HEARTBEAT");
+            handler.postDelayed(this, INTERVALO_HEARTBEAT_MS);
+        }
+    };
 
     private final Runnable tickRunnable = new Runnable() {
         @Override
@@ -321,9 +342,13 @@ public class TrackingForegroundService extends Service implements LocationListen
         contadorFalhasWatchdogConsecutivas = 0;
         garantirWakeLock();
         registrarGps();
+        registrarReceiverTelaEEnergia();
         handler.removeCallbacks(tickRunnable);
         handler.postDelayed(tickRunnable, INTERVALO_TICK_MS);
-        Log.d(TAG, "Rastreamento ativo: PARTIAL_WAKE_LOCK adquirido e GPS nativo registrado.");
+        handler.removeCallbacks(heartbeatRunnable);
+        handler.postDelayed(heartbeatRunnable, INTERVALO_HEARTBEAT_MS);
+        gravarBatimentoDiagnostico("INICIO_RASTREAMENTO");
+        Log.d(TAG, "Rastreamento ativo: PARTIAL_WAKE_LOCK adquirido, GPS nativo e Relógio de Diagnóstico registrados.");
     }
 
     private void pararRastreamento() {
@@ -336,13 +361,17 @@ public class TrackingForegroundService extends Service implements LocationListen
         } catch (Exception e) {
             Log.w(TAG, "Erro ao limpar tracking_ativo em SharedPreferences: " + e.getMessage());
         }
+        gravarBatimentoDiagnostico("FIM_RASTREAMENTO");
+        desregistrarReceiverTelaEEnergia();
         handler.removeCallbacks(tickRunnable);
+        handler.removeCallbacks(heartbeatRunnable);
         removerGps(true);
         if (wakeLock != null && wakeLock.isHeld()) {
             try {
                 wakeLock.release();
             } catch (Exception ignored) {}
         }
+        fecharBancoLocal();
         Log.d(TAG, "Rastreamento encerrado: WakeLock liberado e GPS nativo removido.");
     }
 
@@ -511,6 +540,7 @@ public class TrackingForegroundService extends Service implements LocationListen
         contadorFalhasWatchdogConsecutivas = 0; // Ponto recebido com sucesso: reseta contador de falhas do watchdog
         ultimaLatGravada = loc.getLatitude();
         ultimaLngGravada = loc.getLongitude();
+        ultimoProvedorGps = loc.getProvider() != null ? loc.getProvider() : "gps";
 
         // Log estruturado de Fix GPS nativo para observabilidade em tempo real
         boolean telaLigada = false;
@@ -741,5 +771,193 @@ public class TrackingForegroundService extends Service implements LocationListen
                 manager.createNotificationChannel(channel);
             }
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // 'Relógio' de Diagnóstico: Eventos de Tela, Energia e Heartbeat em SQLite
+    // ---------------------------------------------------------------------
+    private void registrarReceiverTelaEEnergia() {
+        if (screenAndPowerReceiver != null) return;
+        try {
+            screenAndPowerReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null || intent.getAction() == null) return;
+                    String action = intent.getAction();
+                    if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                        gravarBatimentoDiagnostico("SCREEN_OFF");
+                    } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                        gravarBatimentoDiagnostico("SCREEN_ON");
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                            PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED.equals(action)) {
+                        gravarBatimentoDiagnostico("DEVICE_IDLE_MODE_CHANGED");
+                    }
+                }
+            };
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                filter.addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
+            }
+            registerReceiver(screenAndPowerReceiver, filter);
+            Log.d(TAG, "BroadcastReceiver de tela e energia registrado com sucesso.");
+        } catch (Exception e) {
+            Log.w(TAG, "Falha ao registrar receiver de tela e energia: " + e.getMessage());
+        }
+    }
+
+    private void desregistrarReceiverTelaEEnergia() {
+        if (screenAndPowerReceiver != null) {
+            try {
+                unregisterReceiver(screenAndPowerReceiver);
+            } catch (Exception ignored) {}
+            screenAndPowerReceiver = null;
+        }
+    }
+
+    private synchronized SQLiteDatabase obterOuCriarBancoLocal() {
+        if (localDbInstance != null && localDbInstance.isOpen()) {
+            return localDbInstance;
+        }
+        try {
+            File dbFile = getDatabasePath(NOME_BANCO_SQLITE);
+            if (!dbFile.getParentFile().exists()) {
+                dbFile.getParentFile().mkdirs();
+            }
+            localDbInstance = SQLiteDatabase.openOrCreateDatabase(dbFile, null);
+            // PRAGMA journal_mode = WAL executado FORA de transação aberta
+            try {
+                localDbInstance.execSQL("PRAGMA journal_mode = WAL;");
+                localDbInstance.execSQL("PRAGMA synchronous = NORMAL;");
+            } catch (Exception pragmaErr) {
+                Log.w(TAG, "Aviso ao configurar PRAGMA WAL no SQLite nativo: " + pragmaErr.getMessage());
+            }
+
+            localDbInstance.execSQL(
+                "CREATE TABLE IF NOT EXISTS diagnostico_heartbeat (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "evento TEXT NOT NULL," +
+                "tela_ligada INTEGER NOT NULL," +
+                "idle_mode INTEGER NOT NULL," +
+                "wakelock_ativo INTEGER NOT NULL," +
+                "ultimo_ponto_age_s INTEGER NOT NULL," +
+                "provedor_ultimo_ponto TEXT NOT NULL," +
+                "contador_falhas_watchdog INTEGER NOT NULL," +
+                "sessao_id TEXT," +
+                "criado_em TEXT NOT NULL" +
+                ");"
+            );
+            return localDbInstance;
+        } catch (Exception e) {
+            Log.w(TAG, "Falha ao abrir SQLite local nativo para diagnósticos: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private synchronized void fecharBancoLocal() {
+        if (localDbInstance != null) {
+            try {
+                if (localDbInstance.isOpen()) {
+                    localDbInstance.close();
+                }
+            } catch (Exception ignored) {}
+            localDbInstance = null;
+        }
+    }
+
+    public void gravarBatimentoDiagnostico(String evento) {
+        httpExecutor.execute(() -> {
+            try {
+                boolean telaLigada = false;
+                boolean idleMode = false;
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+                        telaLigada = pm.isInteractive();
+                    } else {
+                        telaLigada = pm.isScreenOn();
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        idleMode = pm.isDeviceIdleMode();
+                    }
+                }
+
+                boolean wakeLockAtivo = wakeLock != null && wakeLock.isHeld();
+                long agoraMs = SystemClock.elapsedRealtime();
+                long ultimoPontoMs = ultimoTimestampGravacaoMs.get();
+                long ageS = (ultimoPontoMs > 0) ? ((agoraMs - ultimoPontoMs) / 1000L) : -1L;
+
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+                sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+                String agoraIso = sdf.format(new Date());
+
+                String sessao = sessaoIdAtiva != null ? sessaoIdAtiva : "sem_sessao";
+                String provedor = ultimoProvedorGps != null ? ultimoProvedorGps : "nenhum";
+
+                Log.i(TAG, String.format(Locale.US,
+                    "[Frotas360_Heartbeat] evento=%s | tela_ligada=%b | idle=%b | wl=%b | age_s=%d | prov=%s | falhas_wd=%d",
+                    evento, telaLigada, idleMode, wakeLockAtivo, ageS, provedor, contadorFalhasWatchdogConsecutivas));
+
+                SQLiteDatabase db = obterOuCriarBancoLocal();
+                if (db != null && db.isOpen()) {
+                    String sql = "INSERT INTO diagnostico_heartbeat (evento, tela_ligada, idle_mode, wakelock_ativo, ultimo_ponto_age_s, provedor_ultimo_ponto, contador_falhas_watchdog, sessao_id, criado_em) " +
+                                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);";
+                    SQLiteStatement stmt = db.compileStatement(sql);
+                    stmt.bindString(1, evento);
+                    stmt.bindLong(2, telaLigada ? 1 : 0);
+                    stmt.bindLong(3, idleMode ? 1 : 0);
+                    stmt.bindLong(4, wakeLockAtivo ? 1 : 0);
+                    stmt.bindLong(5, ageS);
+                    stmt.bindString(6, provedor);
+                    stmt.bindLong(7, contadorFalhasWatchdogConsecutivas);
+                    stmt.bindString(8, sessao);
+                    stmt.bindString(9, agoraIso);
+                    stmt.executeInsert();
+                    stmt.close();
+
+                    // Mantém apenas os últimos 500 registros para economizar armazenamento
+                    db.execSQL("DELETE FROM diagnostico_heartbeat WHERE id NOT IN (SELECT id FROM diagnostico_heartbeat ORDER BY id DESC LIMIT 500);");
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Erro ao gravar batimento de diagnóstico no SQLite: " + e.getMessage());
+            }
+        });
+    }
+
+    /** Permite leitura direta dos diagnósticos gravados em formato JSON estruturado */
+    public static String obterUltimosDiagnosticosJson(Context context, int limite) {
+        JSONArray array = new JSONArray();
+        try {
+            File dbFile = context.getDatabasePath(NOME_BANCO_SQLITE);
+            if (!dbFile.exists()) return "[]";
+
+            SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+            android.database.Cursor cursor = db.rawQuery(
+                "SELECT id, evento, tela_ligada, idle_mode, wakelock_ativo, ultimo_ponto_age_s, provedor_ultimo_ponto, contador_falhas_watchdog, sessao_id, criado_em " +
+                "FROM diagnostico_heartbeat ORDER BY id DESC LIMIT ?",
+                new String[]{String.valueOf(limite)}
+            );
+
+            while (cursor.moveToNext()) {
+                JSONObject obj = new JSONObject();
+                obj.put("id", cursor.getInt(0));
+                obj.put("evento", cursor.getString(1));
+                obj.put("tela_ligada", cursor.getInt(2) == 1);
+                obj.put("idle_mode", cursor.getInt(3) == 1);
+                obj.put("wakelock_ativo", cursor.getInt(4) == 1);
+                obj.put("ultimo_ponto_age_s", cursor.getLong(5));
+                obj.put("provedor_ultimo_ponto", cursor.getString(6));
+                obj.put("contador_falhas_watchdog", cursor.getInt(7));
+                obj.put("sessao_id", cursor.getString(8));
+                obj.put("criado_em", cursor.getString(9));
+                array.put(obj);
+            }
+            cursor.close();
+            db.close();
+        } catch (Exception e) {
+            Log.w(TAG, "Erro ao ler diagnósticos em JSON: " + e.getMessage());
+        }
+        return array.toString();
     }
 }

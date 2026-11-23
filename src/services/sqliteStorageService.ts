@@ -21,6 +21,7 @@ export interface ISqliteStorageService {
   obterSessaoAtivaLocal(): Promise<any | null>;
   getConnection(): Promise<SQLiteDBConnection | null>;
   salvarPontoOfflineSeguro(ponto: { sessaoId: string; lat: number; lng: number; timestamp?: number }): Promise<void>;
+  obterUltimosDiagnosticos(limite?: number): Promise<any[]>;
 }
 
 class SqliteStorageServiceImpl implements ISqliteStorageService {
@@ -162,6 +163,21 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
 
           CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sessao ON pontos_trajeto (sessao_id);
           CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sync ON pontos_trajeto (sincronizado);
+
+          CREATE TABLE IF NOT EXISTS diagnostico_heartbeat (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            evento TEXT NOT NULL,
+            tela_ligada INTEGER NOT NULL,
+            idle_mode INTEGER NOT NULL,
+            wakelock_ativo INTEGER NOT NULL,
+            ultimo_ponto_age_s INTEGER NOT NULL,
+            provedor_ultimo_ponto TEXT NOT NULL,
+            contador_falhas_watchdog INTEGER NOT NULL,
+            sessao_id TEXT,
+            criado_em TEXT NOT NULL
+          );
+
+          CREATE INDEX IF NOT EXISTS idx_diag_id ON diagnostico_heartbeat (id DESC);
         `;
 
         await this.db.execute(ddl);
@@ -408,6 +424,54 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       // Captura o erro sem quebrar a thread de rastreio em background
       console.warn('[FROTAS 360] Aviso: Falha temporária ao gravar ponto offline no SQLite, mantendo fluxo de captura ativo:', error);
     }
+  }
+
+  /**
+   * Obtém os últimos registros de diagnóstico gravados pelo TrackingForegroundService ou SQLite
+   */
+  public async obterUltimosDiagnosticos(limite: number = 50): Promise<any[]> {
+    // 1. Tenta via interface nativa direta do MainActivity
+    if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.getDiagnosticLogs) {
+      try {
+        const raw = (window as any).NativeForegroundService.getDiagnosticLogs(limite);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed;
+          }
+        }
+      } catch (errBridge) {
+        console.warn('[SqliteStorage] Falha ao ler diagnósticos via NativeForegroundService:', errBridge);
+      }
+    }
+
+    // 2. Consulta via CapacitorSQLite se a tabela existir
+    if (this.isAvailable() && this.db) {
+      try {
+        const res = await this.db.query(
+          'SELECT id, evento, tela_ligada, idle_mode, wakelock_ativo, ultimo_ponto_age_s, provedor_ultimo_ponto, contador_falhas_watchdog, sessao_id, criado_em FROM diagnostico_heartbeat ORDER BY id DESC LIMIT ?;',
+          [limite]
+        );
+        if (res.values && res.values.length > 0) {
+          return res.values.map(row => ({
+            id: row.id,
+            evento: row.evento,
+            tela_ligada: Number(row.tela_ligada) === 1,
+            idle_mode: Number(row.idle_mode) === 1,
+            wakelock_ativo: Number(row.wakelock_ativo) === 1,
+            ultimo_ponto_age_s: Number(row.ultimo_ponto_age_s),
+            provedor_ultimo_ponto: row.provedor_ultimo_ponto,
+            contador_falhas_watchdog: Number(row.contador_falhas_watchdog),
+            sessao_id: row.sessao_id,
+            criado_em: row.criado_em
+          }));
+        }
+      } catch (errDb) {
+        console.warn('[SqliteStorage] Falha ao consultar tabela diagnostico_heartbeat:', errDb);
+      }
+    }
+
+    return [];
   }
 }
 

@@ -115,6 +115,17 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public String getDiagnosticLogs(int limit) {
+            try {
+                int lim = limit > 0 ? limit : 50;
+                return TrackingForegroundService.obterUltimosDiagnosticosJson(MainActivity.this, lim);
+            } catch (Exception e) {
+                e.printStackTrace();
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
         public void setTrackingContext(String veiculoId, String sessaoId, String tenantId, String supabaseUrl, String anonKey) {
             try {
                 TrackingForegroundService.configurarContextoRastreamento(veiculoId, sessaoId, tenantId, supabaseUrl, anonKey);
