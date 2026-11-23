@@ -41,6 +41,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Foreground Service de rastreamento do Frotas 360.
@@ -117,10 +118,16 @@ public class TrackingForegroundService extends Service implements LocationListen
     private HandlerThread gpsThread;
     private Handler gpsHandler;
 
-    // Controle anti-duplicidade em intervalos curtos
-    private long ultimoTimestampGravacaoMs = 0L;
+    // Controle anti-duplicidade em intervalos curtos e observabilidade thread-safe
+    private final AtomicLong ultimoTimestampGravacaoMs = new AtomicLong(0L);
+    private final AtomicLong ultimoTimestampTentativaWatchdogMs = new AtomicLong(0L);
+    private int contadorFalhasWatchdogConsecutivas = 0;
     private double ultimaLatGravada = 0.0;
     private double ultimaLngGravada = 0.0;
+
+    private static final long WATCHDOG_INTERVALO_BASE_MS = 25000L; // Checagem a cada 25s (em vez de 5s agressivo)
+    private static final long WATCHDOG_LIMIAR_ESTAGNACAO_MS = 30000L; // Só atua após 30s sem nenhum ponto
+    private static final long WATCHDOG_MAX_BACKOFF_MS = 120000L; // Backoff progressivo máximo de 2min
 
     private final Runnable tickRunnable = new Runnable() {
         @Override
@@ -133,14 +140,34 @@ public class TrackingForegroundService extends Service implements LocationListen
         }
     };
 
-    /** Revalida e rearma o listener de GPS caso o sistema tenha pausado as atualizações */
+    /** Revalida e rearma o listener de GPS com intervalo seguro e backoff progressivo caso o sistema suspenda o fix */
     private void revalidarGpsSeNecessario() {
         if (!rastreando) return;
         long agoraMs = SystemClock.elapsedRealtime();
-        // Se estiver rastreando há mais de 10 segundos sem receber nenhum ponto, rearma os listeners
-        if (ultimoTimestampGravacaoMs > 0 && (agoraMs - ultimoTimestampGravacaoMs) > 12000L) {
-            Log.d(TAG, "Watchdog GPS: Mais de 12s sem pontos. Revalidando listeners nativos...");
-            removerGps();
+        long ultimoPontoMs = ultimoTimestampGravacaoMs.get();
+        if (ultimoPontoMs <= 0L) {
+            // Ainda iniciando captura; dá tempo para o hardware adquirir satélites sem interrupção
+            return;
+        }
+
+        long ageMs = agoraMs - ultimoPontoMs;
+        long ultimaTentativaMs = ultimoTimestampTentativaWatchdogMs.get();
+
+        // Calcula o intervalo mínimo de espera atual com backoff exponencial suave
+        long intervaloEsperaAtual = Math.min(
+                WATCHDOG_INTERVALO_BASE_MS * (1L + Math.min(contadorFalhasWatchdogConsecutivas, 3)),
+                WATCHDOG_MAX_BACKOFF_MS
+        );
+
+        if (ageMs > WATCHDOG_LIMIAR_ESTAGNACAO_MS && (agoraMs - ultimaTentativaMs) >= intervaloEsperaAtual) {
+            ultimoTimestampTentativaWatchdogMs.set(agoraMs);
+            contadorFalhasWatchdogConsecutivas++;
+            long ageSegundos = ageMs / 1000L;
+            Log.w(TAG, String.format(Locale.US,
+                    "Watchdog GPS: %ds sem novos pontos (tentativa #%d, backoff=%ds). Revalidando listeners nativos...",
+                    ageSegundos, contadorFalhasWatchdogConsecutivas, intervaloEsperaAtual / 1000L));
+
+            removerGps(false); // Não destrói a HandlerThread, apenas re-registra listeners
             registrarGps();
         }
     }
@@ -290,6 +317,8 @@ public class TrackingForegroundService extends Service implements LocationListen
             Log.w(TAG, "Erro ao gravar tracking_ativo em SharedPreferences: " + e.getMessage());
         }
         ultimaRenovacaoWakeLock = 0L;
+        ultimoTimestampTentativaWatchdogMs.set(SystemClock.elapsedRealtime());
+        contadorFalhasWatchdogConsecutivas = 0;
         garantirWakeLock();
         registrarGps();
         handler.removeCallbacks(tickRunnable);
@@ -308,7 +337,7 @@ public class TrackingForegroundService extends Service implements LocationListen
             Log.w(TAG, "Erro ao limpar tracking_ativo em SharedPreferences: " + e.getMessage());
         }
         handler.removeCallbacks(tickRunnable);
-        removerGps();
+        removerGps(true);
         if (wakeLock != null && wakeLock.isHeld()) {
             try {
                 wakeLock.release();
@@ -357,6 +386,7 @@ public class TrackingForegroundService extends Service implements LocationListen
                         .setMaxUpdateDelayMillis(0L) // Desativa batching: entrega imediata de cada coordenada capturada sem retenção
                         .build();
 
+                    // Registra GPS_PROVIDER usando o Looper da HandlerThread dedicada
                     locationManager.requestLocationUpdates(
                         LocationManager.GPS_PROVIDER,
                         request,
@@ -366,7 +396,7 @@ public class TrackingForegroundService extends Service implements LocationListen
                     gpsRegistrado = true;
                     Log.d(TAG, "LocationRequest (QUALITY_HIGH_ACCURACY, maxUpdateDelay=0) registrado no GPS_PROVIDER (Android S+).");
 
-                    // Adiciona também NETWORK_PROVIDER com alta precisão e sem batching no Android 12+ para redundância
+                    // Adiciona também NETWORK_PROVIDER com alta precisão e sem batching no Android 12+ para redundância imediata
                     if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                         LocationRequest netRequest = new LocationRequest.Builder(INTERVALO_GPS_MS)
                             .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
@@ -420,17 +450,24 @@ public class TrackingForegroundService extends Service implements LocationListen
         }
     }
 
-    private void removerGps() {
-        if (!gpsRegistrado || locationManager == null) return;
-        try {
-            locationManager.removeUpdates(this);
-        } catch (Exception ignored) {}
+    private void removerGps(boolean encerrarThread) {
+        if (locationManager != null) {
+            try {
+                locationManager.removeUpdates(this);
+            } catch (Exception ignored) {}
+        }
         gpsRegistrado = false;
-        if (gpsThread != null) {
-            gpsThread.quitSafely();
+        if (encerrarThread && gpsThread != null) {
+            try {
+                gpsThread.quitSafely();
+            } catch (Exception ignored) {}
             gpsThread = null;
             gpsHandler = null;
         }
+    }
+
+    private void removerGps() {
+        removerGps(true);
     }
 
     // ---------------------------------------------------------------------
@@ -442,16 +479,17 @@ public class TrackingForegroundService extends Service implements LocationListen
         garantirWakeLock();
 
         long agoraMs = SystemClock.elapsedRealtime();
-        long diffTempo = agoraMs - ultimoTimestampGravacaoMs;
+        long ultimoMs = ultimoTimestampGravacaoMs.get();
+        long diffTempo = agoraMs - ultimoMs;
 
         // 1. Trava anti-duplicidade estrita de rajada: bloqueia absolutamente qualquer disparo < 1.000 ms
-        if (ultimoTimestampGravacaoMs > 0 && diffTempo < INTERVALO_MIN_GRAVACAO_MS) {
+        if (ultimoMs > 0L && diffTempo < INTERVALO_MIN_GRAVACAO_MS) {
             return;
         }
 
         // Calcula distância em relação ao último ponto gravado
         float distanciaDeslocamento = 0f;
-        if (ultimoTimestampGravacaoMs > 0) {
+        if (ultimoMs > 0L) {
             float[] results = new float[1];
             Location.distanceBetween(ultimaLatGravada, ultimaLngGravada, loc.getLatitude(), loc.getLongitude(), results);
             distanciaDeslocamento = results[0];
@@ -461,11 +499,12 @@ public class TrackingForegroundService extends Service implements LocationListen
         float velKmh = loc.hasSpeed() && loc.getSpeed() >= 0 ? (loc.getSpeed() * 3.6f) : 0f;
 
         // 2. Trava anti-drift calibrada: exige deslocamento mínimo de 2.0m quando em baixa velocidade / parado (< 3.0 km/h)
-        if (ultimoTimestampGravacaoMs > 0 && velKmh < VELOCIDADE_LIMIAR_PARADO_KMH && distanciaDeslocamento < DISTANCIA_MIN_PARADO_M) {
+        if (ultimoMs > 0L && velKmh < VELOCIDADE_LIMIAR_PARADO_KMH && distanciaDeslocamento < DISTANCIA_MIN_PARADO_M) {
             return;
         }
 
-        ultimoTimestampGravacaoMs = agoraMs;
+        ultimoTimestampGravacaoMs.set(agoraMs);
+        contadorFalhasWatchdogConsecutivas = 0; // Ponto recebido com sucesso: reseta contador de falhas do watchdog
         ultimaLatGravada = loc.getLatitude();
         ultimaLngGravada = loc.getLongitude();
 
