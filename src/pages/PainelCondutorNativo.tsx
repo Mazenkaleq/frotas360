@@ -2739,6 +2739,20 @@ export const PainelCondutorNativo: React.FC = () => {
               </span>
             </span>
 
+            {/* Atalho Rápido para o Relógio de Diagnóstico (🩺) */}
+            <button
+              type="button"
+              onClick={() => {
+                carregarRelogioDiagnostico();
+                setModalDiagnosticosAberto(true);
+              }}
+              className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 active:scale-95 transition text-[10px] font-mono font-bold cursor-pointer"
+              title="Abrir 'Relógio' de Diagnóstico Nativo (🩺)"
+            >
+              <span>🩺</span>
+              <span>Diagnóstico</span>
+            </button>
+
             {/* Indicador de Ambiente Nativo APK (SPP) vs Web PWA (BLE) */}
             {Capacitor.isNativePlatform() ? (
               <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold text-[10px]">
@@ -3535,11 +3549,11 @@ export const PainelCondutorNativo: React.FC = () => {
               carregarRelogioDiagnostico();
               setModalDiagnosticosAberto(true);
             }}
-            className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-900 hover:bg-slate-800 text-amber-400 border border-slate-800 hover:border-amber-500/40 rounded text-[10px] font-mono cursor-pointer transition"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-amber-400 border border-slate-800 hover:border-amber-500/40 rounded text-[10px] font-mono cursor-pointer transition"
             title="Abrir 'Relógio' de Diagnósticos (Tela, Energia e Heartbeats)"
           >
-            <Activity className="w-3 h-3 text-amber-400" />
-            <span>Relógio de Diagnóstico</span>
+            <Activity className="w-3.5 h-3.5 text-amber-400" />
+            <span>🩺 Relógio de Diagnóstico</span>
           </button>
         </div>
       </footer>
@@ -3590,51 +3604,60 @@ export const PainelCondutorNativo: React.FC = () => {
                   <p className="text-[10px] mt-1 text-slate-600">Inicie uma corrida para disparar o Heartbeat nativo a cada 12 segundos.</p>
                 </div>
               ) : (
-                listaDiagnosticos.map((item: any, idx: number) => {
-                  const isScreenOff = item.evento === 'SCREEN_OFF' || (!item.tela_ligada && item.evento === 'HEARTBEAT');
-                  const horaFmt = item.criado_em ? item.criado_em.split('T')[1]?.replace('Z', '') : '';
-                  return (
-                    <div
-                      key={item.id || idx}
-                      className={`p-2.5 rounded-xl border text-[11px] space-y-1 transition ${
-                        item.evento === 'SCREEN_OFF'
-                          ? 'bg-purple-950/40 border-purple-800/60 text-purple-200'
-                          : item.evento === 'SCREEN_ON'
-                          ? 'bg-amber-950/40 border-amber-800/60 text-amber-200'
-                          : 'bg-slate-950/80 border-slate-800 text-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between font-bold">
-                        <span className="flex items-center gap-1.5">
-                          <span className={`w-2 h-2 rounded-full ${item.tela_ligada ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-                          <span className="uppercase tracking-wider">{item.evento}</span>
-                        </span>
-                        <span className="text-[10px] text-slate-500 font-normal">{horaFmt}</span>
-                      </div>
+                listaDiagnosticos.map((rawItem: any, idx: number) => {
+                const item = (typeof rawItem === 'object' && rawItem !== null) ? rawItem : {};
+                const eventoTexto = typeof item.evento === 'string' ? item.evento : (typeof item.evento === 'object' ? JSON.stringify(item.evento) : String(item.evento || 'HEARTBEAT'));
+                const telaLigada = Boolean(item.tela_ligada);
+                const wakeLockAtivo = Boolean(item.wakelock_ativo);
+                const idleMode = Boolean(item.idle_mode);
+                const provedorGps = typeof item.provedor_ultimo_ponto === 'string' ? item.provedor_ultimo_ponto : (item.provedor_ultimo_ponto ? String(item.provedor_ultimo_ponto) : 'gps');
+                const ageS = Number(item.ultimo_ponto_age_s ?? -1);
+                const falhasWd = Number(item.contador_falhas_watchdog ?? 0);
+                const criadoEmStr = typeof item.criado_em === 'string' ? item.criado_em : '';
+                const horaFmt = criadoEmStr ? (criadoEmStr.split('T')[1]?.replace('Z', '') || criadoEmStr) : '--:--:--';
 
-                      <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] text-slate-400 pt-1 border-t border-slate-800/60">
-                        <div>
-                          Tela: <strong className={item.tela_ligada ? 'text-emerald-400' : 'text-rose-400'}>{item.tela_ligada ? 'LIGADA' : 'BLOQUEADA'}</strong>
-                        </div>
-                        <div>
-                          WakeLock: <strong className={item.wakelock_ativo ? 'text-emerald-400' : 'text-rose-400'}>{item.wakelock_ativo ? 'ATIVO' : 'INATIVO'}</strong>
-                        </div>
-                        <div>
-                          Idle/Doze: <strong className={item.idle_mode ? 'text-rose-400' : 'text-slate-200'}>{item.idle_mode ? 'DOZE ATIVO' : 'NORMAL'}</strong>
-                        </div>
-                        <div>
-                          Provedor GPS: <strong className="text-sky-300">{item.provedor_ultimo_ponto || 'gps'}</strong>
-                        </div>
-                        <div>
-                          Último Ponto: <strong className="text-slate-200">{item.ultimo_ponto_age_s >= 0 ? `${item.ultimo_ponto_age_s}s atrás` : 'Sem fix'}</strong>
-                        </div>
-                        <div>
-                          Falhas Watchdog: <strong className={item.contador_falhas_watchdog > 0 ? 'text-amber-400' : 'text-emerald-400'}>{item.contador_falhas_watchdog}</strong>
-                        </div>
+                return (
+                  <div
+                    key={item.id || idx}
+                    className={`p-2.5 rounded-xl border text-[11px] space-y-1 transition ${
+                      eventoTexto === 'SCREEN_OFF'
+                        ? 'bg-purple-950/40 border-purple-800/60 text-purple-200'
+                        : eventoTexto === 'SCREEN_ON'
+                        ? 'bg-amber-950/40 border-amber-800/60 text-amber-200'
+                        : 'bg-slate-950/80 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between font-bold">
+                      <span className="flex items-center gap-1.5">
+                        <span className={`w-2 h-2 rounded-full ${telaLigada ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                        <span className="uppercase tracking-wider">{eventoTexto}</span>
+                      </span>
+                      <span className="text-[10px] text-slate-500 font-normal">{horaFmt}</span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] text-slate-400 pt-1 border-t border-slate-800/60">
+                      <div>
+                        Tela: <strong className={telaLigada ? 'text-emerald-400' : 'text-rose-400'}>{telaLigada ? 'LIGADA' : 'BLOQUEADA'}</strong>
+                      </div>
+                      <div>
+                        WakeLock: <strong className={wakeLockAtivo ? 'text-emerald-400' : 'text-rose-400'}>{wakeLockAtivo ? 'ATIVO' : 'INATIVO'}</strong>
+                      </div>
+                      <div>
+                        Idle/Doze: <strong className={idleMode ? 'text-rose-400' : 'text-slate-200'}>{idleMode ? 'DOZE ATIVO' : 'NORMAL'}</strong>
+                      </div>
+                      <div>
+                        Provedor GPS: <strong className="text-sky-300">{provedorGps}</strong>
+                      </div>
+                      <div>
+                        Último Ponto: <strong className="text-slate-200">{ageS >= 0 ? `${ageS}s atrás` : 'Sem fix'}</strong>
+                      </div>
+                      <div>
+                        Falhas Watchdog: <strong className={falhasWd > 0 ? 'text-amber-400' : 'text-emerald-400'}>{falhasWd}</strong>
                       </div>
                     </div>
-                  );
-                })
+                  </div>
+                );
+              })
               )}
             </div>
 
