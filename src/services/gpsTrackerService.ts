@@ -186,12 +186,12 @@ class GpsTrackerService {
       if (this.fonteDado !== 'obd_bluetooth' || !this.isTracking) return;
 
       if (telemetria.status === 'desconectado') {
-        if (this.bluetoothConnected || !this.isPaused) {
-          console.warn('🔌 [GpsTrackerService] Scanner OBD2 desconectado (>5-8m). Pausando envio de GPS (Viatura Parada).');
+        if (this.bluetoothConnected) {
+          console.warn('⚠️ [GpsTrackerService] Scanner OBD2 desconectado temporariamente. Mantendo rastreamento GPS e persistência ativos enquanto o link reconecta.');
           this.bluetoothConnected = false;
-          this.isPaused = true;
-          this.pauseReason = 'bluetooth_desconectado';
           this.notify();
+          // Tenta reconexão com backoff progressivo automaticamente
+          obdBluetoothService.agendarProximaReconexao();
         }
       }
     });
@@ -373,11 +373,8 @@ class GpsTrackerService {
   private handlePositionSuccess(pos: GeolocationPosition): void {
     if (!this.veiculoId) return;
 
-    // Filtro de Segurança 1: Se OBD2 Bluetooth desconectado, não emite pontos GPS (Viatura Parada no Local)
-    if (this.fonteDado === 'obd_bluetooth' && this.isPaused && this.pauseReason === 'bluetooth_desconectado') {
-      console.log('🛑 [GpsTrackerService] Envio de GPS suspenso: Scanner OBD2 desconectado (motorista distante).');
-      return;
-    }
+    // Regra Absoluta: Durante a corrida ativa, a captura e persistência de GPS nunca são suspensas por perda de OBD2
+    // Se o OBD2 estiver temporariamente desconectado, o GPS continua enviando normalmente enquanto o Bluetooth reconecta
 
     // Filtro Anti-Cold Start: nos primeiros 3 segundos, aguarda GPS fix estável (< 25m)
     const tempoDesdeInicioMs = Date.now() - (this.trackingStartTime || 0);

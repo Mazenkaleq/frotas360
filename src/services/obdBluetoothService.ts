@@ -73,6 +73,10 @@ class ObdBluetoothService {
   private distanciaAcumuladaMetros: number = 0;
   private keepAliveInterval: any = null;
   private retryLoopInterval: any = null;
+  private isReconnecting: boolean = false;
+  private reconnectBackoffMs: number = 2000;
+  private maxReconnectBackoffMs: number = 30000;
+  private reconnectTimeoutTimer: any = null;
 
   private telemetria: ObdTelemetria = {
     rpm: 0,
@@ -435,33 +439,56 @@ class ObdBluetoothService {
 
   /**
    * Reconexão autônoma transparente sem diálogo para os motoristas no cotidiano.
+   * Totalmente idempotente e protegida contra concorrência de múltiplos sockets.
    */
   public async tentarReconexaoSilenciosa(): Promise<boolean> {
-    if (this.isConnected || this.telemetria.status === 'conectando') {
-      return this.isConnected;
+    if (this.isConnected) {
+      this.reconnectBackoffMs = 2000;
+      return true;
     }
 
-    if (this.isNativeAndroid()) {
-      try {
-        const isEnabled = await BluetoothSerial.isEnabled().catch(() => false);
-        if (!isEnabled) return false;
+    if (this.isReconnecting || this.telemetria.status === 'conectando') {
+      return false;
+    }
 
-        const bondedDevices = await BluetoothSerial.list();
-        if (!bondedDevices || bondedDevices.length === 0) return false;
+    this.isReconnecting = true;
+
+    try {
+      if (this.isNativeAndroid()) {
+        const isEnabled = await BluetoothSerial.isEnabled().catch(() => false);
+        if (!isEnabled) {
+          this.isReconnecting = false;
+          return false;
+        }
+
+        const bondedDevices = await BluetoothSerial.list().catch(() => []);
+        if (!bondedDevices || bondedDevices.length === 0) {
+          this.isReconnecting = false;
+          return false;
+        }
 
         const savedAddress = typeof localStorage !== 'undefined' ? (localStorage.getItem('frotas360_obd_paired_id') || localStorage.getItem('frotas360_obd_mac')) : null;
-        const target = bondedDevices.find((d: any) => {
+        let target = bondedDevices.find((d: any) => {
           const nomeUpper = String(d.name || '').toUpperCase();
           return (
             (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
             nomeUpper.includes('OBD') ||
             nomeUpper.includes('ELM') ||
             nomeUpper.includes('V-LINK') ||
-            nomeUpper.includes('VGATE')
+            nomeUpper.includes('VGATE') ||
+            nomeUpper.includes('CHX')
           );
         });
 
-        if (!target) return false;
+        // Se ainda não encontrou e houver dispositivo salvo, tenta ele; senão o primeiro dispositivo pareado
+        if (!target && bondedDevices.length > 0) {
+          target = bondedDevices[0];
+        }
+
+        if (!target) {
+          this.isReconnecting = false;
+          return false;
+        }
 
         const targetAddress = target.address || target.id;
         console.log('[OBD Auto SPP] Reconectando silenciosamente ao leitor:', target.name, targetAddress);
@@ -481,11 +508,9 @@ class ObdBluetoothService {
           if (btRaw && typeof btRaw.disconnect === 'function') {
             await new Promise<void>((res) => btRaw.disconnect(() => res(), () => res()));
           }
-        } catch (e) {
-          // Ignora se já estava desconectado
-        }
+        } catch (e) {}
 
-        await this.conectarCanalRfcomm(targetAddress, 15000);
+        await this.conectarCanalRfcomm(targetAddress, 10000);
 
         this.isConnected = true;
         this.modoConexao = 'spp';
@@ -493,6 +518,7 @@ class ObdBluetoothService {
         this.telemetria.conectado = true;
         this.telemetria.status = 'conectado_bluetooth';
         this.telemetria.dispositivoNome = target.name || 'OBD2 Serial SPP';
+        this.reconnectBackoffMs = 2000;
         this.notify();
 
         const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
@@ -502,21 +528,20 @@ class ObdBluetoothService {
 
         await this.inicializarChipELM();
         this.iniciarKeepAliveLoop();
+        this.isReconnecting = false;
         return true;
-      } catch (e) {
-        console.debug('[OBD Auto SPP] Falha silenciosa na reconexão:', e);
-        this.desconectar();
+      }
+
+      if (typeof navigator === 'undefined' || !('bluetooth' in navigator) || !(navigator as any).bluetooth.getDevices) {
+        this.isReconnecting = false;
         return false;
       }
-    }
 
-    if (typeof navigator === 'undefined' || !('bluetooth' in navigator) || !(navigator as any).bluetooth.getDevices) {
-      return false;
-    }
-
-    try {
       const devices = await (navigator as any).bluetooth.getDevices();
-      if (!devices || devices.length === 0) return false;
+      if (!devices || devices.length === 0) {
+        this.isReconnecting = false;
+        return false;
+      }
 
       const savedId = typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_obd_paired_id') : null;
       const targetDevice = devices.find((d: any) =>
@@ -524,7 +549,10 @@ class ObdBluetoothService {
         (d.name && (d.name.includes('OBD') || d.name.includes('ELM') || d.name.includes('V-LINK')))
       );
 
-      if (!targetDevice || !targetDevice.gatt) return false;
+      if (!targetDevice || !targetDevice.gatt) {
+        this.isReconnecting = false;
+        return false;
+      }
 
       console.log('[OBD Auto] Dispositivo pré-autorizado encontrado:', targetDevice.name);
       this.telemetria.status = 'conectando';
@@ -532,11 +560,14 @@ class ObdBluetoothService {
 
       targetDevice.addEventListener('gattserverdisconnected', () => {
         console.warn('[OBD Auto] Enlace perdido. Aguardando próximo ciclo de aproximação.');
-        this.desconectar();
+        this.desconectar(true);
       });
 
       const server = await targetDevice.gatt.connect();
-      if (!server || !server.connected) return false;
+      if (!server || !server.connected) {
+        this.isReconnecting = false;
+        return false;
+      }
 
       await this.descobrirCanaisSerial(server);
 
@@ -550,18 +581,21 @@ class ObdBluetoothService {
       this.telemetria.conectado = true;
       this.telemetria.status = 'conectado_bluetooth';
       this.telemetria.dispositivoNome = targetDevice.name || 'OBD2 Conectado';
+      this.reconnectBackoffMs = 2000;
       this.notify();
 
       console.log('[OBD Auto] Reconexão em background concluída com sucesso!');
       await this.inicializarChipELM();
       this.iniciarKeepAliveLoop();
+      this.isReconnecting = false;
       return true;
-    } catch {
-      console.debug('[OBD Auto] Dispositivo fora de alcance ou rádio ocupado.');
+    } catch (errRecon) {
+      console.debug('[OBD Auto] Dispositivo fora de alcance ou rádio ocupado:', errRecon);
       this.isConnected = false;
       this.telemetria.conectado = false;
       this.telemetria.status = 'desconectado';
       this.notify();
+      this.isReconnecting = false;
       return false;
     }
   }
@@ -602,30 +636,63 @@ class ObdBluetoothService {
   }
 
   /**
-   * Mecanismo de Retry Loop com intervalo de 8 segundos para autoconexão por proximidade
+   * Mecanismo de Retry Loop com agendamento progressivo (Backoff 2s -> 4s -> 8s -> ... -> 30s)
+   * Garante autoconexão por aproximação sem sobrecarregar o rádio Bluetooth e sem loops cegos.
+   */
+  public agendarProximaReconexao(): void {
+    if (this.reconnectTimeoutTimer) {
+      clearTimeout(this.reconnectTimeoutTimer);
+      this.reconnectTimeoutTimer = null;
+    }
+
+    if (this.isConnected) {
+      this.reconnectBackoffMs = 2000;
+      return;
+    }
+
+    const intervaloAtual = this.reconnectBackoffMs;
+    console.log(`[OBD Backoff] Agendando tentativa de reconexão em ${Math.round(intervaloAtual / 1000)}s...`);
+
+    this.reconnectTimeoutTimer = setTimeout(async () => {
+      this.reconnectTimeoutTimer = null;
+      if (!this.isConnected && !this.isReconnecting) {
+        const sucesso = await this.tentarReconexaoSilenciosa();
+        if (sucesso) {
+          this.reconnectBackoffMs = 2000;
+        } else {
+          // Incrementa backoff exponencial com teto em 30s
+          this.reconnectBackoffMs = Math.min(this.maxReconnectBackoffMs, Math.round(this.reconnectBackoffMs * 1.5));
+          this.agendarProximaReconexao();
+        }
+      }
+    }, intervaloAtual);
+  }
+
+  /**
+   * Mecanismo de Retry Loop autônomo para conexão ao aproximar
    */
   public iniciarRetryLoopAutonomo(): void {
     if (this.retryLoopInterval) return;
 
-    console.log('[OBD Auto] Iniciando Retry Loop de autoconexão por proximidade (a cada 8 segundos)...');
-    this.tentarReconexaoSilenciosa().catch(() => {});
+    console.log('[OBD Auto] Ativando monitor de autoconexão por proximidade...');
+    this.agendarProximaReconexao();
 
-    this.retryLoopInterval = setInterval(async () => {
-      if (!this.isConnected && this.telemetria.status !== 'conectando') {
-        try {
-          await this.tentarReconexaoSilenciosa();
-        } catch (e) {
-          // Trata de forma silenciosa para não travar a interface
-          console.debug('[OBD Retry Loop] Ciclo de busca sem resposta:', e);
-        }
+    // Verificador periódico de segurança a cada 10s caso não haja timer ativo e esteja desconectado
+    this.retryLoopInterval = setInterval(() => {
+      if (!this.isConnected && !this.isReconnecting && !this.reconnectTimeoutTimer) {
+        this.agendarProximaReconexao();
       }
-    }, 8000);
+    }, 10000);
   }
 
   public pararRetryLoopAutonomo(): void {
     if (this.retryLoopInterval) {
       clearInterval(this.retryLoopInterval);
       this.retryLoopInterval = null;
+    }
+    if (this.reconnectTimeoutTimer) {
+      clearTimeout(this.reconnectTimeoutTimer);
+      this.reconnectTimeoutTimer = null;
     }
   }
 
@@ -1059,13 +1126,13 @@ class ObdBluetoothService {
         this.tentativasReconexaoLoop++;
         console.warn(`[OBD Loop] Instabilidade na conexão Bluetooth (falha ${this.tentativasReconexaoLoop}/5)...`);
         
-        // Tolerância e debounce de até 5 ciclos consecutivos de falha antes de desconexão definitiva
+        // Tolerância e debounce de até 5 ciclos consecutivos de falha antes de re-agendar reconexão
         if (this.tentativasReconexaoLoop >= 5) {
-          console.warn('[OBD Loop] Limite de tolerância atingido (5 falhas consecutivas). Desconectando...');
-          this.desconectar();
+          console.warn('[OBD Loop] Limite de tolerância atingido (5 falhas consecutivas). Resetando enlace e agendando reconexão...');
+          this.desconectar(true);
         } else {
-          // Tenta reconexão silenciosa transparente em background sem picotar corrida
-          this.tentarReconexaoSilenciosa().catch(() => {});
+          // Tenta reconexão silenciosa transparente em background sem derrubar sessão
+          this.agendarProximaReconexao();
         }
       }
     } finally {
@@ -1241,7 +1308,7 @@ class ObdBluetoothService {
     return Math.round(this.distanciaAcumuladaMetros || 0);
   }
 
-  public desconectar(): void {
+  public desconectar(tentarReconectarAutomaticamente: boolean = false): void {
     if (this.desconexaoAgendadaTimer) {
       clearTimeout(this.desconexaoAgendadaTimer);
       this.desconexaoAgendadaTimer = null;
@@ -1271,6 +1338,7 @@ class ObdBluetoothService {
     }
 
     this.isConnected = false;
+    this.isPolling = false;
     this.modoConexao = null;
     this.bluetoothDevice = null;
     this.gattServer = null;
@@ -1292,6 +1360,11 @@ class ObdBluetoothService {
     };
     this.notify();
     console.log('[OBD2 Bluetooth] Desconectado.');
+
+    if (tentarReconectarAutomaticamente) {
+      console.log('[OBD2 Bluetooth] Agendando reconexão resiliente após desconexão involuntária...');
+      this.agendarProximaReconexao();
+    }
   }
 }
 

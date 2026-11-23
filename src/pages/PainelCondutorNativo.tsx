@@ -550,7 +550,10 @@ export const PainelCondutorNativo: React.FC = () => {
     return () => {
       unsubGps();
       unsubObd();
-      obdBluetoothService.pararRetryLoopAutonomo();
+      // Não interrompe o retry loop durante corrida ativa caso ocorra troca de aba ou ciclo efêmero de UI
+      if (!localStorage.getItem('frotas360_sessao_ativa')) {
+        obdBluetoothService.pararRetryLoopAutonomo();
+      }
     };
   }, []);
 
