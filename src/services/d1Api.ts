@@ -4002,6 +4002,150 @@ export class D1ApiClient {
 
   public async getDispositivos(tenantId?: string | number): Promise<DispositivoRastreador[]> {
     const tid = tenantId || this.getTenantAtivoId();
+    const isGlobal = !tid || tid === 'all' || tid === 'todos';
+
+    // 1. SUPABASE (NATIVO EXCLUSIVO)
+    if (isSupabaseConfigured && supabase) {
+      try {
+        let queryDisp = supabase.from('dispositivos_rastreador').select('*');
+        if (!isGlobal) {
+          queryDisp = queryDisp.eq('tenant_id', String(tid));
+        }
+        const { data: dbDisps, error: errDisps } = await queryDisp;
+        if (errDisps) {
+          console.warn('[Supabase] Falha ao consultar dispositivos_rastreador:', errDisps);
+        }
+
+        let queryVeics = supabase.from('veiculos').select('id, placa, modelo, marca, tenant_id, modalidade_rastreamento, dispositivo_id, ultima_atualizacao');
+        if (!isGlobal) {
+          queryVeics = queryVeics.eq('tenant_id', String(tid));
+        }
+        const { data: dbVeics, error: errVeics } = await queryVeics;
+        if (errVeics) {
+          console.warn('[Supabase] Falha ao consultar veiculos vinculados:', errVeics);
+        }
+
+        const mapaVeics = new Map<string, any>();
+        if (dbVeics) {
+          for (const v of dbVeics) {
+            mapaVeics.set(String(v.id), v);
+          }
+        }
+
+        const disps: DispositivoRastreador[] = (dbDisps || []).map((r: any) => {
+          const v = r.veiculo_id ? mapaVeics.get(String(r.veiculo_id)) : undefined;
+          const tipoHardwareUpper = String(r.tipo_hardware || '').toUpperCase();
+          const tipoFonte: 'obd2' | 'obd_bluetooth' | 'celular' = 
+            tipoHardwareUpper.includes('BLUETOOTH') ? 'obd_bluetooth' :
+            (r.id === 'celular' || tipoHardwareUpper.includes('CELULAR')) ? 'celular' : 'obd2';
+
+          const imeiCalculado = r.identificador_hardware || r.imei || (
+            String(r.id).startsWith('disp-obd-') ? `OBD-${String(r.id).replace('disp-obd-', '').slice(-6).toUpperCase()}` :
+            String(r.id).startsWith('disp-') ? `DISP-${String(r.id).replace('disp-', '').slice(-6).toUpperCase()}` :
+            (v?.placa ? `OBD-${String(v.placa).toUpperCase()}` : String(r.id).toUpperCase())
+          );
+
+          const modeloCalculado = r.modelo_hardware || (
+            tipoFonte === 'obd_bluetooth' ? 'OBD2 Bluetooth (ELM327)' :
+            tipoFonte === 'celular' ? 'Smartphone GPS / Telemetria' :
+            'Teltonika FMB920 4G'
+          );
+
+          const operadoraCalculada = r.operadora || (
+            tipoFonte === 'obd_bluetooth' ? 'Bluetooth BLE' :
+            tipoFonte === 'celular' ? 'Rede Móvel / WiFi' :
+            'Vivo M2M 4G LTE'
+          );
+
+          return {
+            id: r.id,
+            tenant_id: r.tenant_id,
+            veiculo_id: r.veiculo_id || (v ? v.id : undefined),
+            imei: imeiCalculado,
+            modelo_hardware: modeloCalculado,
+            numero_chip_sim: r.numero_chip_sim || (tipoFonte === 'obd_bluetooth' ? 'BLE Virtual' : tipoFonte === 'celular' ? 'SIM do Aparelho' : '+5511999990000'),
+            operadora: operadoraCalculada,
+            protocolo: (r.protocolo || (tipoFonte === 'obd_bluetooth' ? 'pwa_gps' : 'gt06')) as any,
+            porta_servidor: Number(r.porta_servidor) || (tipoFonte === 'obd_bluetooth' ? 5027 : 5023),
+            status_conexao: (r.status_conexao || 'online') as any,
+            ultima_comunicacao: r.ultima_comunicacao || v?.ultima_atualizacao || 'Ativo',
+            tipo_fonte: tipoFonte,
+            veiculo_placa: v?.placa,
+            veiculo_modelo: v ? `${v.marca || ''} ${v.modelo || ''}`.trim() : undefined
+          };
+        });
+
+        // 2. Auto-descoberta: Veículos com telemetria ativa que ainda não constem em dispositivos_rastreador
+        if (dbVeics && dbVeics.length > 0) {
+          const idsDispositivosExistentes = new Set(disps.map(d => String(d.id)));
+          const idsVeiculosVinculados = new Set(disps.map(d => String(d.veiculo_id)).filter(Boolean));
+
+          for (const v of dbVeics) {
+            const vMod = String(v.modalidade_rastreamento || '').toLowerCase();
+            const jaTemDisp = idsVeiculosVinculados.has(String(v.id)) || (v.dispositivo_id && idsDispositivosExistentes.has(String(v.dispositivo_id)));
+
+            if (!jaTemDisp && (vMod.includes('obd') || vMod.includes('celular') || v.dispositivo_id)) {
+              const tipoFonteAuto: 'obd2' | 'obd_bluetooth' | 'celular' = 
+                vMod.includes('bluetooth') ? 'obd_bluetooth' :
+                vMod.includes('celular') ? 'celular' : 'obd2';
+
+              const dispId = v.dispositivo_id || (tipoFonteAuto === 'celular' ? `celular-${v.id}` : `disp-obd-${v.id}`);
+              const dispImei = `OBD-${String(v.placa || v.id).replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`;
+              const dispModelo = tipoFonteAuto === 'obd_bluetooth' ? 'OBD2 Bluetooth (ELM327)' : tipoFonteAuto === 'celular' ? 'Smartphone GPS / Telemetria' : 'Rastreador OBD2 4G';
+              const dispOperadora = tipoFonteAuto === 'obd_bluetooth' ? 'Bluetooth BLE' : tipoFonteAuto === 'celular' ? 'Rede Móvel / WiFi' : 'Vivo M2M 4G LTE';
+              const dispProtocolo = tipoFonteAuto === 'obd_bluetooth' ? 'pwa_gps' : 'gt06';
+
+              // Persiste no Supabase em background para sincronização definitiva
+              if (supabase) {
+                const sbClient = supabase;
+                (async () => {
+                  try {
+                    await sbClient.from('dispositivos_rastreador').upsert([{
+                      id: dispId,
+                      tenant_id: String(v.tenant_id),
+                      veiculo_id: String(v.id),
+                      tipo_hardware: tipoFonteAuto === 'obd_bluetooth' ? 'OBD2_BLUETOOTH' : tipoFonteAuto === 'celular' ? 'CELULAR_GPS' : 'OBD2_4G',
+                      identificador_hardware: dispImei,
+                      protocolo: dispProtocolo,
+                      status_conexao: 'online',
+                      ultima_comunicacao: v.ultima_atualizacao || new Date().toISOString()
+                    }], { onConflict: 'id' });
+                    if (!v.dispositivo_id) {
+                      await sbClient.from('veiculos').update({ dispositivo_id: dispId }).eq('id', String(v.id));
+                    }
+                  } catch (eUpsert) {
+                    console.warn('[Supabase] Auto-sync rastreador falhou:', eUpsert);
+                  }
+                })();
+              }
+
+              disps.push({
+                id: dispId,
+                tenant_id: v.tenant_id,
+                veiculo_id: v.id,
+                imei: dispImei,
+                modelo_hardware: dispModelo,
+                numero_chip_sim: tipoFonteAuto === 'obd_bluetooth' ? 'BLE Virtual' : tipoFonteAuto === 'celular' ? 'SIM do Aparelho' : '+5511999990000',
+                operadora: dispOperadora,
+                protocolo: dispProtocolo as any,
+                porta_servidor: tipoFonteAuto === 'obd_bluetooth' ? 5027 : 5023,
+                status_conexao: 'online',
+                ultima_comunicacao: v.ultima_atualizacao || 'Ativo',
+                tipo_fonte: tipoFonteAuto,
+                veiculo_placa: v.placa,
+                veiculo_modelo: `${v.marca || ''} ${v.modelo || ''}`.trim()
+              });
+            }
+          }
+        }
+
+        localDb.setDispositivos(disps, tid);
+        return disps;
+      } catch (eSb) {
+        console.warn('[Supabase] Falha ao consultar rastreadores no Supabase:', eSb);
+      }
+    }
+
     if (this.isConfigured) {
       try {
         const sql = `
@@ -4035,67 +4179,6 @@ export class D1ApiClient {
             veiculo_modelo: r.veiculo_modelo || undefined
           }));
 
-          // Busca veículos que possuam OBD2/Bluetooth cadastrados mas sem registro correspondente em dispositivos_rastreador
-          try {
-            const sqlVeicsObd = `
-              SELECT v.* FROM veiculos v
-              LEFT JOIN dispositivos_rastreador d ON d.veiculo_id = v.id
-              WHERE v.tenant_id = ? 
-                AND v.tipo_fonte_rastreamento IN ('obd_bluetooth', 'obd2', 'obd_4g')
-                AND d.id IS NULL;
-            `;
-            const resVeics = await this.executeD1Http<any>(sqlVeicsObd, [tid]);
-            if (resVeics.success && resVeics.results && resVeics.results.length > 0) {
-              for (const v of resVeics.results) {
-                const dispId = `disp-auto-${v.id}`;
-                const dispImei = `OBD-${String(v.placa || v.id).replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`;
-                const dispModelo = v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'OBD2 Bluetooth (ELM327)' : 'Rastreador OBD2 4G';
-                const dispProto = v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'pwa_gps' : 'teltonika';
-                const dispOperadora = v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'Bluetooth BLE' : 'Vivo M2M 4G LTE';
-
-                // Realiza o auto-cadastro no Cloudflare D1 em background
-                this.executeD1Http(`
-                  INSERT INTO dispositivos_rastreador (
-                    id, tenant_id, veiculo_id, imei, modelo_hardware, modelo_aparelho, operadora_chip, operadora, tipo_fonte,
-                    status, status_conexao, protocolo, protocolo_comunicacao, porta_servidor, criado_em
-                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ativo', 'online', ?, ?, 5027, datetime('now'))
-                  ON CONFLICT(id) DO UPDATE SET veiculo_id = excluded.veiculo_id;
-                `, [
-                  dispId,
-                  tid,
-                  v.id,
-                  dispImei,
-                  dispModelo,
-                  dispModelo,
-                  dispOperadora,
-                  dispOperadora,
-                  v.tipo_fonte_rastreamento,
-                  dispProto,
-                  dispProto
-                ]).catch(err => console.warn('[D1ApiClient] Auto-sync rastreador D1 falhou:', err));
-
-                disps.push({
-                  id: dispId,
-                  tenant_id: tid,
-                  veiculo_id: v.id,
-                  imei: dispImei,
-                  modelo_hardware: dispModelo,
-                  numero_chip_sim: v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'BLE Virtual' : '+5511999990000',
-                  operadora: dispOperadora,
-                  protocolo: dispProto as any,
-                  porta_servidor: 5027,
-                  status_conexao: 'online',
-                  ultima_comunicacao: v.ultima_atualizacao || 'Agora',
-                  tipo_fonte: v.tipo_fonte_rastreamento as any,
-                  veiculo_placa: v.placa,
-                  veiculo_modelo: `${v.marca || ''} ${v.modelo || ''}`.trim()
-                });
-              }
-            }
-          } catch (eSync) {
-            console.warn('[D1ApiClient] Erro ao sincronizar veículos OBD sem rastreador:', eSync);
-          }
-
           localDb.setDispositivos(disps, tid);
           return disps;
         }
@@ -4105,7 +4188,6 @@ export class D1ApiClient {
     }
 
     const locais = localDb.getDispositivos(tid);
-    // Também preenche dados de veículos locais se estiver offline
     const todosVeics = localDb.getVeiculos(tid);
     return locais.map(d => {
       if (d.veiculo_placa) return d;
@@ -4119,12 +4201,19 @@ export class D1ApiClient {
   }
 
   public async excluirDispositivo(id: string | number): Promise<boolean> {
-    if (this.isConfigured) {
-      const sql = 'DELETE FROM dispositivos_rastreador WHERE id = ?;';
-      const res = await this.executeD1Http(sql, [id]);
-      if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
+    if (isSupabaseConfigured && supabase) {
+      try {
+        await supabase.from('dispositivos_rastreador').delete().eq('id', String(id));
+        await supabase.from('veiculos').update({ dispositivo_id: null }).eq('dispositivo_id', String(id));
+      } catch (eSb) {
+        console.warn('[Supabase] Falha ao excluir dispositivo no Supabase:', eSb);
       }
+    }
+    if (this.isConfigured) {
+      try {
+        const sql = 'DELETE FROM dispositivos_rastreador WHERE id = ?;';
+        await this.executeD1Http(sql, [id]);
+      } catch (e) {}
     }
     localDb.excluirDispositivo(id);
     return true;

@@ -10,7 +10,9 @@ import {
   X,
   Smartphone,
   Car,
-  Bluetooth
+  Bluetooth,
+  RefreshCw,
+  Building
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { usePermission } from '../hooks/usePermission';
@@ -32,15 +34,13 @@ export const Dispositivos: React.FC = () => {
   const carregarDispositivos = async () => {
     try {
       setCarregando(true);
-      if (!targetTid) {
-        setDispositivos([]);
-        return;
-      }
-      const lista = await d1Api.getDispositivos(targetTid);
+      setErro(null);
+      // Se for superadmin e não houver targetTid específico ou for visualização geral, carrega de todos ou do tenant selecionado
+      const lista = await d1Api.getDispositivos(targetTid || undefined);
       setDispositivos(lista || []);
     } catch (e: any) {
-      console.error('Erro ao carregar rastreadores do D1:', e);
-      setErro('Falha ao carregar dispositivos do Cloudflare D1.');
+      console.error('Erro ao carregar rastreadores:', e);
+      setErro('Falha ao carregar dispositivos do banco de dados.');
     } finally {
       setCarregando(false);
     }
@@ -56,12 +56,12 @@ export const Dispositivos: React.FC = () => {
       setExcluindo(true);
       await d1Api.excluirDispositivo(dispExcluindo.id);
       await carregarDispositivos();
-      setMensagem(`Rastreador IMEI ${dispExcluindo.imei} excluído com sucesso do Cloudflare D1!`);
+      setMensagem(`Rastreador IMEI ${dispExcluindo.imei} excluído com sucesso!`);
       setDispExcluindo(null);
       setTimeout(() => setMensagem(null), 4000);
     } catch (err: any) {
-      console.error('Erro ao excluir dispositivo no D1:', err);
-      setErro(`Falha ao excluir no Cloudflare D1: ${err.message || 'Erro inesperado'}`);
+      console.error('Erro ao excluir dispositivo:', err);
+      setErro(`Falha ao excluir rastreador: ${err.message || 'Erro inesperado'}`);
     } finally {
       setExcluindo(false);
     }
@@ -76,16 +76,34 @@ export const Dispositivos: React.FC = () => {
             <Cpu className="w-6 h-6 text-amber-400" />
           </div>
           <div>
-            <h1 className="text-2xl font-bold text-white tracking-tight">
-              Dispositivos Rastreadores 4G & OBD2
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-2xl font-bold text-white tracking-tight">
+                Dispositivos Rastreadores 4G & OBD2
+              </h1>
+              {tenantAtual && (
+                <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+                  <Building className="w-3 h-3 text-amber-400" />
+                  {tenantAtual.nome_fantasia || tenantAtual.razao_social}
+                </span>
+              )}
+            </div>
             <p className="text-sm text-slate-400">
               Hardwares agnósticos, portas de escuta TCP/UDP, protocolos de fábrica e telemetria de chips M2M
             </p>
           </div>
         </div>
 
-        <div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => carregarDispositivos()}
+            disabled={carregando}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 active:scale-95 transition-all rounded-xl border border-slate-700 cursor-pointer"
+            title="Atualizar lista"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${carregando ? 'animate-spin text-amber-400' : ''}`} />
+            <span>Atualizar</span>
+          </button>
+
           {podeCriar && (
             <a
               href="/veiculos"
@@ -121,7 +139,7 @@ export const Dispositivos: React.FC = () => {
       {carregando ? (
         <div className="p-12 text-center text-slate-400 text-sm">
           <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-brand-primary mb-3" />
-          <p>Consultando rastreadores no Cloudflare D1...</p>
+          <p>Consultando rastreadores no Supabase...</p>
         </div>
       ) : dispositivos.length === 0 ? (
         <div className="bg-slate-900/40 p-12 rounded-3xl border border-slate-800 text-center max-w-xl mx-auto space-y-4">
@@ -131,7 +149,7 @@ export const Dispositivos: React.FC = () => {
           <div>
             <h3 className="text-base font-bold text-white">Nenhum Rastreador Cadastrado</h3>
             <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-              Nenhum rastreador 4G, hardware OBD2 ou dispositivo celular foi encontrado no Cloudflare D1. Os rastreadores são vinculados e persistidos no D1 automaticamente ao cadastrar uma viatura.
+              Nenhum rastreador 4G, hardware OBD2 ou dispositivo celular foi encontrado para o tenant ativo. Os rastreadores são vinculados e persistidos automaticamente ao cadastrar ou sincronizar uma viatura.
             </p>
           </div>
           <a
@@ -250,7 +268,7 @@ export const Dispositivos: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-bold text-white">Excluir Rastreador</h3>
-                <p className="text-xs text-slate-400">Esta ação executará um DELETE no Cloudflare D1</p>
+                <p className="text-xs text-slate-400">Esta ação desvinculará e excluirá o dispositivo</p>
               </div>
             </div>
 
@@ -273,7 +291,7 @@ export const Dispositivos: React.FC = () => {
                 disabled={excluindo}
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-lg shadow-rose-900/30 transition-all cursor-pointer"
               >
-                {excluindo ? 'Excluindo...' : 'Sim, Excluir no D1'}
+                {excluindo ? 'Excluindo...' : 'Sim, Excluir Rastreador'}
               </button>
             </div>
           </div>
