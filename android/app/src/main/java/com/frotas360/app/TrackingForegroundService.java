@@ -386,15 +386,19 @@ public class TrackingForegroundService extends Service implements LocationListen
                         .setMaxUpdateDelayMillis(0L) // Desativa batching: entrega imediata de cada coordenada capturada sem retenção
                         .build();
 
-                    // Registra GPS_PROVIDER usando o Looper da HandlerThread dedicada
+                    // Registra GPS_PROVIDER usando o Executor associado à HandlerThread dedicada
+                    java.util.concurrent.Executor gpsExecutor = (gpsHandler != null)
+                        ? (Runnable r) -> gpsHandler.post(r)
+                        : ContextCompat.getMainExecutor(this);
+
                     locationManager.requestLocationUpdates(
                         LocationManager.GPS_PROVIDER,
                         request,
-                        targetLooper != null ? ContextCompat.getMainExecutor(this) : ContextCompat.getMainExecutor(this),
+                        gpsExecutor,
                         this
                     );
                     gpsRegistrado = true;
-                    Log.d(TAG, "LocationRequest (QUALITY_HIGH_ACCURACY, maxUpdateDelay=0) registrado no GPS_PROVIDER (Android S+).");
+                    Log.d(TAG, "LocationRequest (QUALITY_HIGH_ACCURACY, maxUpdateDelay=0) registrado no GPS_PROVIDER em HandlerThread (Android S+).");
 
                     // Adiciona também NETWORK_PROVIDER com alta precisão e sem batching no Android 12+ para redundância imediata
                     if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
@@ -408,10 +412,10 @@ public class TrackingForegroundService extends Service implements LocationListen
                         locationManager.requestLocationUpdates(
                             LocationManager.NETWORK_PROVIDER,
                             netRequest,
-                            ContextCompat.getMainExecutor(this),
+                            gpsExecutor,
                             this
                         );
-                        Log.d(TAG, "LocationRequest (maxUpdateDelay=0) registrado no NETWORK_PROVIDER (Android S+).");
+                        Log.d(TAG, "LocationRequest (maxUpdateDelay=0) registrado no NETWORK_PROVIDER em HandlerThread (Android S+).");
                     }
                 } catch (Throwable t) {
                     Log.w(TAG, "Falha ao registrar LocationRequest no Android S+, usando fallback: " + t.getMessage());

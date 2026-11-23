@@ -101,9 +101,10 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
         }
 
         // Configuração de alta performance e não-bloqueio para telemetria em tempo real
+        // Executado estritamente fora de transação ativa imediatamente após o open()
         try {
-          await this.db.execute('PRAGMA journal_mode = WAL;');
-          await this.db.execute('PRAGMA synchronous = NORMAL;');
+          await this.db.query('PRAGMA journal_mode = WAL;');
+          await this.db.query('PRAGMA synchronous = NORMAL;');
         } catch (pragmaErr) {
           console.warn('[SqliteStorage] Aviso ao configurar PRAGMA WAL/synchronous:', pragmaErr);
         }
