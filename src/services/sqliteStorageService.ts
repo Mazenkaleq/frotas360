@@ -442,8 +442,9 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       try {
         const raw = (window as any).NativeForegroundService.getDiagnosticLogs(limite);
         if (raw) {
-          const parsed = JSON.parse(raw);
+          const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
           if (Array.isArray(parsed) && parsed.length > 0) {
+            console.info(`[SqliteStorage] ${parsed.length} diagnósticos lidos com sucesso via NativeForegroundService.`);
             return parsed;
           }
         }
@@ -474,7 +475,7 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
           }));
         }
       } catch (errDb) {
-        console.warn('[SqliteStorage] Falha ao consultar tabela diagnostico_heartbeat:', errDb);
+        console.warn('[SqliteStorage] Falha ao consultar tabela diagnostico_heartbeat no CapacitorSQLite:', errDb);
       }
     }
 

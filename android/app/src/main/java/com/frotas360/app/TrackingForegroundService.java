@@ -556,6 +556,31 @@ public class TrackingForegroundService extends Service implements LocationListen
         } catch (Exception ignored) {}
 
         float precisaoM = loc.hasAccuracy() ? loc.getAccuracy() : 999f;
+
+        // 3. Filtro Suave de Precisão (Conservador - Regra de Não Regressão em Tela Aberta):
+        // Com tela aberta (telaLigada == true), mantém 100% o comportamento original intacto.
+        // Com tela bloqueada (telaLigada == false), descarta leituras grosseiramente ruidosas (precisao > 65m ou
+        // saltos fisicamente impossíveis com velocidade calculada > 140 km/h) para evitar corte de quarteirões/quadras,
+        // mas permite fallback se passar mais de 15s sem fix para nunca interromper a gravação em zonas de sinal fraco.
+        if (!telaLigada && ultimoMs > 0L) {
+            long tempoSemPontoMs = diffTempo;
+            if (precisaoM > 65f && tempoSemPontoMs < 15000L) {
+                Log.d(TAG, String.format(Locale.US,
+                    "[FiltroGPS_TelaBloqueada] Ponto impreciso descartado (precisao=%.1fm > 65m, semPonto=%dms)",
+                    precisaoM, tempoSemPontoMs));
+                return;
+            }
+
+            if (diffTempo > 0L) {
+                float velCalculadaKmh = (distanciaDeslocamento / (diffTempo / 1000f)) * 3.6f;
+                if (distanciaDeslocamento > 40f && velCalculadaKmh > 140f && tempoSemPontoMs < 15000L) {
+                    Log.d(TAG, String.format(Locale.US,
+                        "[FiltroGPS_TelaBloqueada] Salto anômalo descartado (dist=%.1fm, velCalc=%.1f km/h > 140 km/h)",
+                        distanciaDeslocamento, velCalculadaKmh));
+                    return;
+                }
+            }
+        }
         String sessaoIdLog = (sessaoIdAtiva != null && !sessaoIdAtiva.isEmpty()) ? sessaoIdAtiva : "sem_sessao";
         Log.i(TAG, String.format(Locale.US,
                 "[Frotas360_FixGPS] sessao=%s | lat=%.6f | lng=%.6f | vel_kmh=%.1f | precisao_m=%.1f | tela_ligada=%b",
@@ -857,7 +882,7 @@ public class TrackingForegroundService extends Service implements LocationListen
             );
             return localDbInstance;
         } catch (Throwable e) {
-            Log.w(TAG, "Falha ao abrir SQLite local isolado para diagnósticos: " + e.getMessage());
+            Log.w(TAG, "Falha ao abrir SQLite local isolado para diagnósticos (" + NOME_BANCO_DIAGNOSTICO + "): " + e.getMessage());
             return null;
         }
     }
@@ -935,12 +960,17 @@ public class TrackingForegroundService extends Service implements LocationListen
     /** Permite leitura direta dos diagnósticos gravados em formato JSON estruturado */
     public static String obterUltimosDiagnosticosJson(Context context, int limite) {
         JSONArray array = new JSONArray();
+        SQLiteDatabase db = null;
+        android.database.Cursor cursor = null;
         try {
             File dbFile = context.getDatabasePath(NOME_BANCO_DIAGNOSTICO);
-            if (!dbFile.exists()) return "[]";
+            if (!dbFile.exists()) {
+                Log.i(TAG, "obterUltimosDiagnosticosJson: Arquivo " + dbFile.getAbsolutePath() + " ainda não existe.");
+                return "[]";
+            }
 
-            SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
-            android.database.Cursor cursor = db.rawQuery(
+            db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+            cursor = db.rawQuery(
                 "SELECT id, evento, tela_ligada, idle_mode, wakelock_ativo, ultimo_ponto_age_s, provedor_ultimo_ponto, contador_falhas_watchdog, sessao_id, criado_em " +
                 "FROM diagnostico_heartbeat ORDER BY id DESC LIMIT ?",
                 new String[]{String.valueOf(limite)}
@@ -960,10 +990,16 @@ public class TrackingForegroundService extends Service implements LocationListen
                 obj.put("criado_em", cursor.getString(9));
                 array.put(obj);
             }
-            cursor.close();
-            db.close();
+            Log.d(TAG, "obterUltimosDiagnosticosJson lidos com sucesso: " + array.length() + " registros do arquivo " + dbFile.getName());
         } catch (Throwable e) {
             Log.w(TAG, "Erro ao ler diagnósticos em JSON: " + e.getMessage());
+        } finally {
+            if (cursor != null) {
+                try { cursor.close(); } catch (Throwable ignored) {}
+            }
+            if (db != null) {
+                try { db.close(); } catch (Throwable ignored) {}
+            }
         }
         return array.toString();
     }

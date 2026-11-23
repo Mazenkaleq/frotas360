@@ -398,7 +398,7 @@ export const PainelCondutorNativo: React.FC = () => {
         try {
           const pontosNativosStr = (window as any).NativeForegroundService.drainNativeLocations();
           if (pontosNativosStr) {
-            const pontosNativos = JSON.parse(pontosNativosStr);
+            const pontosNativos = typeof pontosNativosStr === 'string' ? JSON.parse(pontosNativosStr) : pontosNativosStr;
             if (Array.isArray(pontosNativos) && pontosNativos.length > 0) {
               const loteNativo: PontoTelemetriaItem[] = pontosNativos.map((p: any) => ({
                 sessaoId: sessaoAtiva.id,
@@ -415,6 +415,12 @@ export const PainelCondutorNativo: React.FC = () => {
                 capturadoEm: p.timestamp ? new Date(p.timestamp).toISOString() : new Date().toISOString()
               }));
               await gravarLoteTelemetriaSupabase(loteNativo);
+
+              // Atualiza coordenadas do traçado na tela se estiver visível
+              if (document.visibilityState === 'visible') {
+                const novasCoords: [number, number][] = pontosNativos.map((p: any) => [p.lat, p.lng]);
+                setCoordenadasTrajeto(prev => [...prev, ...novasCoords]);
+              }
               console.log(`[ForegroundService] ${loteNativo.length} pontos nativos descarregados no Supabase.`);
             }
           }
@@ -2042,7 +2048,12 @@ export const PainelCondutorNativo: React.FC = () => {
         velocidadeMinima: velMinimaVeiculo
       });
 
-      // Ativa Keep-Screen-On imediatamente ao assumir a viatura
+      // Ativa Keep-Screen-On e TrackingForegroundService nativo imediatamente com o contexto da viatura
+      await telemetriaService.ativarWakeLock({
+        veiculoId: veiculo.id,
+        sessaoId: novaSessao.id,
+        tenantId: veiculo.tenant_id || motorista.tenant_id
+      });
       await solicitarWakeLock();
       gerenciarNotificacaoPersistente(true, veiculo.placa);
 

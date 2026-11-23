@@ -118,9 +118,11 @@ public class MainActivity extends BridgeActivity {
         public String getDiagnosticLogs(int limit) {
             try {
                 int lim = limit > 0 ? limit : 50;
-                return TrackingForegroundService.obterUltimosDiagnosticosJson(MainActivity.this, lim);
+                String logsNativos = TrackingForegroundService.obterUltimosDiagnosticosJson(MainActivity.this, lim);
+                Log.d(TAG, "getDiagnosticLogs chamado pelo JS, registros retornados: " + (logsNativos != null ? logsNativos.length() : 0) + " chars");
+                return logsNativos;
             } catch (Exception e) {
-                e.printStackTrace();
+                Log.w(TAG, "Falha em getDiagnosticLogs bridge: " + e.getMessage());
                 return "[]";
             }
         }
