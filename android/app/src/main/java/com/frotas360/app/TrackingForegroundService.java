@@ -139,7 +139,7 @@ public class TrackingForegroundService extends Service implements LocationListen
     private String ultimoProvedorGps = "nenhum";
     private BroadcastReceiver screenAndPowerReceiver = null;
     private SQLiteDatabase localDbInstance = null;
-    private static final String NOME_BANCO_SQLITE = "frotas360_local_dbSQLite.db";
+    private static final String NOME_BANCO_DIAGNOSTICO = "frotas360_diag.db";
 
     private final Runnable heartbeatRunnable = new Runnable() {
         @Override
@@ -800,10 +800,17 @@ public class TrackingForegroundService extends Service implements LocationListen
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 filter.addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
             }
-            registerReceiver(screenAndPowerReceiver, filter);
+
+            // Compatibilidade estrita com Android 14+ (API 34 / TIRAMISU / UPSIDE_DOWN_CAKE)
+            // Impede SecurityException por falta de flag RECEIVER_NOT_EXPORTED
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenAndPowerReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenAndPowerReceiver, filter);
+            }
             Log.d(TAG, "BroadcastReceiver de tela e energia registrado com sucesso.");
-        } catch (Exception e) {
-            Log.w(TAG, "Falha ao registrar receiver de tela e energia: " + e.getMessage());
+        } catch (Throwable t) {
+            Log.w(TAG, "Falha ao registrar receiver de tela e energia: " + t.getMessage());
         }
     }
 
@@ -811,7 +818,7 @@ public class TrackingForegroundService extends Service implements LocationListen
         if (screenAndPowerReceiver != null) {
             try {
                 unregisterReceiver(screenAndPowerReceiver);
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
             screenAndPowerReceiver = null;
         }
     }
@@ -821,8 +828,8 @@ public class TrackingForegroundService extends Service implements LocationListen
             return localDbInstance;
         }
         try {
-            File dbFile = getDatabasePath(NOME_BANCO_SQLITE);
-            if (!dbFile.getParentFile().exists()) {
+            File dbFile = getDatabasePath(NOME_BANCO_DIAGNOSTICO);
+            if (dbFile.getParentFile() != null && !dbFile.getParentFile().exists()) {
                 dbFile.getParentFile().mkdirs();
             }
             localDbInstance = SQLiteDatabase.openOrCreateDatabase(dbFile, null);
@@ -830,7 +837,7 @@ public class TrackingForegroundService extends Service implements LocationListen
             try {
                 localDbInstance.execSQL("PRAGMA journal_mode = WAL;");
                 localDbInstance.execSQL("PRAGMA synchronous = NORMAL;");
-            } catch (Exception pragmaErr) {
+            } catch (Throwable pragmaErr) {
                 Log.w(TAG, "Aviso ao configurar PRAGMA WAL no SQLite nativo: " + pragmaErr.getMessage());
             }
 
@@ -849,8 +856,8 @@ public class TrackingForegroundService extends Service implements LocationListen
                 ");"
             );
             return localDbInstance;
-        } catch (Exception e) {
-            Log.w(TAG, "Falha ao abrir SQLite local nativo para diagnósticos: " + e.getMessage());
+        } catch (Throwable e) {
+            Log.w(TAG, "Falha ao abrir SQLite local isolado para diagnósticos: " + e.getMessage());
             return null;
         }
     }
@@ -861,7 +868,7 @@ public class TrackingForegroundService extends Service implements LocationListen
                 if (localDbInstance.isOpen()) {
                     localDbInstance.close();
                 }
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
             localDbInstance = null;
         }
     }
@@ -919,8 +926,8 @@ public class TrackingForegroundService extends Service implements LocationListen
                     // Mantém apenas os últimos 500 registros para economizar armazenamento
                     db.execSQL("DELETE FROM diagnostico_heartbeat WHERE id NOT IN (SELECT id FROM diagnostico_heartbeat ORDER BY id DESC LIMIT 500);");
                 }
-            } catch (Exception e) {
-                Log.w(TAG, "Erro ao gravar batimento de diagnóstico no SQLite: " + e.getMessage());
+            } catch (Throwable e) {
+                Log.w(TAG, "Erro ao gravar batimento de diagnóstico no SQLite isolado: " + e.getMessage());
             }
         });
     }
@@ -929,7 +936,7 @@ public class TrackingForegroundService extends Service implements LocationListen
     public static String obterUltimosDiagnosticosJson(Context context, int limite) {
         JSONArray array = new JSONArray();
         try {
-            File dbFile = context.getDatabasePath(NOME_BANCO_SQLITE);
+            File dbFile = context.getDatabasePath(NOME_BANCO_DIAGNOSTICO);
             if (!dbFile.exists()) return "[]";
 
             SQLiteDatabase db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
@@ -955,7 +962,7 @@ public class TrackingForegroundService extends Service implements LocationListen
             }
             cursor.close();
             db.close();
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.w(TAG, "Erro ao ler diagnósticos em JSON: " + e.getMessage());
         }
         return array.toString();

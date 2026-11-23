@@ -715,20 +715,23 @@ export const PainelCondutorNativo: React.FC = () => {
       obdBluetoothService.iniciarRetryLoopAutonomo();
     }, 800);
 
-    fetch('https://frotas360.vercel.app/version.json?nocache=' + Date.now())
-      .then(res => (res.ok ? res.json() : null))
-      .then(data => {
-        if (data && data.build) {
-          const buildAtual = localStorage.getItem('frotas360_app_build');
-          if (buildAtual !== data.build) {
-            localStorage.setItem('frotas360_app_build', data.build);
-            if (!(sessaoAtiva && ultimaVelocidadeRef.current >= 2)) {
-              window.location.href = window.location.origin + window.location.pathname + '?v=' + data.build;
+    // No ambiente web/PWA (não nativo), verifica versão para atualização silenciosa
+    if (typeof Capacitor !== 'undefined' && !Capacitor.isNativePlatform()) {
+      fetch('https://frotas360.vercel.app/version.json?nocache=' + Date.now())
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
+          if (data && data.build) {
+            const buildAtual = localStorage.getItem('frotas360_app_build');
+            if (buildAtual !== data.build) {
+              localStorage.setItem('frotas360_app_build', data.build);
+              if (!(sessaoAtiva && ultimaVelocidadeRef.current >= 2)) {
+                window.location.href = window.location.origin + window.location.pathname + '?v=' + data.build;
+              }
             }
           }
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
+    }
   }, []);
 
   // 3.5 Gatilho Autônomo de Início (Zero-Touch Start)
@@ -1366,7 +1369,7 @@ export const PainelCondutorNativo: React.FC = () => {
     solicitarWakeLock();
 
     const handleVisibilityChange = async () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && typeof Capacitor !== 'undefined' && !Capacitor.isNativePlatform()) {
         fetch('https://frotas360.vercel.app/version.json?nocache=' + Date.now())
           .then(res => (res.ok ? res.json() : null))
           .then(data => {

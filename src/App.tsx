@@ -26,6 +26,11 @@ export function useSilentAutoUpdate() {
   useEffect(() => {
     async function checkVersion() {
       try {
+        // No APK nativo, desativa auto-reload web agressivo para evitar loop na splash screen
+        if (typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform()) {
+          return;
+        }
+
         // Busca com timestamp para impedir qualquer cache de WebView ou proxy
         const res = await fetch(`https://frotas360.vercel.app/version.json?nocache=${Date.now()}`, {
           cache: 'no-store',

@@ -104,8 +104,8 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
         // Configuração de alta performance e não-bloqueio para telemetria em tempo real
         // Executado estritamente fora de transação ativa imediatamente após o open()
         try {
-          await this.db.query('PRAGMA journal_mode = WAL;');
-          await this.db.query('PRAGMA synchronous = NORMAL;');
+          await this.db.execute('PRAGMA journal_mode = WAL;');
+          await this.db.execute('PRAGMA synchronous = NORMAL;');
         } catch (pragmaErr) {
           console.warn('[SqliteStorage] Aviso ao configurar PRAGMA WAL/synchronous:', pragmaErr);
         }
@@ -163,24 +163,31 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
 
           CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sessao ON pontos_trajeto (sessao_id);
           CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sync ON pontos_trajeto (sincronizado);
-
-          CREATE TABLE IF NOT EXISTS diagnostico_heartbeat (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            evento TEXT NOT NULL,
-            tela_ligada INTEGER NOT NULL,
-            idle_mode INTEGER NOT NULL,
-            wakelock_ativo INTEGER NOT NULL,
-            ultimo_ponto_age_s INTEGER NOT NULL,
-            provedor_ultimo_ponto TEXT NOT NULL,
-            contador_falhas_watchdog INTEGER NOT NULL,
-            sessao_id TEXT,
-            criado_em TEXT NOT NULL
-          );
-
-          CREATE INDEX IF NOT EXISTS idx_diag_id ON diagnostico_heartbeat (id DESC);
         `;
 
         await this.db.execute(ddl);
+
+        // Tabela opcional de diagnóstico protegida contra falha
+        try {
+          await this.db.execute(`
+            CREATE TABLE IF NOT EXISTS diagnostico_heartbeat (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              evento TEXT NOT NULL,
+              tela_ligada INTEGER NOT NULL,
+              idle_mode INTEGER NOT NULL,
+              wakelock_ativo INTEGER NOT NULL,
+              ultimo_ponto_age_s INTEGER NOT NULL,
+              provedor_ultimo_ponto TEXT NOT NULL,
+              contador_falhas_watchdog INTEGER NOT NULL,
+              sessao_id TEXT,
+              criado_em TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_diag_id ON diagnostico_heartbeat (id DESC);
+          `);
+        } catch (diagTableErr) {
+          console.warn('[SqliteStorage] Aviso ao criar tabela diagnostico_heartbeat no CapacitorSQLite:', diagTableErr);
+        }
+
         this.isInitialized = true;
         console.log('[SqliteStorage] SQLite nativo inicializado e tabelas estruturadas com sucesso.');
         return true;
