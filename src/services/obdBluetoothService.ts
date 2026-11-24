@@ -128,12 +128,33 @@ class ObdBluetoothService {
   }
 
   public isConnectedDevice(): boolean {
-    // Tolerância ampliada para 25s sem pacotes antes de declarar sem sinal/desconectado,
-    // blindando paradas em semáforos e breves oscilações Bluetooth com motor ligado
-    if (this.isConnected && (Date.now() - this.ultimoPacoteRecebidoTime > 25000)) {
+    // Tolerância ampliada para 35s sem pacotes antes de declarar sem sinal/desconectado,
+    // blindando paradas em semáforos, transições de tela apagada e breves oscilações Bluetooth com motor ligado
+    if (this.isConnected && (Date.now() - this.ultimoPacoteRecebidoTime > 35000)) {
       return false;
     }
     return this.isConnected;
+  }
+
+  /**
+   * Força uma checagem/reconexão imediata e ciclo de leitura rápido ao reabrir o app / reacender a tela
+   */
+  public async reidratarAposRetornoTela(): Promise<void> {
+    try {
+      console.log('[OBD Bluetooth] Reidratando enlace após retorno de tela...');
+      if (!this.isConnected) {
+        if (!this.isReconnecting) {
+          this.tentarReconexaoSilenciosa();
+        }
+      } else {
+        // Se já está conectado, acorda o loop imediatamente
+        if (!this.isPolling) {
+          this.executarCicloLeitura();
+        }
+      }
+    } catch (e) {
+      console.warn('[OBD Bluetooth] Falha ao reidratar após retorno de tela:', e);
+    }
   }
 
   public getTelemetria(): ObdTelemetria {

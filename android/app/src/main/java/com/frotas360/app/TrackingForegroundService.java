@@ -104,6 +104,10 @@ public class TrackingForegroundService extends Service implements LocationListen
     private static volatile boolean ultimaIgnicao = true;
     private static volatile double odometroBaseKm = 0.0;
     private static volatile double distanciaAcumuladaMetros = 0.0;
+    private static volatile double ultimaVelocidadeKmh = 0.0;
+    private static volatile double ultimaLatitudeFix = 0.0;
+    private static volatile double ultimaLongitudeFix = 0.0;
+    private static volatile long ultimoFixTimestampMs = 0L;
 
     // Configuração Supabase REST API
     private static volatile String supabaseUrl = "https://uyxiudoatazmtxatuitg.supabase.co";
@@ -260,6 +264,27 @@ public class TrackingForegroundService extends Service implements LocationListen
     public static void atualizarTelemetriaObd(int rpm, boolean ignicao) {
         ultimoRpm = rpm;
         ultimaIgnicao = ignicao;
+    }
+
+    /** Retorna um snapshot JSON do estado de telemetria consolidado no serviço nativo */
+    public static String obterSnapshotTelemetriaJson() {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("rpm", ultimoRpm);
+            obj.put("ignicao", ultimaIgnicao);
+            obj.put("velocidade", ultimaVelocidadeKmh);
+            obj.put("odometro_km", Math.round((odometroBaseKm + (distanciaAcumuladaMetros / 1000.0)) * 100.0) / 100.0);
+            obj.put("distancia_m", distanciaAcumuladaMetros);
+            obj.put("latitude", ultimaLatitudeFix);
+            obj.put("longitude", ultimaLongitudeFix);
+            obj.put("timestamp", ultimoFixTimestampMs > 0 ? ultimoFixTimestampMs : System.currentTimeMillis());
+            obj.put("sessao_id", sessaoIdAtiva != null ? sessaoIdAtiva : "");
+            obj.put("veiculo_id", veiculoIdAtivo != null ? veiculoIdAtivo : "");
+            obj.put("rastreando", rastreando);
+            return obj.toString();
+        } catch (Exception e) {
+            return "{}";
+        }
     }
 
     /** Remove e retorna todos os pontos pendentes como array JSON. */
@@ -630,6 +655,11 @@ public class TrackingForegroundService extends Service implements LocationListen
             }
             final double distanciaMFinal = deltaMetros;
             final double odometroCalculadoKm = Math.round((odometroBaseKm + (distanciaAcumuladaMetros / 1000.0)) * 100.0) / 100.0;
+
+            ultimaVelocidadeKmh = vel;
+            ultimaLatitudeFix = lat;
+            ultimaLongitudeFix = lng;
+            ultimoFixTimestampMs = ts;
 
             SimpleDateFormat sdfIso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
             sdfIso.setTimeZone(TimeZone.getTimeZone("UTC"));

@@ -1439,7 +1439,45 @@ export const PainelCondutorNativo: React.FC = () => {
         if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
           navigator.geolocation.getCurrentPosition(() => {}, () => {}, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
         }
-        // Descarrega quaisquer pontos acumulados na fila offline durante o período em segundo plano
+
+        // 1. Reidratação Imediata do Snapshot Consolidado no Serviço Nativo Android (ETAPA 3)
+        if (typeof window !== 'undefined' && typeof (window as any).NativeForegroundService?.getTelemetrySnapshot === 'function') {
+          try {
+            const rawSnap = (window as any).NativeForegroundService.getTelemetrySnapshot();
+            if (rawSnap) {
+              const snap = typeof rawSnap === 'string' ? JSON.parse(rawSnap) : rawSnap;
+              if (snap && typeof snap.velocidade === 'number') {
+                const velSnap = snap.velocidade >= 3.5 ? snap.velocidade : 0;
+                setVelocidade(velSnap);
+                ultimaVelocidadeRef.current = velSnap;
+                if (velSnap > picoVelocidadeRef.current) picoVelocidadeRef.current = velSnap;
+              }
+              if (snap && typeof snap.rpm === 'number' && snap.rpm > 0) {
+                setObdData(prev => ({
+                  ...prev,
+                  rpm: snap.rpm,
+                  ignicao: Boolean(snap.ignicao)
+                }));
+                if (snap.rpm > (picoRpmRef.current || 0)) picoRpmRef.current = snap.rpm;
+              }
+              if (snap && typeof snap.odometro_km === 'number' && snap.odometro_km > 0) {
+                const odoBase = Number(veiculoAtivo?.odometro_km) || 0;
+                const distCalculada = +(snap.odometro_km - odoBase).toFixed(2);
+                if (distCalculada > distanciaTotalRef.current) {
+                  distanciaTotalRef.current = distCalculada;
+                  setDistanciaTotal(distCalculada);
+                }
+              }
+            }
+          } catch (eSnap) {
+            console.warn('[PainelCondutor] Falha ao reidratar snapshot nativo:', eSnap);
+          }
+        }
+
+        // 2. Acorda imediatamente o canal OBD2/Bluetooth para atualizar leituras
+        obdBluetoothService.reidratarAposRetornoTela();
+
+        // 3. Descarrega quaisquer pontos acumulados na fila offline durante o período em segundo plano
         descarregarFilaOffline();
       }
     };

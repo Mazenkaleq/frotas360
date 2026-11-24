@@ -115,6 +115,16 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public String getTelemetrySnapshot() {
+            try {
+                return TrackingForegroundService.obterSnapshotTelemetriaJson();
+            } catch (Exception e) {
+                e.printStackTrace();
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
         public String getDiagnosticLogs(int limit) {
             try {
                 int lim = limit > 0 ? limit : 50;
