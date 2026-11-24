@@ -557,25 +557,25 @@ public class TrackingForegroundService extends Service implements LocationListen
 
         float precisaoM = loc.hasAccuracy() ? loc.getAccuracy() : 999f;
 
-        // 3. Filtro Suave de Precisão (Conservador - Regra de Não Regressão em Tela Aberta):
+        // 3. Filtro Suave e Preciso de GPS (Regra de Não Regressão em Tela Aberta):
         // Com tela aberta (telaLigada == true), mantém 100% o comportamento original intacto.
-        // Com tela bloqueada (telaLigada == false), descarta leituras grosseiramente ruidosas (precisao > 65m ou
-        // saltos fisicamente impossíveis com velocidade calculada > 140 km/h) para evitar corte de quarteirões/quadras,
-        // mas permite fallback se passar mais de 15s sem fix para nunca interromper a gravação em zonas de sinal fraco.
+        // Com tela bloqueada (telaLigada == false), descarta leituras imprecisas (precisao > 35m em curto intervalo ou > 50m)
+        // e saltos anômalos de coordenadas (velocidade calculada > 130 km/h com deslocamento > 35m),
+        // mas permite fallback automático se passar mais de 15s sem fix para nunca interromper a gravação em sinal fraco.
         if (!telaLigada && ultimoMs > 0L) {
             long tempoSemPontoMs = diffTempo;
-            if (precisaoM > 65f && tempoSemPontoMs < 15000L) {
+            if (precisaoM > 35f && tempoSemPontoMs < 15000L) {
                 Log.d(TAG, String.format(Locale.US,
-                    "[FiltroGPS_TelaBloqueada] Ponto impreciso descartado (precisao=%.1fm > 65m, semPonto=%dms)",
+                    "[FiltroGPS_TelaBloqueada] Ponto impreciso descartado (precisao=%.1fm > 35m, semPonto=%dms)",
                     precisaoM, tempoSemPontoMs));
                 return;
             }
 
             if (diffTempo > 0L) {
                 float velCalculadaKmh = (distanciaDeslocamento / (diffTempo / 1000f)) * 3.6f;
-                if (distanciaDeslocamento > 40f && velCalculadaKmh > 140f && tempoSemPontoMs < 15000L) {
+                if (distanciaDeslocamento > 35f && velCalculadaKmh > 130f && tempoSemPontoMs < 15000L) {
                     Log.d(TAG, String.format(Locale.US,
-                        "[FiltroGPS_TelaBloqueada] Salto anômalo descartado (dist=%.1fm, velCalc=%.1f km/h > 140 km/h)",
+                        "[FiltroGPS_TelaBloqueada] Salto anômalo descartado (dist=%.1fm, velCalc=%.1f km/h > 130 km/h)",
                         distanciaDeslocamento, velCalculadaKmh));
                     return;
                 }

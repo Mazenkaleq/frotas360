@@ -4542,7 +4542,7 @@ export class D1ApiClient {
 
       pontos.forEach(p => {
         const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
-        const tenantSeguro = (p as any).tenant_id || v?.tenant_id || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
+        const tenantSeguro = (p as any).tenant_id || v?.tenant_id || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-pmcv';
         const dispositivoSeguro = (p as any).dispositivo_id || v?.dispositivo_id || p.device_uuid || `disp-obd-${p.veiculo_id}` || 'disp-pwa-celular';
         const motoristaSeguro = p.motorista_id ? String(p.motorista_id) : null;
         const sessaoSegura = p.sessao_id ? String(p.sessao_id) : null;
@@ -4632,7 +4632,7 @@ export class D1ApiClient {
 
         const rowsSupabase = pontos.map(p => {
           const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
-          const tenantSeguro = (p as any).tenant_id || v?.tenant_id || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
+          const tenantSeguro = (p as any).tenant_id || v?.tenant_id || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-pmcv';
           const sessaoSegura = p.sessao_id && sessoesValidas.has(String(p.sessao_id)) ? String(p.sessao_id) : null;
           const ignicaoNum = Number(p.velocidade || 0) > 0 || Number(p.rpm || 0) > 400 ? 1 : (p.ignicao ? 1 : 0);
           const odometroKmVeic = Number(v?.odometro_km || (p as any).odometro_km || 0);
@@ -4865,7 +4865,7 @@ export class D1ApiClient {
       if (!supabase) return false;
       try {
         const dadosAny = dados as any;
-        const tenantSeguro = dadosAny.tenant_id || tenantId || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
+        const tenantSeguro = dadosAny.tenant_id || tenantId || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-pmcv';
         let sessaoValida: string | null = null;
         if (sessao_id) {
           const { data: sRow } = await supabase
