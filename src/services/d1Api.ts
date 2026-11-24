@@ -1480,13 +1480,14 @@ export class D1ApiClient {
 
     // 1. Gravação prioritária no Supabase
     if (isSupabaseConfigured && supabase) {
+      // Mapeamento estrito com as colunas reais da tabela unidades_departamentos no Supabase:
+      // [id, tenant_id, nome, sigla, responsavel, criado_em]
       const payloadSupabase = {
         id: String(novo.id),
         tenant_id: String(tid),
         nome: novo.nome,
         sigla: novo.sigla,
-        responsavel_nome: novo.responsavel_nome,
-        telefone: novo.telefone,
+        responsavel: novo.responsavel_nome,
         criado_em: new Date().toISOString()
       };
 
@@ -1510,11 +1511,12 @@ export class D1ApiClient {
   ): Promise<boolean> {
     // 1. Atualização prioritária no Supabase
     if (isSupabaseConfigured && supabase) {
+      // Mapeamento estrito com as colunas reais da tabela unidades_departamentos no Supabase:
+      // [nome, sigla, responsavel]
       const payloadUpdate = {
         nome: dados.nome.trim(),
         sigla: dados.sigla.trim().toUpperCase(),
-        responsavel_nome: dados.responsavel_nome.trim(),
-        telefone: dados.telefone.trim()
+        responsavel: dados.responsavel_nome.trim()
       };
 
       const { error: sbErr } = await supabase
