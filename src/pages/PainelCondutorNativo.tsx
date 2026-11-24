@@ -838,7 +838,8 @@ export const PainelCondutorNativo: React.FC = () => {
   }, [sessaoAtiva]);
 
   // 4.1 Monitoramento de Ignição e Auto-Checkout em Segundo Plano (Zero-Touch)
-  // Escuta contínua da propriedade ignicao === false (ou RPM=0 e Vel=0) com debounce de segurança de 5s
+  // Regra de Corrida Única (1 ignição = 1 sessao_id): NÃO encerrar em paradas de semáforo com motor ligado.
+  // Só encerrar quando houver desligamento real e persistente comprovado por >= 25 segundos contínuos (RPM = 0 e Tensão baixa)
   useEffect(() => {
     let contadorIgnicaoDesligada = 0;
 
@@ -851,9 +852,9 @@ export const PainelCondutorNativo: React.FC = () => {
       if (ignicaoDesligada) {
         contadorIgnicaoDesligada++;
 
-        // Se a ignição permanecer desligada por 5 segundos consecutivos (evita falso positivo em oscilação)
-        if (contadorIgnicaoDesligada >= 5 && sessaoAtiva && !encerrandoRef.current) {
-          console.log('[Zero-Touch] Ignição desligada detectada. Encerrando turno automaticamente...');
+        // Exige >= 25 segundos contínuos de corte de ignição real confirmado antes de encerrar o turno
+        if (contadorIgnicaoDesligada >= 25 && sessaoAtiva && !encerrandoRef.current) {
+          console.log('[Zero-Touch] Ignição desligada confirmada por 25s contínuos. Encerrando turno automaticamente...');
           encerrandoRef.current = true;
 
           try {
@@ -878,7 +879,7 @@ export const PainelCondutorNativo: React.FC = () => {
           }
         }
       } else {
-        // Se a ignição estiver ligada, reseta o contador de segurança
+        // Se a ignição estiver ligada (ou motor em rotação no semáforo), reseta o contador de segurança
         contadorIgnicaoDesligada = 0;
       }
     };
@@ -1477,7 +1478,9 @@ export const PainelCondutorNativo: React.FC = () => {
 
         // RPM e Velocidade estritos do ELM327 / GPS
         // Em segundo plano, tolera até 15s de silêncio transitório do Bluetooth
-        const limiteSemRespostaMs = emSegundoPlano ? 15000 : 4000;
+        // Limiar de tolerância de ausência de resposta OBD2: ampliado para 25 segundos
+        // Garante que paradas temporárias de trânsito ou trocas de antena de rádio não quebrem a corrida ativa
+        const limiteSemRespostaMs = emSegundoPlano ? 25000 : 15000;
         const rpmReal = tempoSemRespostaObdMs > limiteSemRespostaMs ? 0 : Number(telemetriaAoVivo.rpm || obdData.rpm || 0);
 
         // Velocidade atual do veículo (combinação OBD2 e GPS para zero falso positivo)
@@ -1502,7 +1505,7 @@ export const PainelCondutorNativo: React.FC = () => {
         const emDeslocamentoReal = velAtualNum >= 2.0;
 
         // Watchdog estrito baseado UNICAMENTE em RPM = 0 e Velocidade = 0:
-        // Executa o processador dedicado watchdogIgny com sensibilidade de 2 ciclos
+        // Executa o processador dedicado watchdogIgny com sensibilidade de 17 ciclos (~25s) para confirmação robusta
         if (sessaoAtiva?.id) {
           processarWatchdogIgnicao(
             rpmReal,
@@ -1532,21 +1535,21 @@ export const PainelCondutorNativo: React.FC = () => {
           }).catch(() => {});
         }
 
-        // Exige 4 ciclos consecutivos com RPM zero e parado antes de disparar o timer de corte
+        // Exige ciclos consecutivos com RPM zero e parado antes de disparar o timer de corte
         if (rpmReal === 0 && veiculoParadoEstrito) {
           ciclosRpmZeroConsecutivosRef.current += 1;
         } else {
           ciclosRpmZeroConsecutivosRef.current = 0;
         }
 
-        // Ciclos consecutivos confirmam pré-condição de motor em repouso
-        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 4;
+        // Ciclos consecutivos confirmam pré-condição de motor em repouso (>= 10 ciclos de 1.5s = 15s)
+        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 10;
 
-        // O motor é considerado desligado se o corte foi confirmado com RPM=0 e Vel=0,
-        // ou se houve desconexão do OBD com veículo parado por mais de 10-12 segundos.
+        // O motor só é considerado desligado se o corte foi confirmado com RPM=0 e Vel=0 por tempo persistente,
+        // ou se houve desconexão total com veículo parado por mais de 25 segundos contínuos.
         const motorDesligado = !emDeslocamentoReal && veiculoParadoEstrito && !motorComprovadamenteLigado && (
           (corteIgnicaoConfirmado && rpmReal === 0) ||
-          (obdDesconectado && tempoSemRespostaObdMs >= 12000)
+          (obdDesconectado && tempoSemRespostaObdMs >= 25000)
         );
 
         // Se estiver offline/sem internet mas com sessão ativa, garante que o timer de corte NÃO dispare se houver motor ligado
@@ -1565,15 +1568,15 @@ export const PainelCondutorNativo: React.FC = () => {
         if (sessaoAtiva && motorDesligado) {
           if (modoEncerramento === 'MODO_B_IMEDIATO' || tempoToleranciaMinutos === 0) {
             // =====================================================================
-            // MODO B: Corte por Ignição desligada (persistente por 10 a 15 segundos)
+            // MODO B: Corte por Ignição desligada (persistente por pelo menos 25 segundos)
             // =====================================================================
             if (!inicioCorteIgnicaoRef.current) {
               inicioCorteIgnicaoRef.current = Date.now();
-              console.log('[Modo B - Watchdog] Corte de ignição detectado (RPM=0). Iniciando janela de confirmação de 12 segundos...');
+              console.log('[Modo B - Watchdog] Corte de ignição detectado (RPM=0). Iniciando janela de confirmação de 25 segundos...');
             } else {
               const decorridoCorteMs = Date.now() - inicioCorteIgnicaoRef.current;
-              if (decorridoCorteMs >= 12000 && !encerrandoRef.current) {
-                console.log(`[Modo B - Corte Confirmado] Motor permaneceu desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s (faixa 10-15s). Encerrando turno e liberando viatura...`);
+              if (decorridoCorteMs >= 25000 && !encerrandoRef.current) {
+                console.log(`[Modo B - Corte Confirmado] Motor permaneceu desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s (>= 25s). Encerrando turno e liberando viatura...`);
                 encerrandoRef.current = true;
 
                 // Limpeza visual imediata no disparo do evento por RPM 0

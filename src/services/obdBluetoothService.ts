@@ -128,8 +128,9 @@ class ObdBluetoothService {
   }
 
   public isConnectedDevice(): boolean {
-    // Se não receber pacotes há mais de 20s estando "conectado", considera sem sinal/desconectado
-    if (this.isConnected && (Date.now() - this.ultimoPacoteRecebidoTime > 20000)) {
+    // Tolerância ampliada para 25s sem pacotes antes de declarar sem sinal/desconectado,
+    // blindando paradas em semáforos e breves oscilações Bluetooth com motor ligado
+    if (this.isConnected && (Date.now() - this.ultimoPacoteRecebidoTime > 25000)) {
       return false;
     }
     return this.isConnected;
@@ -601,7 +602,8 @@ class ObdBluetoothService {
   }
 
   /**
-   * Keep-Alive e Watchdog de manutenção de link para evitar que o OBD2 entre em modo de suspensão (Sleep)
+   * Keep-Alive e Watchdog de manutenção de link contínuo (Always-On)
+   * Impede que o adaptador ELM327 entre em modo de suspensão (Sleep) mesmo em paradas de semáforo
    */
   public iniciarKeepAliveLoop(): void {
     if (this.keepAliveInterval) {
@@ -611,13 +613,12 @@ class ObdBluetoothService {
     this.keepAliveInterval = setInterval(async () => {
       if (!this.isConnected) return;
       const tempoInativoMs = Date.now() - this.ultimoPacoteRecebidoTime;
-      // Temporizador de Watchdog (a cada 15 segundos) enviando comando AT de manutenção de link
-      if (tempoInativoMs > 10000 && !this.isPolling) {
+      // Dispara envio leve a cada 1.5s a 2s se não houver leitura recente em andamento
+      if (tempoInativoMs > 2000 && !this.isPolling) {
         try {
-          console.log('[OBD Keep-Alive Watchdog] Enviando comando AT de manutenção de link...');
+          console.log('[OBD Keep-Alive Always-On] Enviando pulso de manutenção de link...');
           if (this.modoConexao === 'spp') {
-            await this.enviarComandoSerial('\r\n', 500);
-            await this.enviarComandoSerial('ATRV', 600);
+            await this.enviarComandoSerial('ATRV', 500);
           } else if (this.modoConexao === 'ble') {
             await this.enviarComando('ATRV');
           }
@@ -625,7 +626,7 @@ class ObdBluetoothService {
           console.debug('[OBD Keep-Alive] Falha ao enviar keep-alive:', e);
         }
       }
-    }, 15000);
+    }, 2000);
   }
 
   public pararKeepAliveLoop(): void {
@@ -1124,11 +1125,12 @@ class ObdBluetoothService {
       const msg = String(err?.message || err || '').toLowerCase();
       if (msg.includes('not connected') || msg.includes('device') || msg.includes('closed') || msg.includes('broken pipe')) {
         this.tentativasReconexaoLoop++;
-        console.warn(`[OBD Loop] Instabilidade na conexão Bluetooth (falha ${this.tentativasReconexaoLoop}/5)...`);
+        console.warn(`[OBD Loop] Instabilidade na conexão Bluetooth (falha ${this.tentativasReconexaoLoop}/15)...`);
         
-        // Tolerância e debounce de até 5 ciclos consecutivos de falha antes de re-agendar reconexão
-        if (this.tentativasReconexaoLoop >= 5) {
-          console.warn('[OBD Loop] Limite de tolerância atingido (5 falhas consecutivas). Resetando enlace e agendando reconexão...');
+        // Tolerância e debounce ampliados para até 15 ciclos consecutivos de falha antes de resetar enlace
+        // Garante que oscilações temporárias em paradas ou segundo plano não derrubem a corrida ativa
+        if (this.tentativasReconexaoLoop >= 15) {
+          console.warn('[OBD Loop] Limite de tolerância atingido (15 falhas consecutivas). Resetando enlace e agendando reconexão...');
           this.desconectar(true);
         } else {
           // Tenta reconexão silenciosa transparente em background sem derrubar sessão

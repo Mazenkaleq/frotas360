@@ -1422,27 +1422,37 @@ export class D1ApiClient {
 
   public async getDepartamentos(tenantId?: string | number): Promise<UnidadeDepartamento[]> {
     const tid = tenantId || this.getTenantAtivoId();
-    if (this.isConfigured) {
+
+    // 1. Consulta prioritária no Supabase (Isolamento Estrito por tenant_id ativo)
+    if (isSupabaseConfigured && supabase) {
       try {
-        const sql = 'SELECT * FROM unidades_departamentos WHERE tenant_id = ? ORDER BY nome ASC;';
-        const res = await this.executeD1Http<UnidadeDepartamento>(sql, [tid]);
-        if (res.success) {
-          const deps = (res.results || []).map(r => ({
+        const { data, error } = await supabase
+          .from('unidades_departamentos')
+          .select('*')
+          .eq('tenant_id', String(tid))
+          .order('nome', { ascending: true });
+
+        if (!error && data) {
+          const deps: UnidadeDepartamento[] = data.map((r: any) => ({
             id: r.id,
             tenant_id: r.tenant_id,
             nome: r.nome,
             sigla: (r.sigla || '').toUpperCase(),
-            responsavel_nome: r.responsavel_nome || 'Gestor Designado',
+            responsavel_nome: r.responsavel_nome || r.responsavel || 'Gestor Designado',
             telefone: r.telefone || '',
             criado_em: r.criado_em || new Date().toISOString()
           }));
           localDb.setDepartamentos(deps, tid);
           return deps;
+        } else if (error) {
+          console.warn('[Supabase] Aviso ao buscar departamentos:', error);
         }
-      } catch (e) {
-        console.warn('[D1ApiClient] Falha ao carregar departamentos do D1:', e);
+      } catch (sbErr) {
+        console.warn('[Supabase] Exceção ao consultar departamentos:', sbErr);
       }
     }
+
+    // 2. Consulta de contingência local em memória/LocalStorage
     return localDb.getDepartamentos(tid);
   }
 
@@ -1468,12 +1478,25 @@ export class D1ApiClient {
       criado_em: new Date().toISOString().replace('T', ' ').substring(0, 19)
     };
 
-    if (this.isConfigured) {
-      const sql = `INSERT INTO unidades_departamentos (id, tenant_id, nome, sigla, responsavel_nome, telefone, criado_em)
-                   VALUES (?, ?, ?, ?, ?, ?, datetime('now'));`;
-      const res = await this.executeD1Http(sql, [novo.id, novo.tenant_id, novo.nome, novo.sigla, novo.responsavel_nome, novo.telefone]);
-      if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
+    // 1. Gravação prioritária no Supabase
+    if (isSupabaseConfigured && supabase) {
+      const payloadSupabase = {
+        id: String(novo.id),
+        tenant_id: String(tid),
+        nome: novo.nome,
+        sigla: novo.sigla,
+        responsavel_nome: novo.responsavel_nome,
+        telefone: novo.telefone,
+        criado_em: new Date().toISOString()
+      };
+
+      const { error: sbErr } = await supabase
+        .from('unidades_departamentos')
+        .insert([payloadSupabase]);
+
+      if (sbErr) {
+        console.error('[Supabase] Erro ao inserir secretaria/departamento:', sbErr);
+        throw new Error(`Falha no Supabase: ${sbErr.message}`);
       }
     }
 
@@ -1485,31 +1508,44 @@ export class D1ApiClient {
     id: string | number, 
     dados: { nome: string; sigla: string; responsavel_nome: string; telefone: string }
   ): Promise<boolean> {
-    if (this.isConfigured) {
-      const sql = `UPDATE unidades_departamentos SET nome = ?, sigla = ?, responsavel_nome = ?, telefone = ? WHERE id = ?;`;
-      const res = await this.executeD1Http(sql, [
-        dados.nome.trim(),
-        dados.sigla.trim().toUpperCase(),
-        dados.responsavel_nome.trim(),
-        dados.telefone.trim(),
-        id
-      ]);
-      if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
+    // 1. Atualização prioritária no Supabase
+    if (isSupabaseConfigured && supabase) {
+      const payloadUpdate = {
+        nome: dados.nome.trim(),
+        sigla: dados.sigla.trim().toUpperCase(),
+        responsavel_nome: dados.responsavel_nome.trim(),
+        telefone: dados.telefone.trim()
+      };
+
+      const { error: sbErr } = await supabase
+        .from('unidades_departamentos')
+        .update(payloadUpdate)
+        .eq('id', String(id));
+
+      if (sbErr) {
+        console.error('[Supabase] Erro ao atualizar secretaria/departamento:', sbErr);
+        throw new Error(`Falha no Supabase: ${sbErr.message}`);
       }
     }
+
     localDb.editarDepartamento(id, dados);
     return true;
   }
 
   public async excluirDepartamento(id: string | number): Promise<boolean> {
-    if (this.isConfigured) {
-      const sql = `DELETE FROM unidades_departamentos WHERE id = ?;`;
-      const res = await this.executeD1Http(sql, [id]);
-      if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
+    // 1. Exclusão prioritária no Supabase
+    if (isSupabaseConfigured && supabase) {
+      const { error: sbErr } = await supabase
+        .from('unidades_departamentos')
+        .delete()
+        .eq('id', String(id));
+
+      if (sbErr) {
+        console.error('[Supabase] Erro ao excluir secretaria/departamento:', sbErr);
+        throw new Error(`Falha no Supabase: ${sbErr.message}`);
       }
     }
+
     localDb.excluirDepartamento(id);
     return true;
   }

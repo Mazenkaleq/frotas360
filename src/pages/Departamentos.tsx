@@ -52,7 +52,7 @@ export const Departamentos: React.FC = () => {
       setDepartamentos(lista || []);
     } catch (e: any) {
       console.error('Erro ao carregar departamentos:', e);
-      setErro('Falha ao carregar registros do Cloudflare D1.');
+      setErro('Falha ao carregar registros do Supabase.');
     } finally {
       setCarregando(false);
     }
@@ -103,7 +103,7 @@ export const Departamentos: React.FC = () => {
           responsavel_nome: responsavelNome.trim() || 'Gestor Designado',
           telefone: telefone.trim() || '(11) 3244-0000'
         });
-        setSucesso(`Órgão "${sigla.toUpperCase()} - ${nome}" atualizado com sucesso no Cloudflare D1!`);
+        setSucesso(`Órgão "${sigla.toUpperCase()} - ${nome}" atualizado com sucesso no Supabase!`);
       } else {
         // INCLUSÃO
         if (!targetTid) {
@@ -117,7 +117,7 @@ export const Departamentos: React.FC = () => {
           telefone: telefone.trim() || '(11) 3244-0000',
           tenant_id: targetTid
         });
-        setSucesso(`Órgão "${novo.sigla} - ${novo.nome}" cadastrado com sucesso no Cloudflare D1!`);
+        setSucesso(`Órgão "${novo.sigla} - ${novo.nome}" cadastrado com sucesso no Supabase!`);
       }
 
       await carregarDepartamentos();
@@ -130,7 +130,7 @@ export const Departamentos: React.FC = () => {
       }, 1200);
     } catch (err: any) {
       console.error('Erro ao gravar departamento:', err);
-      setErro(`Erro ao gravar no Cloudflare D1: ${err.message || 'Falha de conexão'}`);
+      setErro(`Erro ao gravar no Supabase: ${err.message || 'Falha de conexão'}`);
     } finally {
       setSalvando(false);
     }
@@ -142,12 +142,12 @@ export const Departamentos: React.FC = () => {
       setExcluindo(true);
       await storeExcluirDepartamento(depExcluindo.id);
       await carregarDepartamentos();
-      setSucesso(`Unidade "${depExcluindo.sigla}" excluída com sucesso do Cloudflare D1!`);
+      setSucesso(`Unidade "${depExcluindo.sigla}" excluída com sucesso do Supabase!`);
       setDepExcluindo(null);
       setTimeout(() => setSucesso(null), 4000);
     } catch (err: any) {
       console.error('Erro ao excluir departamento:', err);
-      setErro(`Falha ao excluir no Cloudflare D1: ${err.message || 'Erro inesperado'}`);
+      setErro(`Falha ao excluir no Supabase: ${err.message || 'Erro inesperado'}`);
     } finally {
       setExcluindo(false);
     }
@@ -209,7 +209,7 @@ export const Departamentos: React.FC = () => {
       {carregando ? (
         <div className="p-12 text-center text-slate-400 text-sm">
           <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-brand-primary mb-3" />
-          <p>Consultando dados reais no Cloudflare D1...</p>
+          <p>Consultando dados reais no Supabase...</p>
         </div>
       ) : departamentos.length === 0 ? (
         <div className="bg-slate-900/40 p-12 rounded-3xl border border-slate-800 text-center max-w-xl mx-auto space-y-4">
@@ -221,7 +221,7 @@ export const Departamentos: React.FC = () => {
               {tipoConta === 'governo' ? 'Nenhuma Secretaria Municipal Cadastrada' : 'Nenhum Departamento Cadastrado'}
             </h3>
             <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-              Nenhuma unidade administrativa foi encontrada no Cloudflare D1 para este tenant. Clique no botão abaixo para adicionar a primeira secretaria.
+              Nenhuma unidade administrativa foi encontrada no Supabase para este tenant. Clique no botão abaixo para adicionar a primeira secretaria.
             </p>
           </div>
           <button
@@ -406,7 +406,7 @@ export const Departamentos: React.FC = () => {
                   disabled={salvando}
                   className="px-5 py-2 bg-brand-primary hover:bg-brand-primary-hover text-white text-xs font-bold rounded-xl shadow-lg transition-all cursor-pointer"
                 >
-                  {salvando ? 'Salvando no D1...' : (depEditando ? 'Salvar Alterações' : 'Gravar Secretaria')}
+                  {salvando ? 'Salvando no Supabase...' : (depEditando ? 'Salvar Alterações' : 'Gravar Secretaria')}
                 </button>
               </div>
             </form>
@@ -424,7 +424,7 @@ export const Departamentos: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-bold text-white">Confirmar Exclusão</h3>
-                <p className="text-xs text-slate-400">Esta ação executará um DELETE no Cloudflare D1</p>
+                <p className="text-xs text-slate-400">Esta ação executará um DELETE no Supabase</p>
               </div>
             </div>
 
@@ -447,7 +447,7 @@ export const Departamentos: React.FC = () => {
                 disabled={excluindo}
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-lg shadow-rose-900/30 transition-all cursor-pointer"
               >
-                {excluindo ? 'Excluindo...' : 'Sim, Excluir no D1'}
+                {excluindo ? 'Excluindo...' : 'Sim, Excluir no Supabase'}
               </button>
             </div>
           </div>

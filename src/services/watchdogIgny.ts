@@ -1,7 +1,7 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { sqliteStorage } from './sqliteStorageService';
 
-const REQUIRED_IDLE_CYCLES = 8; // ~12 segundos (8 ciclos de 1.5s) com RPM=0 e Vel=0 para confirmação robusta de corte
+const REQUIRED_IDLE_CYCLES = 17; // ~25 segundos (17 ciclos de 1.5s) com RPM=0 e Vel=0 para confirmação robusta de corte real
 let idleCounter = 0;
 
 export interface WatchdogIgnicaoResultado {
