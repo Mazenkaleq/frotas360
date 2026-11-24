@@ -405,46 +405,29 @@ export const PainelCondutorNativo: React.FC = () => {
               let ultLat = ultimaPosicaoOdometroRef.current?.lat;
               let ultLng = ultimaPosicaoOdometroRef.current?.lng;
 
-              const loteNativo: PontoTelemetriaItem[] = pontosNativos.map((p: any) => {
-                let deltaM = 0;
-                if (ultLat !== undefined && ultLng !== undefined && p.lat && p.lng) {
-                  deltaM = calcularHaversineMetros(ultLat, ultLng, p.lat, p.lng);
-                  // Filtro anti-drift: descarta variações < 2m se praticamente parado
+              pontosNativos.forEach((p: any) => {
+                // Se o ponto nativo já calculou e trouxe odômetro nativo consistente
+                if (typeof p.odometro_km === 'number' && p.odometro_km >= odoBase) {
+                  const distNativa = +(p.odometro_km - odoBase).toFixed(2);
+                  if (distNativa > distAcumulada) {
+                    distAcumulada = distNativa;
+                  }
+                } else if (ultLat !== undefined && ultLng !== undefined && p.lat && p.lng) {
+                  let deltaM = calcularHaversineMetros(ultLat, ultLng, p.lat, p.lng);
                   if (deltaM < 2.0 && (!p.speed || p.speed <= 0.5)) {
                     deltaM = 0;
                   } else {
                     distAcumulada += deltaM / 1000;
-                    ultLat = p.lat;
-                    ultLng = p.lng;
                   }
-                } else if (p.lat && p.lng) {
+                }
+                if (p.lat && p.lng) {
                   ultLat = p.lat;
                   ultLng = p.lng;
                 }
-
-                const odoCalculado = +(odoBase + distAcumulada).toFixed(2);
-                const precisaoSegura = Math.round((Number(p.accuracy) || 10) * 10) / 10;
-
-                return {
-                  sessaoId: sessaoAtiva.id,
-                  veiculoId: veiculoAtivo.id,
-                  tenantId: sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista?.tenant_id || 'tenant-pmcv',
-                  latitude: p.lat,
-                  longitude: p.lng,
-                  velocidade: typeof p.speed === 'number' && p.speed >= 0 ? +(p.speed * 3.6).toFixed(1) : 0,
-                  rpm: obdBluetoothService.getTelemetria().rpm || 0,
-                  ignicao: 1,
-                  distanciaPercorridaM: Math.round(deltaM),
-                  odometroKm: odoCalculado,
-                  precisaoGps: precisaoSegura,
-                  rumo: p.heading >= 0 ? p.heading : 0,
-                  eventoTipo: 'TRACKING_BATCH',
-                  capturadoEm: p.timestamp ? new Date(p.timestamp).toISOString() : new Date().toISOString()
-                };
               });
 
-              distanciaTotalRef.current = distAcumulada;
-              setDistanciaTotal(distAcumulada);
+              distanciaTotalRef.current = +distAcumulada.toFixed(2);
+              setDistanciaTotal(+distAcumulada.toFixed(2));
               if (ultLat !== undefined && ultLng !== undefined) {
                 ultimaPosicaoOdometroRef.current = { lat: ultLat, lng: ultLng };
               }
@@ -571,6 +554,18 @@ export const PainelCondutorNativo: React.FC = () => {
     });
     const unsubObd = obdBluetoothService.subscribe((telemetria) => {
       setObdData(telemetria);
+
+      // Repasse em tempo real da telemetria OBD2 (RPM e ignição) para o serviço nativo Android
+      if (typeof window !== 'undefined' && typeof (window as any).NativeForegroundService?.updateObdTelemetry === 'function') {
+        try {
+          const rpmInt = Math.max(0, Math.round(telemetria.rpm || 0));
+          const ignBool = telemetria.ignicao ? true : false;
+          (window as any).NativeForegroundService.updateObdTelemetry(rpmInt, ignBool);
+        } catch (eBridge) {
+          // Ponte tolerante a falhas
+        }
+      }
+
       if (telemetria.velocidade > 0) {
         setVelocidade(telemetria.velocidade);
         if (telemetria.velocidade > picoVelocidadeRef.current) {

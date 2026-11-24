@@ -137,6 +137,15 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void setTrackingContextWithOdometro(String veiculoId, String sessaoId, String tenantId, String supabaseUrl, String anonKey, double odometroBaseKm) {
+            try {
+                TrackingForegroundService.configurarContextoRastreamento(veiculoId, sessaoId, tenantId, supabaseUrl, anonKey, odometroBaseKm);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+
+        @JavascriptInterface
         public void updateObdTelemetry(int rpm, boolean ignicao) {
             try {
                 TrackingForegroundService.atualizarTelemetriaObd(rpm, ignicao);

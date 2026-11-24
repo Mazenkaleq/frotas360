@@ -486,7 +486,7 @@ class TelemetriaService {
   /**
    * Solicita WakeLock da tela / CPU para evitar suspensão profunda do dispositivo móvel
    */
-  public async ativarWakeLock(contexto?: { veiculoId?: string | number; sessaoId?: string | number; tenantId?: string | number }): Promise<boolean> {
+  public async ativarWakeLock(contexto?: { veiculoId?: string | number; sessaoId?: string | number; tenantId?: string | number; odometroBaseKm?: number }): Promise<boolean> {
     try {
       // 1. Invoca Foreground Service Nativo Android via JavascriptInterface se disponível no APK
       if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.startService) {
@@ -494,17 +494,31 @@ class TelemetriaService {
           (window as any).NativeForegroundService.startService();
           console.log('[TelemetriaService] NativeForegroundService iniciado no APK Android.');
 
-          // Configura contexto do veículo/sessão e chaves do Supabase para o envio 100% nativo em Java
-          if (contexto && (window as any).NativeForegroundService.setTrackingContext) {
+          // Configura contexto do veículo/sessão, odômetro base e chaves do Supabase para o envio 100% nativo em Java
+          if (contexto) {
             const url = import.meta.env.VITE_SUPABASE_URL || 'https://uyxiudoatazmtxatuitg.supabase.co';
             const anon = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_knvtLX1E4xIAKI5LWmciqw_NN057PBo';
-            (window as any).NativeForegroundService.setTrackingContext(
-              String(contexto.veiculoId || ''),
-              String(contexto.sessaoId || ''),
-              String(contexto.tenantId || 'tenant-pmcv'),
-              url,
-              anon
-            );
+            const odoBase = Number(contexto.odometroBaseKm) || 0;
+
+            if (typeof (window as any).NativeForegroundService.setTrackingContextWithOdometro === 'function') {
+              (window as any).NativeForegroundService.setTrackingContextWithOdometro(
+                String(contexto.veiculoId || ''),
+                String(contexto.sessaoId || ''),
+                String(contexto.tenantId || 'tenant-pmcv'),
+                url,
+                anon,
+                odoBase
+              );
+              console.log(`[TelemetriaService] Contexto nativo configurado com odômetro base: ${odoBase} km`);
+            } else if (typeof (window as any).NativeForegroundService.setTrackingContext === 'function') {
+              (window as any).NativeForegroundService.setTrackingContext(
+                String(contexto.veiculoId || ''),
+                String(contexto.sessaoId || ''),
+                String(contexto.tenantId || 'tenant-pmcv'),
+                url,
+                anon
+              );
+            }
           }
 
           // Solicita exclusão de otimização de bateria se aplicável

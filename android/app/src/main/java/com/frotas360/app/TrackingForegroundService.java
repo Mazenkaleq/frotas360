@@ -76,6 +76,8 @@ public class TrackingForegroundService extends Service implements LocationListen
     public static final String PREF_TENANT_ID = "tracking_tenant_id";
     public static final String PREF_SUPABASE_URL = "tracking_supabase_url";
     public static final String PREF_SUPABASE_KEY = "tracking_supabase_key";
+    public static final String PREF_ODOMETRO_BASE_KM = "tracking_odometro_base_km";
+    public static final String PREF_DISTANCIA_TOTAL_M = "tracking_distancia_total_m";
 
     private static final long WAKELOCK_TIMEOUT_MS = 12L * 60 * 60 * 1000; // teto de segurança: 12h
     private static final long WAKELOCK_RENOVACAO_MS = 30L * 60 * 1000;    // renova o teto a cada 30min
@@ -100,6 +102,8 @@ public class TrackingForegroundService extends Service implements LocationListen
     private static volatile String tenantIdAtivo = "tenant-pmcv";
     private static volatile int ultimoRpm = 0;
     private static volatile boolean ultimaIgnicao = true;
+    private static volatile double odometroBaseKm = 0.0;
+    private static volatile double distanciaAcumuladaMetros = 0.0;
 
     // Configuração Supabase REST API
     private static volatile String supabaseUrl = "https://uyxiudoatazmtxatuitg.supabase.co";
@@ -213,11 +217,22 @@ public class TrackingForegroundService extends Service implements LocationListen
 
     /** Permite que a WebView configure o veículo, sessão e credenciais ativas para envio direto */
     public static void configurarContextoRastreamento(String veiculoId, String sessaoId, String tenantId, String url, String anonKey) {
+        configurarContextoRastreamento(veiculoId, sessaoId, tenantId, url, anonKey, -1.0);
+    }
+
+    public static void configurarContextoRastreamento(String veiculoId, String sessaoId, String tenantId, String url, String anonKey, double odoBase) {
         if (veiculoId != null && !veiculoId.isEmpty()) veiculoIdAtivo = veiculoId;
-        if (sessaoId != null && !sessaoId.isEmpty()) sessaoIdAtiva = sessaoId;
+        if (sessaoId != null && !sessaoId.isEmpty()) {
+            if (!sessaoId.equals(sessaoIdAtiva)) {
+                // Nova sessão/corrida: zera a distância acumulada nativa
+                distanciaAcumuladaMetros = 0.0;
+            }
+            sessaoIdAtiva = sessaoId;
+        }
         if (tenantId != null && !tenantId.isEmpty()) tenantIdAtivo = tenantId;
         if (url != null && !url.isEmpty()) supabaseUrl = url;
         if (anonKey != null && !anonKey.isEmpty()) supabaseAnonKey = anonKey;
+        if (odoBase >= 0.0) odometroBaseKm = odoBase;
 
         TrackingForegroundService s = instancia;
         if (s != null) {
@@ -228,12 +243,14 @@ public class TrackingForegroundService extends Service implements LocationListen
                 if (tenantIdAtivo != null) editor.putString(PREF_TENANT_ID, tenantIdAtivo);
                 if (supabaseUrl != null) editor.putString(PREF_SUPABASE_URL, supabaseUrl);
                 if (supabaseAnonKey != null) editor.putString(PREF_SUPABASE_KEY, supabaseAnonKey);
+                editor.putFloat(PREF_ODOMETRO_BASE_KM, (float) odometroBaseKm);
+                editor.putFloat(PREF_DISTANCIA_TOTAL_M, (float) distanciaAcumuladaMetros);
                 editor.apply();
             } catch (Exception e) {
                 Log.w(TAG, "Erro ao persistir contexto em SharedPreferences: " + e.getMessage());
             }
         }
-        Log.d(TAG, "Contexto de rastreamento nativo configurado: veiculo=" + veiculoIdAtivo + ", sessao=" + sessaoIdAtiva);
+        Log.d(TAG, "Contexto de rastreamento nativo configurado: veiculo=" + veiculoIdAtivo + ", sessao=" + sessaoIdAtiva + ", odoBase=" + odometroBaseKm);
         if (s != null) {
             s.gravarBatimentoDiagnostico("CONTEXTO_CONFIGURADO");
         }
@@ -311,6 +328,8 @@ public class TrackingForegroundService extends Service implements LocationListen
             if (tenantIdAtivo == null) tenantIdAtivo = prefs.getString(PREF_TENANT_ID, "tenant-pmcv");
             if (supabaseUrl == null) supabaseUrl = prefs.getString(PREF_SUPABASE_URL, supabaseUrl);
             if (supabaseAnonKey == null) supabaseAnonKey = prefs.getString(PREF_SUPABASE_KEY, supabaseAnonKey);
+            odometroBaseKm = prefs.getFloat(PREF_ODOMETRO_BASE_KM, (float) odometroBaseKm);
+            distanciaAcumuladaMetros = prefs.getFloat(PREF_DISTANCIA_TOTAL_M, (float) distanciaAcumuladaMetros);
             Log.d(TAG, "onStartCommand: Retomando rastreamento resiliente (START_STICKY / tracking_ativo=true)");
             iniciarRastreamento();
         }
@@ -603,11 +622,20 @@ public class TrackingForegroundService extends Service implements LocationListen
             final String prov = loc.getProvider() != null ? loc.getProvider() : "gps";
             final long ts = loc.getTime() > 0 ? loc.getTime() : System.currentTimeMillis();
 
+            // CÁLCULO NATIVO DE DISTÂNCIA E ODÔMETRO (ETAPA 2)
+            double deltaMetros = 0.0;
+            if (distanciaDeslocamento >= 2.0f && distanciaDeslocamento <= 500.0f) {
+                deltaMetros = Math.round(distanciaDeslocamento * 100.0) / 100.0;
+                distanciaAcumuladaMetros += deltaMetros;
+            }
+            final double distanciaMFinal = deltaMetros;
+            final double odometroCalculadoKm = Math.round((odometroBaseKm + (distanciaAcumuladaMetros / 1000.0)) * 100.0) / 100.0;
+
             SimpleDateFormat sdfIso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
             sdfIso.setTimeZone(TimeZone.getTimeZone("UTC"));
             final String capturadoIso = sdfIso.format(new Date(ts));
 
-            // 1. PERSISTÊNCIA IMEDIATA NO SQLITE NATIVO ANTES DE QUALQUER REDE OU MEMÓRIA (ETAPA 1)
+            // 1. PERSISTÊNCIA IMEDIATA NO SQLITE NATIVO ANTES DE QUALQUER REDE OU MEMÓRIA (ETAPA 1 e 2)
             gravarPontoGpsFilaSqlite(
                 pontoUuid,
                 sessaoIdAtiva != null ? sessaoIdAtiva : "sem_sessao",
@@ -616,6 +644,8 @@ public class TrackingForegroundService extends Service implements LocationListen
                 lat, lng, vel, acc, alt, head,
                 ultimoRpm,
                 ultimaIgnicao ? 1 : 0,
+                distanciaMFinal,
+                odometroCalculadoKm,
                 prov,
                 capturadoIso
             );
@@ -631,6 +661,8 @@ public class TrackingForegroundService extends Service implements LocationListen
             o.put("altitude", alt);
             o.put("timestamp", ts);
             o.put("provider", prov);
+            o.put("distancia_m", distanciaMFinal);
+            o.put("odometro_km", odometroCalculadoKm);
 
             filaPontos.offer(o.toString());
             if (tamanhoFila.incrementAndGet() > MAX_PONTOS_FILA) {
@@ -638,7 +670,7 @@ public class TrackingForegroundService extends Service implements LocationListen
             }
 
             // 3. Envio HTTP POST 100% autônomo diretamente para o Supabase em background thread com confirmação e marcação de sync
-            despacharPontoHttpNativo(pontoUuid, loc, capturadoIso);
+            despacharPontoHttpNativo(pontoUuid, loc, capturadoIso, distanciaMFinal, odometroCalculadoKm);
         } catch (Exception e) {
             Log.w(TAG, "Falha ao serializar/persistir ponto GPS: " + e.getMessage());
         }
@@ -651,7 +683,7 @@ public class TrackingForegroundService extends Service implements LocationListen
     private void gravarPontoGpsFilaSqlite(
         String pontoUuid, String sessaoId, String veiculoId, String tenantId,
         double lat, double lng, double vel, double acc, double alt, double rumo,
-        int rpm, int ignicao, String provedor, String capturadoEmIso
+        int rpm, int ignicao, double distanciaM, double odometroKm, String provedor, String capturadoEmIso
     ) {
         httpExecutor.execute(() -> {
             try {
@@ -660,8 +692,8 @@ public class TrackingForegroundService extends Service implements LocationListen
                     String sql = "INSERT OR IGNORE INTO gps_queue_nativa (" +
                         "ponto_uuid, sessao_id, veiculo_id, tenant_id, " +
                         "latitude, longitude, velocidade, precisao, altitude, rumo, " +
-                        "rpm, ignicao, provedor, capturado_em, sync_status, tentativas, criado_em" +
-                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?);";
+                        "rpm, ignicao, distancia_percorrida_m, odometro_km, provedor, capturado_em, sync_status, tentativas, criado_em" +
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?);";
                     SQLiteStatement stmt = db.compileStatement(sql);
                     stmt.bindString(1, pontoUuid);
                     stmt.bindString(2, sessaoId);
@@ -675,9 +707,11 @@ public class TrackingForegroundService extends Service implements LocationListen
                     stmt.bindDouble(10, rumo);
                     stmt.bindLong(11, rpm);
                     stmt.bindLong(12, ignicao);
-                    stmt.bindString(13, provedor);
-                    stmt.bindString(14, capturadoEmIso);
-                    stmt.bindString(15, capturadoEmIso);
+                    stmt.bindDouble(13, distanciaM);
+                    stmt.bindDouble(14, odometroKm);
+                    stmt.bindString(15, provedor);
+                    stmt.bindString(16, capturadoEmIso);
+                    stmt.bindString(17, capturadoEmIso);
                     stmt.executeInsert();
                     stmt.close();
                 }
@@ -743,7 +777,7 @@ public class TrackingForegroundService extends Service implements LocationListen
      * garantindo transmissão ininterrupta com a tela bloqueada ou suspensão da WebView.
      * Somente marca 'SYNCED' no SQLite após receber HTTP 2xx do Supabase.
      */
-    private void despacharPontoHttpNativo(String pontoUuid, Location loc, String capturadoIso) {
+    private void despacharPontoHttpNativo(String pontoUuid, Location loc, String capturadoIso, double distanciaM, double odometroKm) {
         if (veiculoIdAtivo == null || veiculoIdAtivo.isEmpty()) return;
 
         final double lat = loc.getLatitude();
@@ -781,6 +815,8 @@ public class TrackingForegroundService extends Service implements LocationListen
                 rowHist.put("rpm", ultimoRpm);
                 rowHist.put("ignicao", ultimaIgnicao);
                 rowHist.put("precisao_gps", precisao);
+                rowHist.put("distancia_percorrida_m", distanciaM);
+                rowHist.put("odometro_km", odometroKm);
                 rowHist.put("evento_tipo", "TRACKING_NATIVO_BACKGROUND");
                 rowHist.put("capturado_em", agoraIso);
                 rowHist.put("criado_em", agoraIso);
@@ -826,6 +862,8 @@ public class TrackingForegroundService extends Service implements LocationListen
                 patchVeic.put("ultimo_rumo", rumo);
                 patchVeic.put("ultima_ignicao", ultimaIgnicao ? 1 : 0);
                 patchVeic.put("ultimo_rpm", ultimoRpm);
+                patchVeic.put("odometro_km", odometroKm);
+                patchVeic.put("odometro_atual_km", odometroKm);
                 patchVeic.put("status_operacional", statusOp);
                 patchVeic.put("ultima_atualizacao", agoraIso);
 
@@ -864,7 +902,7 @@ public class TrackingForegroundService extends Service implements LocationListen
             try {
                 // Busca até 10 pontos pendentes mais antigos para reenvio ordenado
                 cursor = db.rawQuery(
-                    "SELECT ponto_uuid, sessao_id, veiculo_id, tenant_id, latitude, longitude, velocidade, precisao, rpm, ignicao, capturado_em " +
+                    "SELECT ponto_uuid, sessao_id, veiculo_id, tenant_id, latitude, longitude, velocidade, precisao, rpm, ignicao, distancia_percorrida_m, odometro_km, capturado_em " +
                     "FROM gps_queue_nativa WHERE sync_status = 'PENDING' ORDER BY id ASC LIMIT 10;",
                     null
                 );
@@ -880,9 +918,11 @@ public class TrackingForegroundService extends Service implements LocationListen
                     double acc = cursor.getDouble(7);
                     int rpm = cursor.getInt(8);
                     boolean ign = cursor.getInt(9) == 1;
-                    String capEm = cursor.getString(10);
+                    double distM = cursor.getDouble(10);
+                    double odoKm = cursor.getDouble(11);
+                    String capEm = cursor.getString(12);
 
-                    boolean ok = enviarPontoSyncHttpNativo(pUuid, sId, vId, tId, lat, lng, vel, acc, rpm, ign, capEm);
+                    boolean ok = enviarPontoSyncHttpNativo(pUuid, sId, vId, tId, lat, lng, vel, acc, rpm, ign, distM, odoKm, capEm);
                     if (ok) {
                         marcarPontoSincronizadoSqlite(this, pUuid, true, null);
                     } else {
@@ -905,7 +945,8 @@ public class TrackingForegroundService extends Service implements LocationListen
      */
     private boolean enviarPontoSyncHttpNativo(
         String pontoUuid, String sId, String vId, String tId,
-        double lat, double lng, double velKmh, double precisao, int rpm, boolean ignicao, String agoraIso
+        double lat, double lng, double velKmh, double precisao, int rpm, boolean ignicao,
+        double distanciaM, double odometroKm, String agoraIso
     ) {
         try {
             URL urlHistorico = new URL(supabaseUrl + "/rest/v1/historico_posicoes");
@@ -931,6 +972,8 @@ public class TrackingForegroundService extends Service implements LocationListen
             rowHist.put("rpm", rpm);
             rowHist.put("ignicao", ignicao);
             rowHist.put("precisao_gps", precisao);
+            rowHist.put("distancia_percorrida_m", distanciaM);
+            rowHist.put("odometro_km", odometroKm);
             rowHist.put("evento_tipo", "TRACKING_NATIVO_BACKGROUND");
             rowHist.put("capturado_em", agoraIso);
             rowHist.put("criado_em", agoraIso);
@@ -1117,7 +1160,7 @@ public class TrackingForegroundService extends Service implements LocationListen
                 ");"
             );
 
-            // Tabela persistente de Fila GPS Nativa (ETAPA 1)
+            // Tabela persistente de Fila GPS Nativa (ETAPA 1 e 2)
             localDbInstance.execSQL(
                 "CREATE TABLE IF NOT EXISTS gps_queue_nativa (" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT," +
@@ -1133,6 +1176,8 @@ public class TrackingForegroundService extends Service implements LocationListen
                 "rumo REAL NOT NULL," +
                 "rpm INTEGER NOT NULL," +
                 "ignicao INTEGER NOT NULL," +
+                "distancia_percorrida_m REAL NOT NULL DEFAULT 0.0," +
+                "odometro_km REAL NOT NULL DEFAULT 0.0," +
                 "provedor TEXT NOT NULL," +
                 "capturado_em TEXT NOT NULL," +
                 "sync_status TEXT NOT NULL DEFAULT 'PENDING'," +
@@ -1142,6 +1187,13 @@ public class TrackingForegroundService extends Service implements LocationListen
                 "criado_em TEXT NOT NULL" +
                 ");"
             );
+            // Migração transparente de colunas caso a tabela já exista da Etapa 1
+            try {
+                localDbInstance.execSQL("ALTER TABLE gps_queue_nativa ADD COLUMN distancia_percorrida_m REAL NOT NULL DEFAULT 0.0;");
+            } catch (Throwable ignored) {}
+            try {
+                localDbInstance.execSQL("ALTER TABLE gps_queue_nativa ADD COLUMN odometro_km REAL NOT NULL DEFAULT 0.0;");
+            } catch (Throwable ignored) {}
             localDbInstance.execSQL("CREATE INDEX IF NOT EXISTS idx_gps_queue_sync ON gps_queue_nativa (sync_status, capturado_em);");
             localDbInstance.execSQL("CREATE INDEX IF NOT EXISTS idx_gps_queue_sessao ON gps_queue_nativa (sessao_id);");
             return localDbInstance;
