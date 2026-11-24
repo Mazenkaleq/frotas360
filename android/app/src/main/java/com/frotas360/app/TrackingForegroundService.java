@@ -42,6 +42,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -156,6 +157,7 @@ public class TrackingForegroundService extends Service implements LocationListen
             if (!rastreando) return;
             garantirWakeLock();
             revalidarGpsSeNecessario();
+            processarFilaPendentesSqlite();
             emitir("tick");
             handler.postDelayed(this, INTERVALO_TICK_MS);
         }
@@ -591,34 +593,157 @@ public class TrackingForegroundService extends Service implements LocationListen
                 sessaoIdLog, loc.getLatitude(), loc.getLongitude(), velKmh, precisaoM, telaLigada));
 
         try {
+            final String pontoUuid = UUID.randomUUID().toString();
+            final double lat = loc.getLatitude();
+            final double lng = loc.getLongitude();
+            final double vel = loc.hasSpeed() && loc.getSpeed() >= 0 ? +(loc.getSpeed() * 3.6f) : 0.0;
+            final double acc = loc.hasAccuracy() ? loc.getAccuracy() : 999.0;
+            final double alt = loc.hasAltitude() ? loc.getAltitude() : 0.0;
+            final double head = loc.hasBearing() ? loc.getBearing() : -1.0;
+            final String prov = loc.getProvider() != null ? loc.getProvider() : "gps";
+            final long ts = loc.getTime() > 0 ? loc.getTime() : System.currentTimeMillis();
+
+            SimpleDateFormat sdfIso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+            sdfIso.setTimeZone(TimeZone.getTimeZone("UTC"));
+            final String capturadoIso = sdfIso.format(new Date(ts));
+
+            // 1. PERSISTÊNCIA IMEDIATA NO SQLITE NATIVO ANTES DE QUALQUER REDE OU MEMÓRIA (ETAPA 1)
+            gravarPontoGpsFilaSqlite(
+                pontoUuid,
+                sessaoIdAtiva != null ? sessaoIdAtiva : "sem_sessao",
+                veiculoIdAtivo != null ? veiculoIdAtivo : "sem_veiculo",
+                tenantIdAtivo != null ? tenantIdAtivo : "tenant-pmcv",
+                lat, lng, vel, acc, alt, head,
+                ultimoRpm,
+                ultimaIgnicao ? 1 : 0,
+                prov,
+                capturadoIso
+            );
+
+            // 2. Fila em memória para consumo do JS quando a WebView estiver ativa
             JSONObject o = new JSONObject();
-            o.put("lat", loc.getLatitude());
-            o.put("lng", loc.getLongitude());
-            o.put("accuracy", loc.hasAccuracy() ? loc.getAccuracy() : 999);
+            o.put("uuid", pontoUuid);
+            o.put("lat", lat);
+            o.put("lng", lng);
+            o.put("accuracy", acc);
             o.put("speed", loc.hasSpeed() ? loc.getSpeed() : -1);
-            o.put("heading", loc.hasBearing() ? loc.getBearing() : -1);
-            o.put("altitude", loc.hasAltitude() ? loc.getAltitude() : 0);
-            o.put("timestamp", loc.getTime());
-            o.put("provider", loc.getProvider());
+            o.put("heading", head);
+            o.put("altitude", alt);
+            o.put("timestamp", ts);
+            o.put("provider", prov);
 
             filaPontos.offer(o.toString());
             if (tamanhoFila.incrementAndGet() > MAX_PONTOS_FILA) {
                 if (filaPontos.poll() != null) tamanhoFila.decrementAndGet();
             }
 
-            // Envio HTTP POST 100% autônomo diretamente para o Supabase em background thread
-            despacharPontoHttpNativo(loc);
+            // 3. Envio HTTP POST 100% autônomo diretamente para o Supabase em background thread com confirmação e marcação de sync
+            despacharPontoHttpNativo(pontoUuid, loc, capturadoIso);
         } catch (Exception e) {
-            Log.w(TAG, "Falha ao serializar ponto GPS: " + e.getMessage());
+            Log.w(TAG, "Falha ao serializar/persistir ponto GPS: " + e.getMessage());
         }
         emitir("location");
     }
 
     /**
+     * Gravação transacional do ponto GPS no banco SQLite nativo frotas360_diag.db (tabela gps_queue_nativa).
+     */
+    private void gravarPontoGpsFilaSqlite(
+        String pontoUuid, String sessaoId, String veiculoId, String tenantId,
+        double lat, double lng, double vel, double acc, double alt, double rumo,
+        int rpm, int ignicao, String provedor, String capturadoEmIso
+    ) {
+        httpExecutor.execute(() -> {
+            try {
+                SQLiteDatabase db = obterOuCriarBancoLocal();
+                if (db != null && db.isOpen()) {
+                    String sql = "INSERT OR IGNORE INTO gps_queue_nativa (" +
+                        "ponto_uuid, sessao_id, veiculo_id, tenant_id, " +
+                        "latitude, longitude, velocidade, precisao, altitude, rumo, " +
+                        "rpm, ignicao, provedor, capturado_em, sync_status, tentativas, criado_em" +
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?);";
+                    SQLiteStatement stmt = db.compileStatement(sql);
+                    stmt.bindString(1, pontoUuid);
+                    stmt.bindString(2, sessaoId);
+                    stmt.bindString(3, veiculoId);
+                    stmt.bindString(4, tenantId);
+                    stmt.bindDouble(5, lat);
+                    stmt.bindDouble(6, lng);
+                    stmt.bindDouble(7, vel);
+                    stmt.bindDouble(8, acc);
+                    stmt.bindDouble(9, alt);
+                    stmt.bindDouble(10, rumo);
+                    stmt.bindLong(11, rpm);
+                    stmt.bindLong(12, ignicao);
+                    stmt.bindString(13, provedor);
+                    stmt.bindString(14, capturadoEmIso);
+                    stmt.bindString(15, capturadoEmIso);
+                    stmt.executeInsert();
+                    stmt.close();
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Erro ao persistir ponto na gps_queue_nativa SQLite: " + t.getMessage());
+            }
+        });
+    }
+
+    /**
+     * Atualiza o estado de sincronização do ponto na fila SQLite nativa.
+     */
+    private static void marcarPontoSincronizadoSqlite(Context context, String pontoUuid, boolean sucesso, String erroMsg) {
+        if (pontoUuid == null || pontoUuid.isEmpty()) return;
+        httpExecutor.execute(() -> {
+            TrackingForegroundService s = instancia;
+            SQLiteDatabase db = (s != null) ? s.obterOuCriarBancoLocal() : null;
+            if (db == null || !db.isOpen()) {
+                if (context != null) {
+                    try {
+                        File dbFile = context.getDatabasePath(NOME_BANCO_DIAGNOSTICO);
+                        if (dbFile.exists()) {
+                            db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READWRITE);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+            if (db != null && db.isOpen()) {
+                try {
+                    SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+                    sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+                    String agoraIso = sdf.format(new Date());
+
+                    if (sucesso) {
+                        String sql = "UPDATE gps_queue_nativa SET sync_status = 'SYNCED', ultima_tentativa_em = ? WHERE ponto_uuid = ?;";
+                        SQLiteStatement stmt = db.compileStatement(sql);
+                        stmt.bindString(1, agoraIso);
+                        stmt.bindString(2, pontoUuid);
+                        stmt.executeUpdateDelete();
+                        stmt.close();
+
+                        // Purga preventiva: mantém registros sincronizados com teto de 1000 linhas mais recentes
+                        db.execSQL("DELETE FROM gps_queue_nativa WHERE sync_status = 'SYNCED' AND id NOT IN (" +
+                            "SELECT id FROM gps_queue_nativa WHERE sync_status = 'SYNCED' ORDER BY id DESC LIMIT 1000);");
+                    } else {
+                        String sql = "UPDATE gps_queue_nativa SET tentativas = tentativas + 1, ultima_tentativa_em = ?, ultimo_erro = ? WHERE ponto_uuid = ?;";
+                        SQLiteStatement stmt = db.compileStatement(sql);
+                        stmt.bindString(1, agoraIso);
+                        stmt.bindString(2, erroMsg != null ? erroMsg : "Falha HTTP");
+                        stmt.bindString(3, pontoUuid);
+                        stmt.executeUpdateDelete();
+                        stmt.close();
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Erro ao atualizar status do ponto " + pontoUuid + " no SQLite: " + t.getMessage());
+                }
+            }
+        });
+    }
+
+    /**
      * Envia o ponto capturado diretamente para o Supabase REST via HttpURLConnection em background,
      * garantindo transmissão ininterrupta com a tela bloqueada ou suspensão da WebView.
+     * Somente marca 'SYNCED' no SQLite após receber HTTP 2xx do Supabase.
      */
-    private void despacharPontoHttpNativo(Location loc) {
+    private void despacharPontoHttpNativo(String pontoUuid, Location loc, String capturadoIso) {
         if (veiculoIdAtivo == null || veiculoIdAtivo.isEmpty()) return;
 
         final double lat = loc.getLatitude();
@@ -626,12 +751,11 @@ public class TrackingForegroundService extends Service implements LocationListen
         final double velKmh = loc.hasSpeed() && loc.getSpeed() >= 0 ? +(loc.getSpeed() * 3.6f) : 0.0;
         final double precisao = loc.hasAccuracy() ? loc.getAccuracy() : 10.0;
         final double rumo = loc.hasBearing() ? loc.getBearing() : 0.0;
-
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
-        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
-        final String agoraIso = sdf.format(new Date());
+        final String agoraIso = (capturadoIso != null) ? capturadoIso : new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).format(new Date());
 
         httpExecutor.execute(() -> {
+            boolean envioSucesso = false;
+            String erroCapturado = null;
             try {
                 // 1. Inserir em 'historico_posicoes'
                 URL urlHistorico = new URL(supabaseUrl + "/rest/v1/historico_posicoes");
@@ -675,8 +799,10 @@ public class TrackingForegroundService extends Service implements LocationListen
                 connHist.disconnect();
 
                 if (codeHist >= 200 && codeHist < 300) {
+                    envioSucesso = true;
                     Log.d(TAG, "[Supabase Nativo] Ponto GPS enviado com sucesso (" + lat + ", " + lng + ") HTTP " + codeHist);
                 } else {
+                    erroCapturado = "HTTP " + codeHist;
                     Log.w(TAG, "[Supabase Nativo] Resposta inesperada ao inserir historico_posicoes: HTTP " + codeHist);
                 }
 
@@ -716,10 +842,116 @@ public class TrackingForegroundService extends Service implements LocationListen
                     Log.d(TAG, "[Supabase Nativo] Snapshot de viatura atualizado: " + veiculoIdAtivo);
                 }
             } catch (Exception e) {
-                // Em zonas de sombra ou viagens longas sem conectividade imediata, os pontos permanecem intactos na fila nativa e no SQLite
-                Log.d(TAG, "[Supabase Nativo] Zona sem sinal / rede em segundo plano (ponto retido com segurança na fila): " + e.getMessage());
+                erroCapturado = e.getMessage();
+                Log.d(TAG, "[Supabase Nativo] Zona sem sinal / rede em segundo plano (ponto retido no SQLite local): " + e.getMessage());
+            } finally {
+                // Atualiza o status do ponto no SQLite local após o resultado real da sincronização
+                marcarPontoSincronizadoSqlite(this, pontoUuid, envioSucesso, erroCapturado);
             }
         });
+    }
+
+    /**
+     * Drena pendentes da fila SQLite nativa quando a conectividade é restabelecida
+     */
+    private void processarFilaPendentesSqlite() {
+        if (veiculoIdAtivo == null || veiculoIdAtivo.isEmpty()) return;
+        httpExecutor.execute(() -> {
+            SQLiteDatabase db = obterOuCriarBancoLocal();
+            if (db == null || !db.isOpen()) return;
+
+            android.database.Cursor cursor = null;
+            try {
+                // Busca até 10 pontos pendentes mais antigos para reenvio ordenado
+                cursor = db.rawQuery(
+                    "SELECT ponto_uuid, sessao_id, veiculo_id, tenant_id, latitude, longitude, velocidade, precisao, rpm, ignicao, capturado_em " +
+                    "FROM gps_queue_nativa WHERE sync_status = 'PENDING' ORDER BY id ASC LIMIT 10;",
+                    null
+                );
+
+                while (cursor != null && cursor.moveToNext()) {
+                    String pUuid = cursor.getString(0);
+                    String sId = cursor.getString(1);
+                    String vId = cursor.getString(2);
+                    String tId = cursor.getString(3);
+                    double lat = cursor.getDouble(4);
+                    double lng = cursor.getDouble(5);
+                    double vel = cursor.getDouble(6);
+                    double acc = cursor.getDouble(7);
+                    int rpm = cursor.getInt(8);
+                    boolean ign = cursor.getInt(9) == 1;
+                    String capEm = cursor.getString(10);
+
+                    boolean ok = enviarPontoSyncHttpNativo(pUuid, sId, vId, tId, lat, lng, vel, acc, rpm, ign, capEm);
+                    if (ok) {
+                        marcarPontoSincronizadoSqlite(this, pUuid, true, null);
+                    } else {
+                        marcarPontoSincronizadoSqlite(this, pUuid, false, "Falha no reenvio");
+                        break; // Se falhou a conexão, interrompe a drenagem para aguardar próximo ciclo
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Erro ao processar fila de pendentes SQLite: " + t.getMessage());
+            } finally {
+                if (cursor != null) {
+                    try { cursor.close(); } catch (Throwable ignored) {}
+                }
+            }
+        });
+    }
+
+    /**
+     * Disparo HTTP síncrono para reprocessamento de lote pendente na thread dedicada httpExecutor
+     */
+    private boolean enviarPontoSyncHttpNativo(
+        String pontoUuid, String sId, String vId, String tId,
+        double lat, double lng, double velKmh, double precisao, int rpm, boolean ignicao, String agoraIso
+    ) {
+        try {
+            URL urlHistorico = new URL(supabaseUrl + "/rest/v1/historico_posicoes");
+            HttpURLConnection connHist = (HttpURLConnection) urlHistorico.openConnection();
+            connHist.setRequestMethod("POST");
+            connHist.setConnectTimeout(6000);
+            connHist.setReadTimeout(6000);
+            connHist.setDoOutput(true);
+            connHist.setRequestProperty("Content-Type", "application/json");
+            connHist.setRequestProperty("apikey", supabaseAnonKey);
+            connHist.setRequestProperty("Authorization", "Bearer " + supabaseAnonKey);
+            connHist.setRequestProperty("Prefer", "return=minimal");
+
+            JSONObject rowHist = new JSONObject();
+            rowHist.put("tenant_id", tId);
+            if (sId != null && !sId.isEmpty() && !"sem_sessao".equals(sId)) {
+                rowHist.put("sessao_id", sId);
+            }
+            rowHist.put("veiculo_id", vId);
+            rowHist.put("latitude", lat);
+            rowHist.put("longitude", lng);
+            rowHist.put("velocidade", velKmh);
+            rowHist.put("rpm", rpm);
+            rowHist.put("ignicao", ignicao);
+            rowHist.put("precisao_gps", precisao);
+            rowHist.put("evento_tipo", "TRACKING_NATIVO_BACKGROUND");
+            rowHist.put("capturado_em", agoraIso);
+            rowHist.put("criado_em", agoraIso);
+
+            JSONArray batchArray = new JSONArray();
+            batchArray.put(rowHist);
+
+            byte[] postData = batchArray.toString().getBytes(StandardCharsets.UTF_8);
+            connHist.setFixedLengthStreamingMode(postData.length);
+            try (OutputStream os = connHist.getOutputStream()) {
+                os.write(postData);
+                os.flush();
+            }
+
+            int codeHist = connHist.getResponseCode();
+            connHist.disconnect();
+
+            return (codeHist >= 200 && codeHist < 300);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     @Override
@@ -884,6 +1116,34 @@ public class TrackingForegroundService extends Service implements LocationListen
                 "criado_em TEXT NOT NULL" +
                 ");"
             );
+
+            // Tabela persistente de Fila GPS Nativa (ETAPA 1)
+            localDbInstance.execSQL(
+                "CREATE TABLE IF NOT EXISTS gps_queue_nativa (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "ponto_uuid TEXT UNIQUE NOT NULL," +
+                "sessao_id TEXT NOT NULL," +
+                "veiculo_id TEXT NOT NULL," +
+                "tenant_id TEXT NOT NULL," +
+                "latitude REAL NOT NULL," +
+                "longitude REAL NOT NULL," +
+                "velocidade REAL NOT NULL," +
+                "precisao REAL NOT NULL," +
+                "altitude REAL NOT NULL," +
+                "rumo REAL NOT NULL," +
+                "rpm INTEGER NOT NULL," +
+                "ignicao INTEGER NOT NULL," +
+                "provedor TEXT NOT NULL," +
+                "capturado_em TEXT NOT NULL," +
+                "sync_status TEXT NOT NULL DEFAULT 'PENDING'," +
+                "tentativas INTEGER NOT NULL DEFAULT 0," +
+                "ultima_tentativa_em TEXT," +
+                "ultimo_erro TEXT," +
+                "criado_em TEXT NOT NULL" +
+                ");"
+            );
+            localDbInstance.execSQL("CREATE INDEX IF NOT EXISTS idx_gps_queue_sync ON gps_queue_nativa (sync_status, capturado_em);");
+            localDbInstance.execSQL("CREATE INDEX IF NOT EXISTS idx_gps_queue_sessao ON gps_queue_nativa (sessao_id);");
             return localDbInstance;
         } catch (Throwable e) {
             Log.w(TAG, "Falha ao abrir SQLite local isolado para diagnósticos (" + NOME_BANCO_DIAGNOSTICO + "): " + e.getMessage());

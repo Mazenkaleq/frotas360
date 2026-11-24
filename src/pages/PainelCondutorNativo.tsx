@@ -449,14 +449,13 @@ export const PainelCondutorNativo: React.FC = () => {
                 ultimaPosicaoOdometroRef.current = { lat: ultLat, lng: ultLng };
               }
 
-              await gravarLoteTelemetriaSupabase(loteNativo);
-
-              // Atualiza coordenadas do traçado na tela se estiver visível
+              // Os pontos já foram gravados no SQLite nativo e despachados pelo TrackingForegroundService (ETAPA 1).
+              // Apenas atualiza coordenadas do traçado na tela se estiver visível, sem duplicar o lote no Supabase.
               if (document.visibilityState === 'visible') {
                 const novasCoords: [number, number][] = pontosNativos.map((p: any) => [p.lat, p.lng]);
                 setCoordenadasTrajeto(prev => [...prev, ...novasCoords]);
               }
-              console.log(`[ForegroundService] ${loteNativo.length} pontos nativos descarregados no Supabase com odometro sincronizado.`);
+              console.log(`[ForegroundService] ${pontosNativos.length} pontos nativos drenados com odômetro atualizado sem duplicidade.`);
             }
           }
         } catch (eNative) {
