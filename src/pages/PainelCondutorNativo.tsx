@@ -1102,7 +1102,7 @@ export const PainelCondutorNativo: React.FC = () => {
             let pontoOfflineCriado: PontoOfflineFila | null = null;
             const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
             const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
-            const tenantIdFinal = veiculoAtivo.tenant_id || sessaoAtiva.tenant_id || motorista.tenant_id;
+            const tenantIdFinal = sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id || 'tenant-pmcv';
 
             // 0. Cálculo contínuo de Haversine em metros e anti-drift
             let deltaMetrosCalculado = 0;
@@ -1260,7 +1260,9 @@ export const PainelCondutorNativo: React.FC = () => {
                 distancia_percorrida_m: deltaMetrosCalculado,
                 dados_extras_json: dadosExtrasPayload,
                 status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
-                gravar_historico: deveGravarHistorico || isPrimeiroPonto
+                // Deduplicação cirúrgica: histórico já é gravado via bufferPontosSupabaseRef em lotes.
+                // enviarTelemetriaPosicao mantém apenas a atualização instantânea do snapshot da viatura no CCO.
+                gravar_historico: false
               });
 
               if (resEnvio) {
@@ -1317,7 +1319,7 @@ export const PainelCondutorNativo: React.FC = () => {
 
       const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
       const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
-      const tenantIdFinal = veiculoAtivo.tenant_id || sessaoAtiva.tenant_id || motorista.tenant_id;
+      const tenantIdFinal = sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id || 'tenant-pmcv';
 
       const odoBaseHb = Number(veiculoAtivo.odometro_km) || 0;
       const odoAtualHb = +(odoBaseHb + distanciaTotalRef.current).toFixed(2);

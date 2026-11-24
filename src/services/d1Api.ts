@@ -5114,27 +5114,30 @@ export class D1ApiClient {
           }
         }
 
-        const { error: errPos } = await supabase.from('historico_posicoes').insert([{
-          tenant_id: String(payload.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv'),
-          sessao_id: sessaoIdValida,
-          veiculo_id: String(payload.veiculo_id),
-          latitude: Number(payload.latitude),
-          longitude: Number(payload.longitude),
-          velocidade: Number(payload.velocidade || 0),
-          rpm: Number(payload.rpm || 0),
-          tensao_bateria: payload.tensao_bateria !== null && payload.tensao_bateria !== undefined ? Number(payload.tensao_bateria) : null,
-          temperatura_motor: payload.temperatura_motor !== null && payload.temperatura_motor !== undefined ? Number(payload.temperatura_motor) : null,
-          ignicao: Boolean(payload.ignicao),
-          precisao_gps: payload.precisao_gps !== null && payload.precisao_gps !== undefined ? Number(payload.precisao_gps) : null,
-          distancia_percorrida_m: payload.distancia_percorrida_m !== null && payload.distancia_percorrida_m !== undefined ? Number(payload.distancia_percorrida_m) : null,
-          odometro_km: payload.odometro_km !== null && payload.odometro_km !== undefined ? Number(Number(payload.odometro_km).toFixed(2)) : null,
-          evento_tipo: payload.evento_tipo || 'TRACKING',
-          criado_em: new Date().toISOString(),
-          capturado_em: new Date().toISOString()
-        }]);
+        // Se gravar_historico for false, não insere em historico_posicoes para evitar duplicações com o buffer de lotes
+        if (payload.gravar_historico !== false) {
+          const { error: errPos } = await supabase.from('historico_posicoes').insert([{
+            tenant_id: String(payload.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv'),
+            sessao_id: sessaoIdValida,
+            veiculo_id: String(payload.veiculo_id),
+            latitude: Number(payload.latitude),
+            longitude: Number(payload.longitude),
+            velocidade: Number(payload.velocidade || 0),
+            rpm: Number(payload.rpm || 0),
+            tensao_bateria: payload.tensao_bateria !== null && payload.tensao_bateria !== undefined ? Number(payload.tensao_bateria) : null,
+            temperatura_motor: payload.temperatura_motor !== null && payload.temperatura_motor !== undefined ? Number(payload.temperatura_motor) : null,
+            ignicao: Boolean(payload.ignicao),
+            precisao_gps: payload.precisao_gps !== null && payload.precisao_gps !== undefined ? Number(payload.precisao_gps) : null,
+            distancia_percorrida_m: payload.distancia_percorrida_m !== null && payload.distancia_percorrida_m !== undefined ? Number(payload.distancia_percorrida_m) : null,
+            odometro_km: payload.odometro_km !== null && payload.odometro_km !== undefined ? Number(Number(payload.odometro_km).toFixed(2)) : null,
+            evento_tipo: payload.evento_tipo || 'TRACKING',
+            criado_em: new Date().toISOString(),
+            capturado_em: new Date().toISOString()
+          }]);
 
-        if (errPos) {
-          console.warn('[SupabaseTelemetria] Erro ao inserir no historico_posicoes:', errPos);
+          if (errPos) {
+            console.warn('[SupabaseTelemetria] Erro ao inserir no historico_posicoes:', errPos);
+          }
         }
 
         // Atualização contínua na tabela veiculos do Supabase para refletir no mapa e CCO

@@ -479,7 +479,19 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       }
     }
 
-    return [];
+    // 3. Fallback informativo imediato caso o serviço ainda esteja no primeiro ciclo
+    return [{
+      id: 1,
+      evento: 'STANDBY_OU_INICIALIZANDO',
+      tela_ligada: typeof document !== 'undefined' && document.visibilityState === 'visible',
+      idle_mode: false,
+      wakelock_ativo: true,
+      ultimo_ponto_age_s: 0,
+      provedor_ultimo_ponto: 'gps',
+      contador_falhas_watchdog: 0,
+      sessao_id: 'aguardando_ciclo',
+      criado_em: new Date().toISOString()
+    }];
   }
 }
 

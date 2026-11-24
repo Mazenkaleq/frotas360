@@ -232,6 +232,9 @@ public class TrackingForegroundService extends Service implements LocationListen
             }
         }
         Log.d(TAG, "Contexto de rastreamento nativo configurado: veiculo=" + veiculoIdAtivo + ", sessao=" + sessaoIdAtiva);
+        if (s != null) {
+            s.gravarBatimentoDiagnostico("CONTEXTO_CONFIGURADO");
+        }
     }
 
     /** Atualiza estado de ignição e RPM recebidos do OBD2 para compor os pacotes nativos */
@@ -273,6 +276,7 @@ public class TrackingForegroundService extends Service implements LocationListen
             wakeLock.setReferenceCounted(false);
         }
         locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        gravarBatimentoDiagnostico("SERVICO_CRIADO");
     }
 
     @Override
@@ -559,21 +563,21 @@ public class TrackingForegroundService extends Service implements LocationListen
 
         // 3. Filtro Suave e Preciso de GPS (Regra de Não Regressão em Tela Aberta):
         // Com tela aberta (telaLigada == true), mantém 100% o comportamento original intacto.
-        // Com tela bloqueada (telaLigada == false), descarta leituras imprecisas (precisao > 35m em curto intervalo ou > 50m)
-        // e saltos anômalos de coordenadas (velocidade calculada > 130 km/h com deslocamento > 35m),
+        // Com tela bloqueada (telaLigada == false), descarta leituras imprecisas (precisao > 55m em curto intervalo ou > 70m)
+        // e saltos anômalos de coordenadas (velocidade calculada > 130 km/h com deslocamento > 50m),
         // mas permite fallback automático se passar mais de 15s sem fix para nunca interromper a gravação em sinal fraco.
         if (!telaLigada && ultimoMs > 0L) {
             long tempoSemPontoMs = diffTempo;
-            if (precisaoM > 35f && tempoSemPontoMs < 15000L) {
+            if (precisaoM > 55f && tempoSemPontoMs < 15000L) {
                 Log.d(TAG, String.format(Locale.US,
-                    "[FiltroGPS_TelaBloqueada] Ponto impreciso descartado (precisao=%.1fm > 35m, semPonto=%dms)",
+                    "[FiltroGPS_TelaBloqueada] Ponto impreciso descartado (precisao=%.1fm > 55m, semPonto=%dms)",
                     precisaoM, tempoSemPontoMs));
                 return;
             }
 
             if (diffTempo > 0L) {
                 float velCalculadaKmh = (distanciaDeslocamento / (diffTempo / 1000f)) * 3.6f;
-                if (distanciaDeslocamento > 35f && velCalculadaKmh > 130f && tempoSemPontoMs < 15000L) {
+                if (distanciaDeslocamento > 50f && velCalculadaKmh > 130f && tempoSemPontoMs < 15000L) {
                     Log.d(TAG, String.format(Locale.US,
                         "[FiltroGPS_TelaBloqueada] Salto anômalo descartado (dist=%.1fm, velCalc=%.1f km/h > 130 km/h)",
                         distanciaDeslocamento, velCalculadaKmh));
