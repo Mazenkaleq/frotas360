@@ -1,6 +1,7 @@
 import { PontoOfflineFila } from '../types';
 import { gravarLoteTelemetriaSupabase, PontoTelemetriaItem } from './telemetriaService';
 import { sqliteStorage } from './sqliteStorageService';
+import { supabase, isSupabaseConfigured } from './supabaseClient';
 
 const DB_NAME = 'frotas360_telemetria_db';
 const DB_VERSION = 1;
@@ -202,16 +203,41 @@ export class TelemetriaQueueService {
     try {
       this.sincronizando = true;
 
-      // 1. Sincroniza sessoes finalizadas pendentes no SQLite nativo
+      // 1. Sincroniza sessoes finalizadas pendentes no SQLite nativo com o Supabase
       if (sqliteStorage.isAvailable()) {
         try {
           const sessoesPendentes = await sqliteStorage.obterSessoesFinalizadasPendentes();
-          for (const s of sessoesPendentes) {
-            await gravarLoteTelemetriaSupabase([]); // Flush seguro
-            await sqliteStorage.marcarSessaoSincronizada(s.id);
+          if (sessoesPendentes && sessoesPendentes.length > 0 && isSupabaseConfigured && supabase) {
+            for (const s of sessoesPendentes) {
+              const fimIso = s.encerrada_em || new Date().toISOString();
+              const updateData: Record<string, any> = {
+                status: 'finalizado',
+                status_sessao: 'finalizada',
+                finalizado_em: fimIso,
+                encerrado_em: fimIso
+              };
+              if (s.odometro_final) {
+                updateData.km_final = Number(s.odometro_final);
+                updateData.hodometro_final = Number(s.odometro_final);
+              }
+
+              const { error: sessErr } = await supabase
+                .from('sessoes_viatura')
+                .update(updateData)
+                .eq('id', String(s.id));
+
+              if (!sessErr) {
+                await sqliteStorage.marcarSessaoSincronizada(s.id);
+                console.info(`[TelemetriaQueue] Sessão pendente ${s.id} sincronizada no Supabase.`);
+              } else {
+                const errDetail = sessErr?.message || JSON.stringify(sessErr);
+                console.warn(`[TelemetriaQueue] Falha ao sincronizar sessão ${s.id} no Supabase: ${errDetail}`);
+              }
+            }
           }
-        } catch (sErr) {
-          console.warn('[TelemetriaQueue] Aviso ao sincronizar sessoes pendentes do SQLite:', sErr);
+        } catch (sErr: any) {
+          const errDetail = sErr?.message || JSON.stringify(sErr);
+          console.warn(`[TelemetriaQueue] Erro ao processar sessoes pendentes do SQLite: ${errDetail}`);
         }
       }
 
@@ -266,17 +292,18 @@ export class TelemetriaQueueService {
             pendentesTotal = await sqliteStorage.contarPontosPendentes();
           }
         } catch {}
-        console.warn(`[Frotas360_Sync] Offline - pontos retidos na fila local | pendentes=${pendentesTotal}`);
+        console.warn(`[Frotas360_Sync] Falha no Supabase: pontos retidos na fila local SQLite | pendentes=${pendentesTotal}`);
         return false;
       }
     } catch (e: any) {
+      const errDetail = e?.message || JSON.stringify(e);
       let pendentesTotal = 0;
       try {
         if (sqliteStorage.isAvailable()) {
           pendentesTotal = await sqliteStorage.contarPontosPendentes();
         }
       } catch {}
-      console.warn(`[Frotas360_Sync] Offline - pontos retidos na fila local | pendentes=${pendentesTotal}`);
+      console.warn(`[Frotas360_Sync] Erro de rede/sincronização: ${errDetail} | pendentes=${pendentesTotal}`);
       return false;
     } finally {
       this.sincronizando = false;

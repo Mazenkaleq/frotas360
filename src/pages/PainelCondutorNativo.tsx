@@ -1477,14 +1477,19 @@ export const PainelCondutorNativo: React.FC = () => {
         // 2. Acorda imediatamente o canal OBD2/Bluetooth para atualizar leituras
         obdBluetoothService.reidratarAposRetornoTela();
 
-        // 3. Descarrega quaisquer pontos acumulados na fila offline durante o período em segundo plano
+        // 3. Descarrega fila offline local (SQLite/Supabase) de forma idempotente e segura
         descarregarFilaOffline();
+        telemetriaQueue.descarregarParaSupabase().catch((errSync) => {
+          const errDetail = errSync?.message || JSON.stringify(errSync);
+          console.warn(`[PainelCondutor] Aviso ao descarregar fila SQLite no retorno de tela: ${errDetail}`);
+        });
       }
     };
 
     const handleOnline = () => {
-      console.log('[CondutorPWA] Conexão restabelecida: descarregando fila offline...');
+      console.log('[PainelCondutor] Conexão de rede restabelecida: descarregando fila SQLite para Supabase...');
       descarregarFilaOffline();
+      telemetriaQueue.descarregarParaSupabase().catch(() => {});
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
