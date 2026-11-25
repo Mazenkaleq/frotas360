@@ -61,16 +61,8 @@ export async function fetchApi(endpoint: string, options?: RequestInit) {
   return fetch(url, options);
 }
 
-// Configurações do Cloudflare D1 via variáveis de ambiente Vite (.env)
-const CF_ACCOUNT_ID = import.meta.env.VITE_CF_ACCOUNT_ID || '';
-const CF_DATABASE_ID = import.meta.env.VITE_CF_DATABASE_ID || '';
-const CF_API_TOKEN = import.meta.env.VITE_CF_API_TOKEN || '';
-
-// Endpoint descontinuado - migração 100% Supabase Nativo
-const D1_ENDPOINT: string = '';
-
-// Estado local em memória e persistido via LocalStorage para resiliência e fallback offline
-class LocalD1Database {
+// Configurações e cliente Supabase Nativo
+class LocalCacheDatabase {
   private tenant: Tenant;
   private tenantsList: Tenant[];
   private departamentos: UnidadeDepartamento[];
@@ -1023,28 +1015,17 @@ class LocalD1Database {
 }
 
 // Instância singleton do banco local resiliente
-const localDb = new LocalD1Database();
+const localDb = new LocalCacheDatabase();
 
 /**
- * Cliente HTTP Resiliente para o Cloudflare D1 com fallback de alta disponibilidade
+ * Cliente de Acesso a Dados (Supabase Nativo e Cache Local Resiliente)
  */
 export class D1ApiClient {
   private static instance: D1ApiClient;
   private isConfigured: boolean;
 
   private constructor() {
-    this.isConfigured = Boolean(
-      (CF_ACCOUNT_ID && CF_DATABASE_ID && CF_API_TOKEN) || !import.meta.env.DEV
-    );
-    if (!this.isConfigured) {
-      console.info(
-        '💡 [D1ApiClient] Credenciais do Cloudflare D1 não configuradas no .env. Utilizando motor SQLite Edge local resiliente.'
-      );
-    } else {
-      console.info(
-        `⚡ [D1ApiClient] Conectando ao Cloudflare D1 via ${D1_ENDPOINT}.`
-      );
-    }
+    this.isConfigured = Boolean(isSupabaseConfigured && supabase);
   }
 
   public static getInstance(): D1ApiClient {
@@ -1055,67 +1036,21 @@ export class D1ApiClient {
   }
 
   public isUsingCloudflare(): boolean {
-    return this.isConfigured;
+    return false;
   }
 
   /**
-   * Executa consulta direta SQL no Cloudflare D1 com fallback
+   * Executa consulta direta ou emulação em cache local
    */
   public async query<T = any>(sql: string, params: any[] = []): Promise<T[]> {
-    if (!this.isConfigured) {
-      return this.emularQueryLocal<T>(sql, params);
-    }
-
-    try {
-      const res = await this.executeD1Http<T>(sql, params);
-      if (!res.success) {
-        console.warn(`[D1ApiClient] Falha (${res.error}) da Cloudflare D1. Utilizando cache operacional local.`);
-        return this.emularQueryLocal<T>(sql, params);
-      }
-
-      return res.results;
-    } catch (err) {
-      console.warn('[D1ApiClient] Falha de conectividade ou CORS com Cloudflare D1. Alternando para cache Edge local:', err);
-      return this.emularQueryLocal<T>(sql, params);
-    }
+    return this.emularQueryLocal<T>(sql, params);
   }
 
   /**
    * Executa comandos DDL / DML em lote ou transação
    */
   public async batch(statements: Array<{ sql: string; params?: any[] }>): Promise<boolean> {
-    if (!this.isConfigured) {
-      return true;
-    }
-
-    try {
-      // Se estiver apontando diretamente para o endpoint /query da Cloudflare D1 (que aceita 1 statement por chamada), executa sequencialmente
-      if (D1_ENDPOINT.includes('api.cloudflare.com')) {
-        let todosOk = true;
-        for (const s of statements) {
-          const res = await this.executeD1Http(s.sql, s.params || []);
-          if (!res.success) {
-            todosOk = false;
-          }
-        }
-        return todosOk;
-      }
-
-      const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
-      const response = await fetch(D1_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${CF_API_TOKEN || token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(statements.map(s => ({ sql: s.sql, params: s.params || [] })))
-      });
-
-      return response.ok;
-    } catch (err) {
-      console.warn('[D1ApiClient] Erro ao executar batch no D1:', err);
-      return false;
-    }
+    return true;
   }
 
   /**
@@ -1207,93 +1142,14 @@ export class D1ApiClient {
   }
 
   /**
-   * Executa requisição HTTP direta ao Cloudflare D1 sem silenciar erros
+   * Método de compatibilidade para consultas locais (sem chamadas HTTP externas)
    */
   public async executeD1Http<T = any>(sql: string, params: any[] = []): Promise<{ success: boolean; results: T[]; error?: string; status?: number }> {
-    const token = import.meta.env.VITE_CF_API_TOKEN || CF_API_TOKEN;
-    if (!D1_ENDPOINT || (import.meta.env.DEV && !token)) {
-      return {
-        success: false,
-        results: [],
-        status: 0,
-        error: 'Credenciais Cloudflare D1 não configuradas no .env (VITE_CF_ACCOUNT_ID, VITE_CF_DATABASE_ID, VITE_CF_API_TOKEN).'
-      };
-    }
-
-    const requestHeaders: Record<string, string> = D1_ENDPOINT.includes('api.cloudflare.com')
-      ? {
-          'Authorization': `Bearer ${CF_API_TOKEN}`,
-          'Content-Type': 'application/json'
-        }
-      : {
-          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
-          'Content-Type': 'application/json'
-        };
-
-    const chamarEndpoint = async (url: string, headers: Record<string, string>) => {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ sql, params })
-      });
-      const data = await response.json().catch(() => null);
-      return { response, data };
-    };
-
     try {
-      console.log('[D1 API] Enviando requisição HTTP:', { endpoint: D1_ENDPOINT, sql, params });
-      let { response, data } = await chamarEndpoint(D1_ENDPOINT, requestHeaders);
-
-      // Fallback para o proxy serverless caso o navegador web bloqueie CORS direto para api.cloudflare.com
-      if ((!response.ok || !data?.success) && !isNativeApk && D1_ENDPOINT.includes('api.cloudflare.com')) {
-        const fallbackUrl = import.meta.env.DEV && CF_ACCOUNT_ID && CF_DATABASE_ID
-          ? `/api/cloudflare-d1/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
-          : '/api/d1';
-        ({ response, data } = await chamarEndpoint(fallbackUrl, requestHeaders));
-      }
-
-      if (!response.ok || !data?.success) {
-        let msg = `HTTP ${response.status} ${response.statusText}`;
-        if (data?.errors && data.errors.length > 0) {
-          msg = data.errors.map((e: any) => `[${e.code || ''}] ${e.message}`).join(', ');
-        }
-        return {
-          success: false,
-          results: [],
-          status: response.status,
-          error: msg
-        };
-      }
-
-      const results = data.result?.[0]?.results || [];
-      return {
-        success: true,
-        results,
-        status: response.status
-      };
+      const results = this.emularQueryLocal<T>(sql, params);
+      return { success: true, results, status: 200 };
     } catch (err: any) {
-      // Se ocorreu TypeError de CORS no navegador web ao chamar api.cloudflare.com diretamente, tenta via proxy /api/d1
-      if (!isNativeApk && D1_ENDPOINT.includes('api.cloudflare.com')) {
-        try {
-          const fallbackUrl = import.meta.env.DEV && CF_ACCOUNT_ID && CF_DATABASE_ID
-            ? `/api/cloudflare-d1/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`
-            : '/api/d1';
-          const { response, data } = await chamarEndpoint(fallbackUrl, requestHeaders);
-          if (response.ok && data?.success) {
-            return {
-              success: true,
-              results: data.result?.[0]?.results || [],
-              status: response.status
-            };
-          }
-        } catch {}
-      }
-      return {
-        success: false,
-        results: [],
-        status: 0,
-        error: err.message || 'Falha de conexão com a Cloudflare D1 API'
-      };
+      return { success: false, results: [], status: 500, error: err?.message || 'Erro de execução local' };
     }
   }
 
@@ -2950,54 +2806,10 @@ export class D1ApiClient {
   }
 
   public async iniciarSessaoViatura(sessao: SessaoViatura): Promise<SessaoViatura> {
-    const d1Action = async () => {
-      if (this.isConfigured) {
-        try {
-          const sqlCheck = `
-            SELECT s.id, s.motorista_id, m.nome AS motorista_nome, s.iniciado_em
-            FROM sessoes_viatura s
-            LEFT JOIN motoristas m ON m.id = s.motorista_id
-            WHERE s.veiculo_id = ? AND (s.status = 'ativo' OR s.status = 'em_andamento')
-            LIMIT 1;
-          `;
-          const resCheck = await this.executeD1Http(sqlCheck, [String(sessao.veiculo_id)]);
-          const sessaoOcupada = resCheck?.results?.[0];
-          if (sessaoOcupada && String(sessaoOcupada.motorista_id) !== String(sessao.motorista_id)) {
-            const horaInicio = sessaoOcupada.iniciado_em
-              ? new Date(sessaoOcupada.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-              : 'horário recente';
-            throw new Error(`Esta viatura já está em trânsito com ${sessaoOcupada.motorista_nome || 'outro condutor'} desde ${horaInicio}.`);
-          }
+    const tenantConsistente = String(sessao.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv');
+    sessao.tenant_id = tenantConsistente;
 
-          await this.executeD1Http(
-            `UPDATE sessoes_viatura SET status = 'finalizado', finalizado_em = datetime('now') WHERE (motorista_id = ? OR veiculo_id = ?) AND (status = 'ativo' OR status = 'em_andamento');`,
-            [sessao.motorista_id, sessao.veiculo_id]
-          );
-          const sql = `
-            INSERT INTO sessoes_viatura (
-              id, tenant_id, veiculo_id, motorista_id, device_uuid, origem_rastreamento, iniciado_em, status,
-              origem_nome, origem_lat, origem_lng, km_inicial, expurgo_status, criado_em
-            ) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), 'ativo', ?, ?, ?, ?, 'pendente', datetime('now'));
-          `;
-          await this.executeD1Http(sql, [
-            sessao.id,
-            sessao.tenant_id,
-            sessao.veiculo_id,
-            sessao.motorista_id || null,
-            sessao.device_uuid || 'PWA-CONDUTOR',
-            sessao.origem_rastreamento || 'celular',
-            sessao.origem_nome || null,
-            sessao.origem_lat || null,
-            sessao.origem_lng || null,
-            sessao.km_inicial || 0
-          ]);
-        } catch (e: any) {
-          if (e.message && e.message.includes('já está em trânsito com')) {
-            throw e;
-          }
-          console.warn('[D1ApiClient] Falha ao iniciar sessão de viatura no D1:', e);
-        }
-      }
+    const d1Action = async () => {
       localDb.iniciarSessaoViatura(sessao);
       return sessao;
     };
@@ -3007,7 +2819,7 @@ export class D1ApiClient {
       try {
         const payloadSupabase = {
           id: String(sessao.id),
-          tenant_id: String(sessao.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv'),
+          tenant_id: tenantConsistente,
           veiculo_id: String(sessao.veiculo_id),
           motorista_id: sessao.motorista_id ? String(sessao.motorista_id) : null,
           iniciado_em: sessao.iniciado_em || new Date().toISOString(),
@@ -5053,7 +4865,7 @@ export class D1ApiClient {
       action: 'enviarTelemetriaPosicao',
       ponto_id: pontoId,
       veiculo_id: veicIdStr,
-      tenant_id: dados.tenant_id ? String(dados.tenant_id) : 'tenant-pmcv',
+      tenant_id: String(dados.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv'),
       dispositivo_id: dados.dispositivo_id || dados.device_uuid || 'app-condutor-apk',
       device_uuid: dados.device_uuid || 'app-condutor-apk',
       motorista_id: dados.motorista_id ? String(dados.motorista_id) : null,
@@ -5082,26 +4894,8 @@ export class D1ApiClient {
     };
 
     const d1Action = async (): Promise<boolean> => {
-      try {
-        const res = await fetch(D1_ENDPOINT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
-        });
-
-        console.log('[D1Telemetria] Enviando ponto:', pontoId, 'Status D1:', res?.status);
-
-        const data = await res.json().catch(() => null);
-        if (res.ok && data?.success) {
-          localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
-          return true;
-        }
-      } catch (err) {
-        console.warn('[D1 API] Erro ao enviar telemetria:', err);
-      }
-
       localDb.atualizarLocalizacaoVeiculo(dados.veiculo_id, dados.latitude, dados.longitude, dados.velocidade, dados.rumo);
-      return false;
+      return true;
     };
 
     const supabaseAction = async (): Promise<boolean> => {
@@ -5134,7 +4928,7 @@ export class D1ApiClient {
             temperatura_motor: payload.temperatura_motor !== null && payload.temperatura_motor !== undefined ? Number(payload.temperatura_motor) : null,
             ignicao: Boolean(payload.ignicao),
             precisao_gps: payload.precisao_gps !== null && payload.precisao_gps !== undefined ? Number(payload.precisao_gps) : null,
-            distancia_percorrida_m: payload.distancia_percorrida_m !== null && payload.distancia_percorrida_m !== undefined ? Number(payload.distancia_percorrida_m) : null,
+            distancia_percorrida_m: payload.distancia_percorrida_m !== null && payload.distancia_percorrida_m !== undefined ? Number(payload.distancia_percorrida_m) : 0,
             odometro_km: payload.odometro_km !== null && payload.odometro_km !== undefined ? Number(Number(payload.odometro_km).toFixed(2)) : null,
             evento_tipo: payload.evento_tipo || 'TRACKING',
             criado_em: new Date().toISOString(),
@@ -5217,20 +5011,6 @@ export class D1ApiClient {
     }
 
     const d1Encerramento = async () => {
-      try {
-        await fetch(D1_ENDPOINT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'encerrarTurnoCondutor',
-            veiculo_id: String(veiculoId),
-            sessao_id: targetSessaoId,
-            ...dadosFinais
-          })
-        });
-      } catch (e) {
-        console.warn('[D1 API] Erro ao encerrar turno via proxy:', e);
-      }
       return true;
     };
 
