@@ -31,7 +31,7 @@ import {
 import { d1Api } from '../services/d1Api';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
-import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase, gravarLoteTelemetriaSupabase, PontoTelemetriaItem } from '../services/telemetriaService';
+import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase, gravarLoteTelemetriaSupabase, getTenantAtivoConsistente, PontoTelemetriaItem } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { sqliteStorage } from '../services/sqliteStorageService';
 import { supabase } from '../services/supabaseClient';
@@ -1096,7 +1096,7 @@ export const PainelCondutorNativo: React.FC = () => {
             let pontoOfflineCriado: PontoOfflineFila | null = null;
             const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
             const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
-            const tenantIdFinal = sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id || 'tenant-pmcv';
+            const tenantIdFinal = getTenantAtivoConsistente(sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id);
 
             // 0. Cálculo contínuo de Haversine em metros e anti-drift
             let deltaMetrosCalculado = 0;
@@ -1313,7 +1313,7 @@ export const PainelCondutorNativo: React.FC = () => {
 
       const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
       const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
-      const tenantIdFinal = sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id || 'tenant-pmcv';
+      const tenantIdFinal = getTenantAtivoConsistente(sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id);
 
       const odoBaseHb = Number(veiculoAtivo.odometro_km) || 0;
       const odoAtualHb = +(odoBaseHb + distanciaTotalRef.current).toFixed(2);

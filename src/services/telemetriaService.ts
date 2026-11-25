@@ -3,6 +3,49 @@ import { dbRouter } from './fleetDatabaseRouter';
 import { d1Api } from './d1Api';
 
 /**
+ * Helper centralizado para resolver o tenant_id ativo de forma consistente em todo o ciclo de vida
+ */
+export function getTenantAtivoConsistente(tenantIdInformado?: string | number | null): string {
+  if (tenantIdInformado && String(tenantIdInformado).trim() !== '') {
+    return String(tenantIdInformado);
+  }
+
+  if (typeof localStorage !== 'undefined') {
+    const salvoAtivo = localStorage.getItem('frotas360_tenant_ativo_id');
+    if (salvoAtivo && salvoAtivo.trim() !== '') return salvoAtivo;
+
+    const salvoCondutor = localStorage.getItem('frotas360_condutor_tenant_id');
+    if (salvoCondutor && salvoCondutor.trim() !== '') return salvoCondutor;
+
+    const salvoGeral = localStorage.getItem('frotas360_tenant_id');
+    if (salvoGeral && salvoGeral.trim() !== '') return salvoGeral;
+
+    const condutorJson = localStorage.getItem('condutor_auth');
+    if (condutorJson) {
+      try {
+        const c = JSON.parse(condutorJson);
+        if (c?.tenant_id) return String(c.tenant_id);
+      } catch (e) {}
+    }
+
+    const userJson = localStorage.getItem('frotas360_user') || localStorage.getItem('frotas360_usuario');
+    if (userJson) {
+      try {
+        const u = JSON.parse(userJson);
+        if (u?.tenant_id) return String(u.tenant_id);
+      } catch (e) {}
+    }
+  }
+
+  try {
+    const apiTenant = d1Api.getTenantAtivoId();
+    if (apiTenant && String(apiTenant).trim() !== '') return String(apiTenant);
+  } catch (e) {}
+
+  return 'tenant-pmcv';
+}
+
+/**
  * Motor de Cálculo de Telemetria Avançada: Consumo de Combustível & Saúde do Motor no CCO
  * - Converte leituras dos PIDs do OBD2 (Bluetooth ELM327 e OBD2 4G) em métricas de consumo instantâneo
  * - Suporta PIDs:
@@ -65,7 +108,7 @@ export async function iniciarSessaoSupabase(dados: {
 
   const agoraIso = new Date().toISOString();
   const sessaoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
-  const tenantIdFinal = String(dados.tenantId || 'tenant-pmcv');
+  const tenantIdFinal = getTenantAtivoConsistente(dados.tenantId);
 
   // 1. Fechar qualquer sessão anterior aberta para a viatura
   try {
@@ -153,7 +196,7 @@ export async function gravarPontoTelemetriaSupabase(dados: {
   if (!isSupabaseConfigured || !supabase) return false;
 
   const agoraIso = new Date().toISOString();
-  const tenantIdFinal = String(dados.tenantId || 'tenant-pmcv');
+  const tenantIdFinal = getTenantAtivoConsistente(dados.tenantId);
   const ignicaoBool = Boolean(dados.ignicao);
   const vel = Number(dados.velocidade || 0);
 
@@ -240,9 +283,7 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
   if (!isSupabaseConfigured || !supabase || !pontos || pontos.length === 0) return false;
 
   try {
-    const tenantSessaoStorage = typeof localStorage !== 'undefined'
-      ? (localStorage.getItem('frotas360_condutor_tenant_id') || localStorage.getItem('frotas360_tenant_id'))
-      : null;
+    const tenantPadraoLote = getTenantAtivoConsistente();
 
     // Deduplicação em memória do lote: evitar duplicatas de mesmo sessao_id + veiculo_id + capturadoEm/timestamp
     const vistos = new Set<string>();
@@ -257,7 +298,7 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
 
     const rows = pontosUnicos.map(p => {
       const agoraIso = p.capturadoEm || new Date().toISOString();
-      const tenantFinal = String(p.tenantId || tenantSessaoStorage || 'tenant-pmcv');
+      const tenantFinal = getTenantAtivoConsistente(p.tenantId || tenantPadraoLote);
       return {
         tenant_id: tenantFinal,
         sessao_id: p.sessaoId ? String(p.sessaoId) : null,
@@ -516,21 +557,22 @@ class TelemetriaService {
             const anon = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_knvtLX1E4xIAKI5LWmciqw_NN057PBo';
             const odoBase = Number(contexto.odometroBaseKm) || 0;
 
+            const tenantAtivoJava = getTenantAtivoConsistente(contexto.tenantId);
             if (typeof (window as any).NativeForegroundService.setTrackingContextWithOdometro === 'function') {
               (window as any).NativeForegroundService.setTrackingContextWithOdometro(
                 String(contexto.veiculoId || ''),
                 String(contexto.sessaoId || ''),
-                String(contexto.tenantId || 'tenant-pmcv'),
+                tenantAtivoJava,
                 url,
                 anon,
                 odoBase
               );
-              console.log(`[TelemetriaService] Contexto nativo configurado com odômetro base: ${odoBase} km`);
+              console.log(`[TelemetriaService] Contexto nativo configurado com odômetro base: ${odoBase} km e tenant: ${tenantAtivoJava}`);
             } else if (typeof (window as any).NativeForegroundService.setTrackingContext === 'function') {
               (window as any).NativeForegroundService.setTrackingContext(
                 String(contexto.veiculoId || ''),
                 String(contexto.sessaoId || ''),
-                String(contexto.tenantId || 'tenant-pmcv'),
+                tenantAtivoJava,
                 url,
                 anon
               );

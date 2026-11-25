@@ -1401,19 +1401,25 @@ export class D1ApiClient {
     const activeStored = localStorage.getItem('frotas360_tenant_ativo_id');
     if (activeStored) return activeStored;
 
-    const userJson = localStorage.getItem('frotas360_user') || localStorage.getItem('frotas360_usuario');
-    if (userJson) {
-      try {
-        const u = JSON.parse(userJson);
-        if (u?.tenant_id) return u.tenant_id;
-      } catch (e) {}
-    }
+    const condutorTenant = localStorage.getItem('frotas360_condutor_tenant_id');
+    if (condutorTenant) return condutorTenant;
+
+    const tenantGeral = localStorage.getItem('frotas360_tenant_id');
+    if (tenantGeral) return tenantGeral;
 
     const condutorJson = localStorage.getItem('condutor_auth');
     if (condutorJson) {
       try {
         const c = JSON.parse(condutorJson);
         if (c?.tenant_id) return c.tenant_id;
+      } catch (e) {}
+    }
+
+    const userJson = localStorage.getItem('frotas360_user') || localStorage.getItem('frotas360_usuario');
+    if (userJson) {
+      try {
+        const u = JSON.parse(userJson);
+        if (u?.tenant_id) return u.tenant_id;
       } catch (e) {}
     }
 
@@ -4819,7 +4825,7 @@ export class D1ApiClient {
         const pontoIdD1 = dados.forcar_historico || `pt-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
         const dadosAny = dados as any;
         const dataHoraReal = dadosAny.data_hora_gps || dadosAny.data_hora || (dadosAny.timestamp ? new Date(dadosAny.timestamp).toISOString().replace('T', ' ').substring(0, 19) : new Date().toISOString().replace('T', ' ').substring(0, 19));
-        const tenantSeguro = dadosAny.tenant_id || tenantId || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-matriz-global';
+        const tenantSeguro = dadosAny.tenant_id || tenantId || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-pmcv';
         const dispositivoSeguro = dadosAny.dispositivo_id || dispositivoId || `disp-obd-${veiculo_id}` || 'disp-pwa-celular';
 
         const sqlHist = `

@@ -224,7 +224,7 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       pontoId,
       ponto.sessao_id || '',
       ponto.veiculo_id || '',
-      ponto.tenant_id || 'tenant-pmcv',
+      ponto.tenant_id || (typeof localStorage !== 'undefined' ? (localStorage.getItem('frotas360_condutor_tenant_id') || localStorage.getItem('frotas360_tenant_ativo_id') || localStorage.getItem('frotas360_tenant_id')) : null) || 'tenant-pmcv',
       ponto.latitude || 0,
       ponto.longitude || 0,
       ponto.velocidade || 0,

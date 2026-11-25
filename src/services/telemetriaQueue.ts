@@ -1,5 +1,5 @@
 import { PontoOfflineFila } from '../types';
-import { gravarLoteTelemetriaSupabase, PontoTelemetriaItem } from './telemetriaService';
+import { gravarLoteTelemetriaSupabase, PontoTelemetriaItem, getTenantAtivoConsistente } from './telemetriaService';
 import { sqliteStorage } from './sqliteStorageService';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
@@ -246,10 +246,11 @@ export class TelemetriaQueueService {
         try {
           const pontosTrajeto = await sqliteStorage.obterPontosTrajetoPendentes(50);
           if (pontosTrajeto && pontosTrajeto.length > 0) {
+            const tenantAtivoFila = getTenantAtivoConsistente();
             const trajetoBatch: PontoTelemetriaItem[] = pontosTrajeto.map(pt => ({
               sessaoId: pt.sessao_id,
               veiculoId: pt.sessao_id, // Identificador de contexto
-              tenantId: 'tenant-pmcv',
+              tenantId: tenantAtivoFila,
               latitude: Number(pt.latitude),
               longitude: Number(pt.longitude),
               velocidade: 0,
@@ -283,10 +284,11 @@ export class TelemetriaQueueService {
         await sqliteStorage.marcarComoSincronizando(ids);
       }
 
+      const tenantAtivoFila = getTenantAtivoConsistente();
       const pontosBatch: PontoTelemetriaItem[] = pendentes.map(p => ({
         sessaoId: p.sessao_id,
         veiculoId: p.veiculo_id,
-        tenantId: p.tenant_id,
+        tenantId: getTenantAtivoConsistente(p.tenant_id || tenantAtivoFila),
         latitude: p.latitude,
         longitude: p.longitude,
         velocidade: p.velocidade,
