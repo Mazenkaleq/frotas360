@@ -3,7 +3,7 @@ import L from 'leaflet';
 import { Veiculo, EventoAlerta } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 import { RouteMatchingService } from '../services/routeMatchingService';
 import { Crosshair, Route, Eye, EyeOff, Navigation2, Compass } from 'lucide-react';
@@ -564,11 +564,11 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
           let sAtiva = null;
           const isDisponivelOuLivre = vAtual?.status_operacional === 'disponivel' && !vAtual?.em_viagem && !vAtual?.motorista_id && !vAtual?.motorista_ativo_id;
           if (!isDisponivelOuLivre) {
-            sAtiva = await d1Api.getSessaoAtivaVeiculo(veiculoSelecionadoId);
+            sAtiva = await supabaseApi.getSessaoAtivaVeiculo(veiculoSelecionadoId);
           }
 
           if (sAtiva && sAtiva.iniciado_em) {
-            historico = await d1Api.getHistoricoPeriodo(
+            historico = await supabaseApi.getHistoricoPeriodo(
               veiculoSelecionadoId,
               sAtiva.iniciado_em,
               sAtiva.finalizado_em || null,
@@ -580,14 +580,14 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
         // 3. Se ainda não encontrou, busca última sessão do dia no D1
         if (!historico || historico.length === 0) {
-          const todasSessoes = await d1Api.getSessoesViatura(veiculoSelecionadoId);
+          const todasSessoes = await supabaseApi.getSessoesViatura(veiculoSelecionadoId);
           const sessaoHoje = (todasSessoes || []).find(s => {
             const dataSessao = (s.iniciado_em || '').slice(0, 10);
             return dataSessao === hoje;
           });
 
           if (sessaoHoje && sessaoHoje.iniciado_em) {
-            historico = await d1Api.getHistoricoPeriodo(
+            historico = await supabaseApi.getHistoricoPeriodo(
               veiculoSelecionadoId,
               sessaoHoje.iniciado_em,
               sessaoHoje.finalizado_em || null,
@@ -599,8 +599,8 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
 
         // 4. Caso ainda assim não haja sessões, busca histórico direto da data de hoje para a viatura
         if (!historico || historico.length === 0) {
-          const tid = vAtual?.tenant_id || d1Api.getTenantAtivoId();
-          historico = await d1Api.getHistorico(veiculoSelecionadoId, tid, 'hoje');
+          const tid = vAtual?.tenant_id || supabaseApi.getTenantAtivoId();
+          historico = await supabaseApi.getHistorico(veiculoSelecionadoId, tid, 'hoje');
         }
 
         if (!historico || historico.length === 0) {

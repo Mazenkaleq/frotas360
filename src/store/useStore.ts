@@ -15,7 +15,7 @@ import {
   DispositivoRastreador,
   TipoFonteRastreamento
 } from '../types';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { gpsTrackerService, getOrCreateDeviceUuid } from '../services/gpsTrackerService';
 import { telemetriaService } from '../services/telemetriaService';
 
@@ -128,25 +128,25 @@ export const useStore = create<AppState>((set, get) => ({
         usuario.email?.toLowerCase() === 'mazenkaleq@gmail.com'
       );
 
-      const todosTenants = await d1Api.getTenants();
+      const todosTenants = await supabaseApi.getTenants();
       const tenantsDisponiveis = isSuper 
         ? todosTenants 
         : todosTenants.filter(t => String(t.id) === String(usuario.tenant_id));
 
       const tenantPadrao = isSuper
-        ? (tenantsDisponiveis[0] || await d1Api.getTenantAtivo())
-        : (tenantsDisponiveis.find(t => String(t.id) === String(usuario.tenant_id)) || tenantsDisponiveis[0] || await d1Api.getTenantAtivo());
+        ? (tenantsDisponiveis[0] || await supabaseApi.getTenantAtivo())
+        : (tenantsDisponiveis.find(t => String(t.id) === String(usuario.tenant_id)) || tenantsDisponiveis[0] || await supabaseApi.getTenantAtivo());
       const tid = String(tenantPadrao?.id || 'tenant-pmcv');
-      const tenantAtual = d1Api.trocarTenant(tid, tenantPadrao);
+      const tenantAtual = supabaseApi.trocarTenant(tid, tenantPadrao);
 
       const [departamentos, perfis, veiculos, alertas, motoristas, dispositivos, usuarios] = await Promise.all([
-        d1Api.getDepartamentos(tid),
-        d1Api.getPerfis(),
-        d1Api.getVeiculos(null, tid),
-        d1Api.getAlertas(tid),
-        d1Api.getMotoristas(tid),
-        d1Api.getDispositivos(tid),
-        d1Api.getUsuarios(tid)
+        supabaseApi.getDepartamentos(tid),
+        supabaseApi.getPerfis(),
+        supabaseApi.getVeiculos(null, tid),
+        supabaseApi.getAlertas(tid),
+        supabaseApi.getMotoristas(tid),
+        supabaseApi.getDispositivos(tid),
+        supabaseApi.getUsuarios(tid)
       ]);
 
       const perfilObj = perfis.find(p =>
@@ -159,7 +159,7 @@ export const useStore = create<AppState>((set, get) => ({
         : (perfilObj?.id || usuario.perfil_id || perfis[0]?.id || 'perfil-super-admin');
       const perfilAtivoObj = perfis.find(p => String(p.id) === String(perfilAtivoId));
       const tidPerfil = perfilAtivoObj?.tenant_id || tid;
-      const permissoesAtivas = await d1Api.getPermissoesPorPerfil(perfilAtivoId, tidPerfil);
+      const permissoesAtivas = await supabaseApi.getPermissoesPorPerfil(perfilAtivoId, tidPerfil);
 
       set({
         usuarioAtual: usuario,
@@ -207,7 +207,7 @@ export const useStore = create<AppState>((set, get) => ({
         try {
           const parsed = JSON.parse(storedUserRaw);
           if (parsed?.email) {
-            const validado = await d1Api.validarSessao(parsed.email);
+            const validado = await supabaseApi.validarSessao(parsed.email);
             if (validado) {
               usuarioLogado = validado;
             } else {
@@ -241,8 +241,8 @@ export const useStore = create<AppState>((set, get) => ({
       );
 
       const [todosTenants, perfis] = await Promise.all([
-        d1Api.getTenants(),
-        d1Api.getPerfis()
+        supabaseApi.getTenants(),
+        supabaseApi.getPerfis()
       ]);
 
       const tenantsDisponiveis = isSuper
@@ -259,28 +259,28 @@ export const useStore = create<AppState>((set, get) => ({
         if (storedActiveTenantId && storedActiveTenantId !== 'tenant-demo-01' && storedActiveTenantId !== 'tenant-master' && tenantsDisponiveis.some(t => String(t.id) === String(storedActiveTenantId))) {
           tenantAtual = tenantsDisponiveis.find(t => String(t.id) === String(storedActiveTenantId))!;
         } else {
-          tenantAtual = tenantsDisponiveis[0] || await d1Api.getTenantAtivo();
+          tenantAtual = tenantsDisponiveis[0] || await supabaseApi.getTenantAtivo();
         }
       } else if (usuarioLogado?.tenant_id) {
-        tenantAtual = tenantsDisponiveis.find(t => String(t.id) === String(usuarioLogado?.tenant_id)) || tenantsDisponiveis[0] || await d1Api.getTenantAtivo();
+        tenantAtual = tenantsDisponiveis.find(t => String(t.id) === String(usuarioLogado?.tenant_id)) || tenantsDisponiveis[0] || await supabaseApi.getTenantAtivo();
       } else {
-        tenantAtual = tenantsDisponiveis[0] || await d1Api.getTenantAtivo();
+        tenantAtual = tenantsDisponiveis[0] || await supabaseApi.getTenantAtivo();
       }
 
       if (!tenantAtual) {
-        tenantAtual = await d1Api.getTenantAtivo();
+        tenantAtual = await supabaseApi.getTenantAtivo();
       }
 
       const tid = String(tenantAtual?.id || 'tenant-pmcv');
-      d1Api.trocarTenant(tid, tenantAtual);
+      supabaseApi.trocarTenant(tid, tenantAtual);
 
       const [departamentos, veiculos, alertas, motoristas, dispositivos, usuarios] = await Promise.all([
-        d1Api.getDepartamentos(tid),
-        d1Api.getVeiculos(null, tid),
-        d1Api.getAlertas(tid),
-        d1Api.getMotoristas(tid),
-        d1Api.getDispositivos(tid),
-        d1Api.getUsuarios(tid)
+        supabaseApi.getDepartamentos(tid),
+        supabaseApi.getVeiculos(null, tid),
+        supabaseApi.getAlertas(tid),
+        supabaseApi.getMotoristas(tid),
+        supabaseApi.getDispositivos(tid),
+        supabaseApi.getUsuarios(tid)
       ]);
 
       const perfilObj = perfis.find(p =>
@@ -294,7 +294,7 @@ export const useStore = create<AppState>((set, get) => ({
 
       const perfilPadraoObj = perfis.find(p => String(p.id) === String(perfilPadrao));
       const tidPerfilPadrao = perfilPadraoObj?.tenant_id || tid;
-      const permissoes = await d1Api.getPermissoesPorPerfil(perfilPadrao, tidPerfilPadrao);
+      const permissoes = await supabaseApi.getPermissoesPorPerfil(perfilPadrao, tidPerfilPadrao);
 
       // Registra callback do rastreador GPS Mobile para atualização em tempo real
       gpsTrackerService.setOnPositionUpdateCallback((ponto: PontoOfflineFila) => {
@@ -329,7 +329,7 @@ export const useStore = create<AppState>((set, get) => ({
   setTenantAtivo: (tenant: Tenant) => {
     const tid = String(tenant.id);
     localStorage.setItem('frotas360_tenant_ativo_id', tid);
-    d1Api.trocarTenant(tid, tenant);
+    supabaseApi.trocarTenant(tid, tenant);
     set({
       tenantAtual: tenant,
       tenantAtivo: tenant,
@@ -342,7 +342,7 @@ export const useStore = create<AppState>((set, get) => ({
     localStorage.setItem('frotas360_tenant_ativo_id', tid);
     const encontrado = get().tenantsDisponiveis.find(t => String(t.id) === tid);
     if (encontrado) {
-      d1Api.trocarTenant(tid, encontrado);
+      supabaseApi.trocarTenant(tid, encontrado);
       set({
         tenantAtual: encontrado,
         tenantAtivo: encontrado,
@@ -358,12 +358,12 @@ export const useStore = create<AppState>((set, get) => ({
     set({ carregandoDados: true });
     try {
       const [departamentos, veiculos, alertas, motoristas, dispositivos, usuarios] = await Promise.all([
-        d1Api.getDepartamentos(tid),
-        d1Api.getVeiculos(null, tid),
-        d1Api.getAlertas(tid),
-        d1Api.getMotoristas(tid),
-        d1Api.getDispositivos(tid),
-        d1Api.getUsuarios(tid)
+        supabaseApi.getDepartamentos(tid),
+        supabaseApi.getVeiculos(null, tid),
+        supabaseApi.getAlertas(tid),
+        supabaseApi.getMotoristas(tid),
+        supabaseApi.getDispositivos(tid),
+        supabaseApi.getUsuarios(tid)
       ]);
 
       set({
@@ -399,7 +399,7 @@ export const useStore = create<AppState>((set, get) => ({
 
     const tid = String(tenantId);
     const encontrado = tenantsDisponiveis.find(t => String(t.id) === tid);
-    const tenantObj = encontrado || d1Api.trocarTenant(tid);
+    const tenantObj = encontrado || supabaseApi.trocarTenant(tid);
     get().setTenantAtivo(tenantObj);
     await get().recarregarDadosDoTenant(tid);
   },
@@ -408,7 +408,7 @@ export const useStore = create<AppState>((set, get) => ({
     set({ departamentoSelecionadoId: departamentoId, carregandoDados: true });
     try {
       const tid = get().tenantAtivoId || get().tenantAtual?.id;
-      const veiculos = await d1Api.getVeiculos(departamentoId, tid);
+      const veiculos = await supabaseApi.getVeiculos(departamentoId, tid);
       set({
         veiculos: veiculos || [],
         veiculoSelecionadoId: veiculos?.[0]?.id || null,
@@ -439,7 +439,7 @@ export const useStore = create<AppState>((set, get) => ({
       const { perfis, tenantAtivoId } = get();
       const perfilObj = (perfis || []).find(p => String(p?.id) === String(perfilId));
       const tid = perfilObj?.tenant_id || tenantAtivoId;
-      const permissoes = await d1Api.getPermissoesPorPerfil(perfilId, tid);
+      const permissoes = await supabaseApi.getPermissoesPorPerfil(perfilId, tid);
       set({ permissoesAtivas: permissoes, carregandoPermissoes: false });
     } catch (err) {
       console.error('[useStore] Erro ao carregar permissões do perfil:', err);
@@ -451,7 +451,7 @@ export const useStore = create<AppState>((set, get) => ({
     const { perfilAtivoId, perfis, tenantAtivoId } = get();
     const perfilObj = (perfis || []).find(p => String(p?.id) === String(perfilAtivoId));
     const tid = perfilObj?.tenant_id || tenantAtivoId;
-    const permissoes = await d1Api.getPermissoesPorPerfil(perfilAtivoId, tid);
+    const permissoes = await supabaseApi.getPermissoesPorPerfil(perfilAtivoId, tid);
     set({ permissoesAtivas: permissoes });
   },
 
@@ -477,10 +477,10 @@ export const useStore = create<AppState>((set, get) => ({
 
   reconhecerAlerta: async (alertaId: string | number) => {
     const usuarioNome = get().usuarioAtual?.nome || 'Mazen Adib Nafi (Superadmin)';
-    const ok = await d1Api.reconhecerAlerta(alertaId, usuarioNome);
+    const ok = await supabaseApi.reconhecerAlerta(alertaId, usuarioNome);
     if (ok) {
       const tid = get().tenantAtivoId || get().tenantAtual?.id;
-      const alertas = await d1Api.getAlertas(tid);
+      const alertas = await supabaseApi.getAlertas(tid);
       set({ alertas });
     }
     return ok;
@@ -512,7 +512,7 @@ export const useStore = create<AppState>((set, get) => ({
       }
 
       // 2. Persiste estado de assunção da viatura no D1/local
-      await d1Api.assumirViatura(veiculoId, mId, mNome, deviceUuid);
+      await supabaseApi.assumirViatura(veiculoId, mId, mNome, deviceUuid);
 
       // 3. Atualiza estado em memória
       const novosVeiculos = get().veiculos.map(v => {
@@ -548,7 +548,7 @@ export const useStore = create<AppState>((set, get) => ({
   finalizarTurno: async (veiculoId) => {
     try {
       gpsTrackerService.stopTracking();
-      await d1Api.finalizarTurno(veiculoId);
+      await supabaseApi.finalizarTurno(veiculoId);
 
       const novosVeiculos = get().veiculos.map(v => {
         if (String(v.id) === String(veiculoId)) {
@@ -580,9 +580,9 @@ export const useStore = create<AppState>((set, get) => ({
 
   salvarVeiculo: async (veiculo: Veiculo) => {
     const tid = String(get().tenantAtivoId || get().tenantAtual?.id || '');
-    await d1Api.salvarVeiculo({ ...veiculo, tenant_id: tid });
+    await supabaseApi.salvarVeiculo({ ...veiculo, tenant_id: tid });
     const { departamentoSelecionadoId } = get();
-    const veiculos = await d1Api.getVeiculos(departamentoSelecionadoId, tid);
+    const veiculos = await supabaseApi.getVeiculos(departamentoSelecionadoId, tid);
     set({ veiculos: veiculos || [] });
   },
 
@@ -595,10 +595,10 @@ export const useStore = create<AppState>((set, get) => ({
         veiculoSelecionadoId: String(veiculoSelecionadoId) === String(id) ? null : veiculoSelecionadoId
       });
 
-      await d1Api.excluirVeiculo(id);
+      await supabaseApi.excluirVeiculo(id);
       const { departamentoSelecionadoId, tenantAtivoId, tenantAtual } = get();
       const tid = tenantAtivoId || tenantAtual?.id;
-      const veiculosAtualizados = await d1Api.getVeiculos(departamentoSelecionadoId, tid);
+      const veiculosAtualizados = await supabaseApi.getVeiculos(departamentoSelecionadoId, tid);
       set({ 
         veiculos: veiculosAtualizados || []
       });
@@ -611,9 +611,9 @@ export const useStore = create<AppState>((set, get) => ({
 
   excluirDepartamento: async (id: string | number) => {
     try {
-      await d1Api.excluirDepartamento(id);
+      await supabaseApi.excluirDepartamento(id);
       const tid = get().tenantAtivoId || get().tenantAtual?.id;
-      const departamentos = await d1Api.getDepartamentos(tid);
+      const departamentos = await supabaseApi.getDepartamentos(tid);
       set({ departamentos: departamentos || [] });
       return true;
     } catch (e) {
@@ -624,9 +624,9 @@ export const useStore = create<AppState>((set, get) => ({
 
   excluirMotorista: async (id: string | number) => {
     try {
-      await d1Api.excluirMotorista(id);
+      await supabaseApi.excluirMotorista(id);
       const tid = get().tenantAtivoId || get().tenantAtual?.id;
-      const motoristas = await d1Api.getMotoristas(tid);
+      const motoristas = await supabaseApi.getMotoristas(tid);
       set({ 
         motoristas: (motoristas || []).filter(m => String(m.id) !== String(id)) 
       });
@@ -639,14 +639,14 @@ export const useStore = create<AppState>((set, get) => ({
 
   recarregarDepartamentos: async () => {
     const tid = get().tenantAtivoId || get().tenantAtual?.id;
-    const departamentos = await d1Api.getDepartamentos(tid);
+    const departamentos = await supabaseApi.getDepartamentos(tid);
     set({ departamentos: departamentos || [] });
   },
 
   recarregarVeiculos: async () => {
     const { departamentoSelecionadoId, tenantAtivoId, tenantAtual } = get();
     const tid = tenantAtivoId || tenantAtual?.id;
-    const veiculos = await d1Api.getVeiculos(departamentoSelecionadoId, tid);
+    const veiculos = await supabaseApi.getVeiculos(departamentoSelecionadoId, tid);
     set({ veiculos: veiculos || [] });
   },
 
@@ -725,7 +725,7 @@ export const useStore = create<AppState>((set, get) => ({
 
   recarregarTenants: async () => {
     try {
-      const tenantsDisponiveis = await d1Api.getTenants();
+      const tenantsDisponiveis = await supabaseApi.getTenants();
       set({ tenantsDisponiveis });
     } catch (e) {
       console.warn('[useStore] Erro ao recarregar tenants:', e);
@@ -733,8 +733,8 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   editarTenant: async (id: string | number, dados: any) => {
-    const atualizado = await d1Api.editarTenant(id, dados);
-    const tenantsDisponiveis = await d1Api.getTenants();
+    const atualizado = await supabaseApi.editarTenant(id, dados);
+    const tenantsDisponiveis = await supabaseApi.getTenants();
     const state = get();
     const tenantAtual = String(state.tenantAtual?.id) === String(id) ? atualizado : state.tenantAtual;
     set({ tenantsDisponiveis, tenantAtual });
@@ -742,9 +742,9 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   excluirTenant: async (id: string | number) => {
-    const res = await d1Api.excluirTenant(id);
+    const res = await supabaseApi.excluirTenant(id);
     if (res) {
-      const tenantsDisponiveis = await d1Api.getTenants();
+      const tenantsDisponiveis = await supabaseApi.getTenants();
       const state = get();
       let tenantAtual = state.tenantAtual;
       if (String(tenantAtual?.id) === String(id)) {
@@ -758,24 +758,24 @@ export const useStore = create<AppState>((set, get) => ({
 
   salvarUsuario: async (dados: any) => {
     const tid = dados.tenant_id || get().tenantAtivoId || get().tenantAtual?.id;
-    const novo = await d1Api.salvarUsuario({ ...dados, tenant_id: tid });
-    const usuarios = await d1Api.getUsuarios(tid);
+    const novo = await supabaseApi.salvarUsuario({ ...dados, tenant_id: tid });
+    const usuarios = await supabaseApi.getUsuarios(tid);
     set({ usuarios });
     return novo;
   },
 
   editarUsuario: async (id: string | number, dados: any) => {
-    const ok = await d1Api.editarUsuario(id, dados);
+    const ok = await supabaseApi.editarUsuario(id, dados);
     const tid = get().tenantAtivoId || get().tenantAtual?.id;
-    const usuarios = await d1Api.getUsuarios(tid);
+    const usuarios = await supabaseApi.getUsuarios(tid);
     set({ usuarios });
     return ok;
   },
 
   excluirUsuario: async (id: string | number) => {
-    const ok = await d1Api.excluirUsuario(id);
+    const ok = await supabaseApi.excluirUsuario(id);
     const tid = get().tenantAtivoId || get().tenantAtual?.id;
-    const usuarios = await d1Api.getUsuarios(tid);
+    const usuarios = await supabaseApi.getUsuarios(tid);
     set({ usuarios });
     return ok;
   },
@@ -783,21 +783,21 @@ export const useStore = create<AppState>((set, get) => ({
   carregarUsuarios: async (tenantId?: string | number) => {
     const tid = tenantId || get().tenantAtivoId || get().tenantAtual?.id;
     if (tid) {
-      const usuarios = await d1Api.getUsuarios(tid);
+      const usuarios = await supabaseApi.getUsuarios(tid);
       set({ usuarios });
     }
   },
 
   carregarPerfis: async (tenantId?: string | number) => {
     const tid = tenantId || get().tenantAtivoId || get().tenantAtual?.id;
-    const perfis = await d1Api.getPerfis(tid);
+    const perfis = await supabaseApi.getPerfis(tid);
     set({ perfis: perfis || [] });
   },
 
   criarPerfil: async (nome_perfil: string, descricao: string) => {
     const tid = get().tenantAtivoId || get().tenantAtual?.id;
-    const novo = await d1Api.criarPerfil(nome_perfil, descricao, tid);
-    const perfis = await d1Api.getPerfis(tid);
+    const novo = await supabaseApi.criarPerfil(nome_perfil, descricao, tid);
+    const perfis = await supabaseApi.getPerfis(tid);
     set({ perfis: perfis || [] });
     return novo;
   }

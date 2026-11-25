@@ -3,7 +3,7 @@
  * Rastreio contínuo por satélite mobile (watchPosition) e comunicação direta com Cloudflare D1
  */
 
-import { d1Api, enviarPosicaoReal } from './d1Api';
+import { supabaseApi, enviarPosicaoReal } from './supabaseApi';
 import { gpsTrackerService, TrackerState, StartTrackingOptions } from './gpsTrackerService';
 
 export { gpsTrackerService, enviarPosicaoReal };

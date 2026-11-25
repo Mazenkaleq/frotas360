@@ -25,7 +25,7 @@ import { useStore } from '../store/useStore';
 import { safeSplit } from '../services/routeMatchingService';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { ClusterAnalogico } from './telemetria/ClusterAnalogico';
 
 interface CardViaturaProps {
@@ -207,7 +207,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
 
     try {
       setLiberandoForcado(true);
-      await d1Api.liberarViaturaForcadaAdmin(veiculo.id, `Liberação forçada pelo CCO por ${usuarioAtual?.nome || 'Admin'}`);
+      await supabaseApi.liberarViaturaForcadaAdmin(veiculo.id, `Liberação forçada pelo CCO por ${usuarioAtual?.nome || 'Admin'}`);
       
       // Atualiza o estado local do veículo
       if (setVeiculos && veiculos) {

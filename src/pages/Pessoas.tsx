@@ -24,7 +24,7 @@ import {
   Upload
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 import { Motorista, Usuario, UnidadeDepartamento } from '../types';
 import { CadastrarUsuarioModal } from '../components/CadastrarUsuarioModal';
@@ -96,8 +96,8 @@ export const Pessoas: React.FC = () => {
         return;
       }
       const [mots, deps] = await Promise.all([
-        d1Api.getMotoristas(targetTid),
-        d1Api.getDepartamentos(targetTid),
+        supabaseApi.getMotoristas(targetTid),
+        supabaseApi.getDepartamentos(targetTid),
         carregarUsuarios(targetTid)
       ]);
       setMotoristas(mots || []);
@@ -159,7 +159,7 @@ export const Pessoas: React.FC = () => {
       setSalvando(true);
 
       if (motEditando) {
-        await d1Api.editarMotorista(motEditando.id, {
+        await supabaseApi.editarMotorista(motEditando.id, {
           nome: motNome.trim(),
           cpf: motCpf.trim(),
           cnh_numero: motCnhNumero.trim() || '00000000000',
@@ -176,7 +176,7 @@ export const Pessoas: React.FC = () => {
           setErro('Erro de isolamento: Nenhuma entidade selecionada.');
           return;
         }
-        const novo = await d1Api.salvarMotorista({
+        const novo = await supabaseApi.salvarMotorista({
           tenant_id: targetTid,
           departamento_id: motDepartamentoId || null,
           nome: motNome.trim(),

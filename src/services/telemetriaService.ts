@@ -1,6 +1,6 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { dbRouter } from './fleetDatabaseRouter';
-import { d1Api } from './d1Api';
+import { supabaseApi } from './supabaseApi';
 
 /**
  * Helper centralizado para resolver o tenant_id ativo de forma consistente em todo o ciclo de vida
@@ -38,7 +38,7 @@ export function getTenantAtivoConsistente(tenantIdInformado?: string | number | 
   }
 
   try {
-    const apiTenant = d1Api.getTenantAtivoId();
+    const apiTenant = supabaseApi.getTenantAtivoId();
     if (apiTenant && String(apiTenant).trim() !== '') return String(apiTenant);
   } catch (e) {}
 
@@ -783,7 +783,7 @@ export async function encerrarSessaoCompleta(
   const d1Action = async () => {
     try {
       if (sessaoId) {
-        await d1Api.encerrarSessaoViatura(sessaoId, {
+        await supabaseApi.encerrarSessaoViatura(sessaoId, {
           status: 'finalizado',
           distancia_final_m: distM,
           distancia_km: distKm,
@@ -792,7 +792,7 @@ export async function encerrarSessaoCompleta(
           ...(dadosExtras || {})
         });
       }
-      await d1Api.atualizarStatusVeiculo(veiculoId, {
+      await supabaseApi.atualizarStatusVeiculo(veiculoId, {
         status_operacional: 'disponivel',
         motorista_id: null,
         ultima_ignicao: 0,

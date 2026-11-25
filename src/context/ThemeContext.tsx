@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { ParametrizacaoSistema } from '../types';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { SEED_PARAMETRIZACAO } from '../data/seedData';
 
 interface ThemeContextType {
@@ -81,7 +81,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     async function carregarTema() {
       try {
-        const dados = await d1Api.getParametrizacao();
+        const dados = await supabaseApi.getParametrizacao();
         if (dados) {
           setParametrizacao(dados);
           aplicarVariaveisCSS(dados);
@@ -100,7 +100,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const salvarParametros = async (novos: Partial<ParametrizacaoSistema>): Promise<boolean> => {
     try {
-      const atualizado = await d1Api.salvarParametrizacao(novos);
+      const atualizado = await supabaseApi.salvarParametrizacao(novos);
       setParametrizacao(atualizado);
       aplicarVariaveisCSS(atualizado);
       if (typeof atualizado.modo_silencioso_ativo === 'boolean') {
@@ -114,7 +114,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const resetarParametros = async () => {
-    const padrao = await d1Api.salvarParametrizacao(SEED_PARAMETRIZACAO);
+    const padrao = await supabaseApi.salvarParametrizacao(SEED_PARAMETRIZACAO);
     setParametrizacao(padrao);
     aplicarVariaveisCSS(padrao);
   };

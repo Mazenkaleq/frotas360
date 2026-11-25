@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { usePermission } from '../hooks/usePermission';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { DispositivoRastreador } from '../types';
 
 export const Dispositivos: React.FC = () => {
@@ -36,7 +36,7 @@ export const Dispositivos: React.FC = () => {
       setCarregando(true);
       setErro(null);
       // Se for superadmin e não houver targetTid específico ou for visualização geral, carrega de todos ou do tenant selecionado
-      const lista = await d1Api.getDispositivos(targetTid || undefined);
+      const lista = await supabaseApi.getDispositivos(targetTid || undefined);
       setDispositivos(lista || []);
     } catch (e: any) {
       console.error('Erro ao carregar rastreadores:', e);
@@ -54,7 +54,7 @@ export const Dispositivos: React.FC = () => {
     if (!dispExcluindo) return;
     try {
       setExcluindo(true);
-      await d1Api.excluirDispositivo(dispExcluindo.id);
+      await supabaseApi.excluirDispositivo(dispExcluindo.id);
       await carregarDispositivos();
       setMensagem(`Rastreador IMEI ${dispExcluindo.imei} excluído com sucesso!`);
       setDispExcluindo(null);

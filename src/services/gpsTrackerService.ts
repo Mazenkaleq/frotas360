@@ -1,5 +1,5 @@
 import { PontoOfflineFila, TipoFonteRastreamento } from '../types';
-import { d1Api } from './d1Api';
+import { supabaseApi } from './supabaseApi';
 import { obdBluetoothService } from './obdBluetoothService';
 import { telemetriaService, filtrarPontoValido, calcularHaversineMetros } from './telemetriaService';
 import { telemetriaQueue } from './telemetriaQueue';
@@ -626,7 +626,7 @@ class GpsTrackerService {
       const lote = this.queue.slice(0, 50);
       const loteIds = Array.from(new Set(lote.map(p => p.id)));
 
-      const sucesso = await d1Api.salvarLotePosicoes(lote);
+      const sucesso = await supabaseApi.salvarLotePosicoes(lote);
 
       if (sucesso) {
         const idSet = new Set(loteIds);

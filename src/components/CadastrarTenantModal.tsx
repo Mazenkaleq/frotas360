@@ -11,7 +11,7 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { Tenant, TipoContaTenant } from '../types';
 
 interface CadastrarTenantModalProps {
@@ -59,7 +59,7 @@ export const CadastrarTenantModal: React.FC<CadastrarTenantModalProps> = ({
 
     try {
       setSalvando(true);
-      const novo = await d1Api.criarTenant({
+      const novo = await supabaseApi.criarTenant({
         nome: nomePrincipal,
         razao_social: (razaoSocial || nomePrincipal).trim(),
         nome_fantasia: (nomeFantasia || nomePrincipal).trim(),

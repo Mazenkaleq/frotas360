@@ -16,7 +16,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { gpsTrackerService } from '../services/gpsTrackerService';
 import { compressImage } from '../utils/imageCompressor';
 import { 
@@ -140,8 +140,8 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
       async function carregarAuxiliares() {
         if (!targetTid) return;
         const [deps, mots] = await Promise.all([
-          d1Api.getDepartamentos(targetTid),
-          d1Api.getMotoristas(targetTid)
+          supabaseApi.getDepartamentos(targetTid),
+          supabaseApi.getMotoristas(targetTid)
         ]);
         setDepartamentos(deps || []);
         setMotoristas(mots || []);
@@ -229,7 +229,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
       } : undefined;
 
       if (veiculoParaEditar) {
-        await d1Api.editarVeiculo(veiculoParaEditar.id, veiculoPayload, dispositivoPayload);
+        await supabaseApi.editarVeiculo(veiculoParaEditar.id, veiculoPayload, dispositivoPayload);
         await inicializar();
         setSucesso("Viatura atualizada com sucesso!");
         if (onSuccess) {
@@ -241,7 +241,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         return;
       }
 
-      const resultado = await d1Api.cadastrarVeiculoComRastreador(veiculoPayload, dispositivoPayload);
+      const resultado = await supabaseApi.cadastrarVeiculoComRastreador(veiculoPayload, dispositivoPayload);
       await inicializar();
 
       const tipoNome = tipoFonte === 'celular' 

@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { MODULOS_SISTEMA, ModuloChave, PerfilPermissaoModulo } from '../types';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { usePermission } from '../hooks/usePermission';
 
 // Mapeamento de ícones por módulo
@@ -113,10 +113,10 @@ export const MatrizRBAC: React.FC = () => {
       }
 
       // Consulta no Cloudflare D1 com fallback de tenant caso seja perfil herdado
-      let permissoes = await d1Api.getPermissoesPorPerfil(perfilIdAlvo, tenantIdAlvo);
+      let permissoes = await supabaseApi.getPermissoesPorPerfil(perfilIdAlvo, tenantIdAlvo);
       if ((!permissoes || permissoes.length === 0) && tenantIdAlvo !== 'tenant-matriz-global') {
         // Tenta buscar no escopo global caso não haja registros no tenant local
-        permissoes = await d1Api.getPermissoesPorPerfil(perfilIdAlvo, 'tenant-matriz-global');
+        permissoes = await supabaseApi.getPermissoesPorPerfil(perfilIdAlvo, 'tenant-matriz-global');
       }
 
       const ALIAS_MAP: Record<string, string[]> = {
@@ -223,7 +223,7 @@ export const MatrizRBAC: React.FC = () => {
         perfil_id: perfilIdAlvo
       }));
 
-      await d1Api.salvarPermissoesBatch(matrizComIds, tenantIdAlvo, perfilIdAlvo);
+      await supabaseApi.salvarPermissoesBatch(matrizComIds, tenantIdAlvo, perfilIdAlvo);
       
       // Se estiver editando o perfil ativo no sistema, recarrega o store para refletir na hora
       if (String(perfilSelecionado) === String(perfilAtivoId)) {
@@ -255,7 +255,7 @@ export const MatrizRBAC: React.FC = () => {
 
     try {
       setSalvandoModal(true);
-      const criado = await d1Api.criarPerfil(nomeTrim, novaDescricaoPerfil.trim(), tenantAtivoId);
+      const criado = await supabaseApi.criarPerfil(nomeTrim, novaDescricaoPerfil.trim(), tenantAtivoId);
       if (carregarPerfis) {
         await carregarPerfis(tenantAtivoId);
       }
@@ -409,7 +409,7 @@ export const MatrizRBAC: React.FC = () => {
                 const atual = localStorage.getItem('frotas360_modo_silencioso') === 'true';
                 const novo = !atual;
                 localStorage.setItem('frotas360_modo_silencioso', String(novo));
-                await d1Api.salvarParametrizacao({ modo_silencioso_ativo: novo });
+                await supabaseApi.salvarParametrizacao({ modo_silencioso_ativo: novo });
                 setMensagemSucesso(`Modo silencioso em background ${novo ? 'ATIVADO' : 'DESATIVADO (SEGURO)'} pelo Super Administrador!`);
                 setTimeout(() => setMensagemSucesso(null), 4000);
               }}

@@ -36,7 +36,7 @@ import { useStore } from '../store/useStore';
 import { MapaCCO } from '../components/MapaCCO';
 import { CardViatura } from '../components/CardViatura';
 import { CadastrarVeiculoModal } from '../components/CadastrarVeiculoModal';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { Veiculo, EventoAlerta, STATUS_ROTULOS } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { gpsTrackerService, TrackerState } from '../services/gpsTrackerService';
@@ -162,8 +162,8 @@ export const Dashboard: React.FC = () => {
       try {
         const tid = targetTid;
         const [veiculosBanco, sessoesAtivas] = await Promise.all([
-          d1Api.getVeiculos(departamentoSelecionadoId, tid),
-          d1Api.getSessoesAtivas(tid)
+          supabaseApi.getVeiculos(departamentoSelecionadoId, tid),
+          supabaseApi.getSessoesAtivas(tid)
         ]);
 
         if (!ativo || !veiculosBanco) return;

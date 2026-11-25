@@ -1020,19 +1020,19 @@ const localDb = new LocalCacheDatabase();
 /**
  * Cliente de Acesso a Dados (Supabase Nativo e Cache Local Resiliente)
  */
-export class D1ApiClient {
-  private static instance: D1ApiClient;
+export class SupabaseApiClient {
+  private static instance: SupabaseApiClient;
   private isConfigured: boolean;
 
   private constructor() {
     this.isConfigured = Boolean(isSupabaseConfigured && supabase);
   }
 
-  public static getInstance(): D1ApiClient {
-    if (!D1ApiClient.instance) {
-      D1ApiClient.instance = new D1ApiClient();
+  public static getInstance(): SupabaseApiClient {
+    if (!SupabaseApiClient.instance) {
+      SupabaseApiClient.instance = new SupabaseApiClient();
     }
-    return D1ApiClient.instance;
+    return SupabaseApiClient.instance;
   }
 
   public isUsingCloudflare(): boolean {
@@ -1243,7 +1243,7 @@ export class D1ApiClient {
     try {
       return await this.fetchTenants();
     } catch (e) {
-      console.warn('[D1 API] Fallback para lista em cache após falha no D1:', e);
+      console.warn('[D1 API] Fallback para lista em cache após falha no Supabase/Cache:', e);
       return localDb.getTenantsList();
     }
   }
@@ -1500,7 +1500,7 @@ export class D1ApiClient {
             return veics;
           }
         } catch (e) {
-          console.warn('[D1ApiClient] Falha ao carregar veículos do D1:', e);
+          console.warn('[SupabaseApiClient] Falha ao carregar veículos do Supabase/Cache:', e);
         }
       }
       return localDb.getVeiculos(departamentoId, tid);
@@ -2072,7 +2072,7 @@ export class D1ApiClient {
         `;
         await this.executeD1Http(sql, [motoristaId, veiculoId]);
       } catch (err) {
-        console.warn('[D1ApiClient] Falha ao registrar início de turno no D1:', err);
+        console.warn('[SupabaseApiClient] Falha ao registrar início de turno no Supabase/Cache:', err);
       }
     }
     return true;
@@ -2151,7 +2151,7 @@ export class D1ApiClient {
           await this.executeD1Http(sql, params);
           return true;
         } catch (err) {
-          console.warn('[D1ApiClient] Falha ao atualizarStatusVeiculo no D1:', err);
+          console.warn('[SupabaseApiClient] Falha ao atualizarStatusVeiculo no Supabase/Cache:', err);
           return false;
         }
       };
@@ -2218,7 +2218,7 @@ export class D1ApiClient {
         `;
         await this.executeD1Http(sql, [String(veiculoId)]);
       } catch (err) {
-        console.warn('[D1ApiClient] Falha ao registrar término de turno no D1:', err);
+        console.warn('[SupabaseApiClient] Falha ao registrar término de turno no Supabase/Cache:', err);
       }
     }
     return true;
@@ -2235,7 +2235,7 @@ export class D1ApiClient {
           return res.results || [];
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao carregar alertas do D1:', e);
+        console.warn('[SupabaseApiClient] Falha ao carregar alertas do Supabase/Cache:', e);
       }
     }
     return localDb.getAlertas(tid);
@@ -2251,7 +2251,7 @@ export class D1ApiClient {
           [usuarioNome, now, alertaId]
         );
       } catch (err) {
-        console.warn('Erro ao reconhecer alerta no D1:', err);
+        console.warn('Erro ao reconhecer alerta no Supabase/Cache:', err);
       }
     }
     return ok;
@@ -2262,7 +2262,7 @@ export class D1ApiClient {
       try {
         const perfis = await this.query<PerfilAcesso>('SELECT * FROM perfis_acesso WHERE ativo = 1 ORDER BY nome_perfil ASC');
         if (perfis && perfis.length > 0) {
-          // Atualiza o cache local com os registros reais do D1
+          // Atualiza o cache local com os registros reais do Supabase/Cache
           perfis.forEach(p => {
             localDb.criarPerfil({
               id: String(p.id),
@@ -2277,7 +2277,7 @@ export class D1ApiClient {
           return perfis;
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao consultar perfis do D1:', e);
+        console.warn('[SupabaseApiClient] Falha ao consultar perfis do Supabase/Cache:', e);
       }
     }
     return localDb.getPerfis();
@@ -2342,7 +2342,7 @@ export class D1ApiClient {
 
       const resPerms = await this.executeD1Http(sqlPerms, paramsPerms);
       if (!resPerms.success) {
-        console.warn('[D1ApiClient] Falha ao criar permissões iniciais no D1:', resPerms.error);
+        console.warn('[SupabaseApiClient] Falha ao criar permissões iniciais no Supabase/Cache:', resPerms.error);
       }
     }
 
@@ -2407,7 +2407,7 @@ export class D1ApiClient {
           return mapped;
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao consultar permissões do D1:', e);
+        console.warn('[SupabaseApiClient] Falha ao consultar permissões do Supabase/Cache:', e);
       }
     }
 
@@ -2470,7 +2470,7 @@ export class D1ApiClient {
 
         const res = await this.executeD1Http(sql, params);
         if (!res.success) {
-          console.error('[D1 API] Erro ao sincronizar lote de permissões no D1:', res.error);
+          console.error('[D1 API] Erro ao sincronizar lote de permissões no Supabase/Cache:', res.error);
           throw new Error(`Cloudflare D1: ${res.error}`);
         }
       } catch (err: any) {
@@ -2629,7 +2629,7 @@ export class D1ApiClient {
             }));
           }
         } catch (e) {
-          console.warn('[D1ApiClient] Falha ao carregar motoristas do D1:', e);
+          console.warn('[SupabaseApiClient] Falha ao carregar motoristas do Supabase/Cache:', e);
         }
       }
       return localDb.getMotoristas(tid);
@@ -2799,7 +2799,7 @@ export class D1ApiClient {
           };
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao buscar motorista por token no D1:', e);
+        console.warn('[SupabaseApiClient] Falha ao buscar motorista por token no Supabase/Cache:', e);
       }
     }
     return localDb.buscarMotoristaPorToken(t);
@@ -2862,7 +2862,7 @@ export class D1ApiClient {
           await this.executeD1Http(sqlSessao, [JSON.stringify({ motivo_encerramento: motivo }), String(veiculoId)]);
           await this.executeD1Http(sqlVeiculo, [String(veiculoId)]);
         } catch (err) {
-          console.warn('[D1ApiClient] Erro na liberação forçada admin D1:', err);
+          console.warn('[SupabaseApiClient] Erro na liberação forçada admin D1:', err);
         }
       }
     };
@@ -2980,7 +2980,7 @@ export class D1ApiClient {
             dadosFinais.veiculo_id ? String(dadosFinais.veiculo_id) : (encerrado?.veiculo_id ? String(encerrado.veiculo_id) : null)
           ]);
         } catch (e) {
-          console.warn('[D1ApiClient] Falha ao encerrar sessão de viatura no D1:', e);
+          console.warn('[SupabaseApiClient] Falha ao encerrar sessão de viatura no Supabase/Cache:', e);
         }
       }
       return encerrado;
@@ -3050,7 +3050,7 @@ export class D1ApiClient {
           return res.results[0];
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao buscar sessão ativa no D1:', e);
+        console.warn('[SupabaseApiClient] Falha ao buscar sessão ativa no Supabase/Cache:', e);
       }
     }
     return localDb.getSessaoAtivaMotorista(motoristaId);
@@ -3094,7 +3094,7 @@ export class D1ApiClient {
           return res.results[0];
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao buscar sessão ativa da viatura no D1:', e);
+        console.warn('[SupabaseApiClient] Falha ao buscar sessão ativa da viatura no Supabase/Cache:', e);
       }
     }
     const sessaoLocal = localDb.getSessaoAtivaVeiculo(veiculoId);
@@ -3135,7 +3135,7 @@ export class D1ApiClient {
           return res.results;
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao buscar sessões no D1:', e);
+        console.warn('[SupabaseApiClient] Falha ao buscar sessões no Supabase/Cache:', e);
       }
     }
     return localDb.getSessoesViatura(veiculoId, motoristaId);
@@ -3212,7 +3212,7 @@ export class D1ApiClient {
           })) as RelatorioSessao[];
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao buscar relatório de sessões no D1:', e);
+        console.warn('[SupabaseApiClient] Falha ao buscar relatório de sessões no Supabase/Cache:', e);
       }
     }
     return localDb.getSessoesViatura(veiculoId && veiculoId !== 'todos' ? veiculoId : undefined, motoristaId && motoristaId !== 'todos' ? motoristaId : undefined).slice(0, limite) as RelatorioSessao[];
@@ -3256,7 +3256,7 @@ export class D1ApiClient {
           return res.results;
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao buscar sessões ativas no D1:', e);
+        console.warn('[SupabaseApiClient] Falha ao buscar sessões ativas no Supabase/Cache:', e);
       }
     }
     const locais = localDb.getSessoesViatura().filter(s => (s.status === 'ativo' || (s as any).status_sessao === 'em_andamento') && (!tid || String(s.tenant_id) === String(tid)));
@@ -3292,7 +3292,7 @@ export class D1ApiClient {
           await this.executeD1Http(sql, [latitude, longitude, velocidade, rumo, veiculoId]);
           return true;
         } catch (e) {
-          console.warn('[D1ApiClient] Falha ao atualizar localização do veículo no D1:', e);
+          console.warn('[SupabaseApiClient] Falha ao atualizar localização do veículo no Supabase/Cache:', e);
           return false;
         }
       };
@@ -3397,10 +3397,10 @@ export class D1ApiClient {
           .delete()
           .eq('id', String(id));
         if (sbError) {
-          console.warn('[D1ApiClient] Aviso ao excluir motorista do Supabase:', sbError);
+          console.warn('[SupabaseApiClient] Aviso ao excluir motorista do Supabase:', sbError);
         }
       } catch (err) {
-        console.warn('[D1ApiClient] Erro de rede ao excluir motorista do Supabase:', err);
+        console.warn('[SupabaseApiClient] Erro de rede ao excluir motorista do Supabase:', err);
       }
     }
 
@@ -3410,7 +3410,7 @@ export class D1ApiClient {
         const sql = `DELETE FROM motoristas WHERE id = ?;`;
         await this.executeD1Http(sql, [id]);
       } catch (d1Err) {
-        console.warn('[D1ApiClient] Falha não-bloqueante no D1 para exclusão de motorista:', d1Err);
+        console.warn('[SupabaseApiClient] Falha não-bloqueante no Supabase/Cache para exclusão de motorista:', d1Err);
       }
     }
 
@@ -3429,7 +3429,7 @@ export class D1ApiClient {
         return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
       }
     } catch (e) {
-      console.warn('[D1ApiClient] Falha ao computar SHA-256:', e);
+      console.warn('[SupabaseApiClient] Falha ao computar SHA-256:', e);
     }
     return senha;
   }
@@ -3469,7 +3469,7 @@ export class D1ApiClient {
           return usrs;
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao buscar usuarios no D1:', e);
+        console.warn('[SupabaseApiClient] Falha ao buscar usuarios no Supabase/Cache:', e);
       }
     }
     return localDb.getUsuarios(tid);
@@ -4039,7 +4039,7 @@ export class D1ApiClient {
           return disps;
         }
       } catch (e) {
-        console.warn('[D1ApiClient] Falha ao carregar dispositivos do D1:', e);
+        console.warn('[SupabaseApiClient] Falha ao carregar dispositivos do Supabase/Cache:', e);
       }
     }
 
@@ -4151,7 +4151,7 @@ export class D1ApiClient {
           }));
         }
       } catch (e) {
-        console.warn('Falha ao buscar histórico no D1:', e);
+        console.warn('Falha ao buscar histórico no Supabase/Cache:', e);
       }
     }
     return localDb.getHistorico(veiculoId, tid);
@@ -4211,7 +4211,7 @@ export class D1ApiClient {
           }));
         }
       } catch (e) {
-        console.warn('Falha ao buscar histórico por período no D1:', e);
+        console.warn('Falha ao buscar histórico por período no Supabase/Cache:', e);
       }
     }
     const t1 = new Date(inicio).getTime();
@@ -4712,7 +4712,7 @@ export class D1ApiClient {
         ]);
         return !!res;
       } catch (err) {
-        console.warn('[D1 API] Erro ao gravar posição em tempo real no D1:', err);
+        console.warn('[D1 API] Erro ao gravar posição em tempo real no Supabase/Cache:', err);
         return false;
       }
     };
@@ -5069,7 +5069,7 @@ export class D1ApiClient {
   }
 
   /**
-   * Compara a senha digitada com a senha/hash gravada no D1.
+   * Compara a senha digitada com a senha/hash gravada no Supabase/Cache.
    * Suporta texto plano ou hash SHA-256 (hexadecimal).
    */
   private async compararSenha(senhaDigitada: string, senhaHashOuTexto?: string): Promise<boolean> {
@@ -5093,7 +5093,7 @@ export class D1ApiClient {
         }
       }
     } catch (e) {
-      console.warn('[D1ApiClient] Falha ao computar SHA-256:', e);
+      console.warn('[SupabaseApiClient] Falha ao computar SHA-256:', e);
     }
 
     return false;
@@ -5144,7 +5144,7 @@ export class D1ApiClient {
         if (e?.message === 'Credenciais inválidas') {
           throw e;
         }
-        console.warn('[d1Api.autenticarUsuario] Falha ao consultar Supabase, tentando local:', e);
+        console.warn('[supabaseApi.autenticarUsuario] Falha ao consultar Supabase, tentando local:', e);
       }
     }
 
@@ -5193,27 +5193,28 @@ export class D1ApiClient {
           };
         }
       } catch (e) {
-        console.warn('[d1Api.validarSessao] Falha ao consultar Supabase, tentando local:', e);
-      }
+      console.warn('[supabaseApi.validarSessao] Falha ao consultar Supabase, tentando local:', e);
     }
-
-    // 2. Fallback localDb
-    const localUser = localDb.buscarUsuarioPorEmail(emailLimpo);
-    if (localUser) {
-      return localUser;
-    }
-
-    return null;
   }
+
+  // 2. Fallback localDb
+  const localUser = localDb.buscarUsuarioPorEmail(emailLimpo);
+  if (localUser) {
+    return localUser;
+  }
+
+  return null;
+}
 }
 
-export const d1Api = D1ApiClient.getInstance();
-export const enviarPosicaoReal = (dados: Parameters<typeof d1Api.enviarPosicaoReal>[0]) => d1Api.enviarPosicaoReal(dados);
-export const enviarTelemetriaPosicao = (dados: Parameters<typeof d1Api.enviarTelemetriaPosicao>[0]) => d1Api.enviarTelemetriaPosicao(dados);
+export const supabaseApi = SupabaseApiClient.getInstance();
+export const enviarPosicaoReal = (dados: Parameters<typeof supabaseApi.enviarPosicaoReal>[0]) => supabaseApi.enviarPosicaoReal(dados);
+export const enviarTelemetriaPosicao = (dados: Parameters<typeof supabaseApi.enviarTelemetriaPosicao>[0]) => supabaseApi.enviarTelemetriaPosicao(dados);
 export const encerrarTurnoCondutor = (
   veiculoId: string | number,
   motoristaId?: string | number | null,
   dadosFinais?: Partial<SessaoViatura>
-) => d1Api.encerrarTurnoCondutor(veiculoId, motoristaId, dadosFinais);
-export const limparHistoricoPosicoes = (params: Parameters<typeof d1Api.limparHistoricoPosicoes>[0]) => d1Api.limparHistoricoPosicoes(params);
-export const limparHistoricoTelemetriaDualEngine = (params: Parameters<typeof d1Api.limparHistoricoTelemetriaDualEngine>[0]) => d1Api.limparHistoricoTelemetriaDualEngine(params);
+) => supabaseApi.encerrarTurnoCondutor(veiculoId, motoristaId, dadosFinais);
+export const limparHistoricoPosicoes = (params: Parameters<typeof supabaseApi.limparHistoricoPosicoes>[0]) => supabaseApi.limparHistoricoPosicoes(params);
+export const limparHistoricoTelemetria = (params: Parameters<typeof supabaseApi.limparHistoricoTelemetriaDualEngine>[0]) => supabaseApi.limparHistoricoTelemetriaDualEngine(params);
+export const limparHistoricoTelemetriaDualEngine = limparHistoricoTelemetria;

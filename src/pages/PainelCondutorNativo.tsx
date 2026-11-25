@@ -28,7 +28,7 @@ import {
   Activity,
   RefreshCw
 } from 'lucide-react';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
 import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase, gravarLoteTelemetriaSupabase, getTenantAtivoConsistente, PontoTelemetriaItem } from '../services/telemetriaService';
@@ -637,7 +637,7 @@ export const PainelCondutorNativo: React.FC = () => {
           } catch (e) {}
 
           // Consulta direta ao Cloudflare D1
-          motAuth = await d1Api.buscarMotoristaPorToken(tokenAtivo);
+          motAuth = await supabaseApi.buscarMotoristaPorToken(tokenAtivo);
           if (motAuth) {
             // Guarda o registro completo no localStorage (chave condutor_auth)
             localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(motAuth));
@@ -667,12 +667,12 @@ export const PainelCondutorNativo: React.FC = () => {
           setMotorista(motAuth);
 
           // Verifica se já possui sessão de viatura ativa
-          const sessao = await d1Api.getSessaoAtivaMotorista(motAuth.id);
+          const sessao = await supabaseApi.getSessaoAtivaMotorista(motAuth.id);
           if (sessao && sessao.status === 'ativo') {
             setSessaoAtiva(sessao);
             setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
 
-            const veics = await d1Api.getVeiculos(undefined, sessao.tenant_id);
+            const veics = await supabaseApi.getVeiculos(undefined, sessao.tenant_id);
             const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
             if (v) {
               setVeiculoAtivo(v);
@@ -692,7 +692,7 @@ export const PainelCondutorNativo: React.FC = () => {
           const tenantAlvo = motAuth.tenant_id || activeTenant?.id;
           let todosVeics: any[] = [];
           if (tenantAlvo) {
-            todosVeics = await d1Api.getVeiculos(undefined, tenantAlvo);
+            todosVeics = await supabaseApi.getVeiculos(undefined, tenantAlvo);
           }
           // Jamais busca globalmente caso não encontre viaturas vinculadas ao tenant
           setVeiculosDisponiveis(todosVeics || []);
@@ -1233,7 +1233,7 @@ export const PainelCondutorNativo: React.FC = () => {
                 }
               }
 
-              const resEnvio = await d1Api.enviarTelemetriaPosicao({
+              const resEnvio = await supabaseApi.enviarTelemetriaPosicao({
                 veiculo_id: veiculoAtivo.id,
                 tenant_id: tenantIdFinal,
                 dispositivo_id: dispIdFinal,
@@ -1344,7 +1344,7 @@ export const PainelCondutorNativo: React.FC = () => {
         rumo: ultimoHeadingGravadoRef.current || 0
       }).catch(e => console.warn('[CondutorPWA] Falha no heartbeat Supabase:', e));
 
-      d1Api.enviarTelemetriaPosicao({
+      supabaseApi.enviarTelemetriaPosicao({
         veiculo_id: veiculoAtivo.id,
         tenant_id: tenantIdFinal,
         dispositivo_id: dispIdFinal,
@@ -1660,7 +1660,7 @@ export const PainelCondutorNativo: React.FC = () => {
                   ultimo_rpm: 0
                 } : null);
 
-                d1Api.atualizarStatusVeiculo(veiculoAtivo.id, {
+                supabaseApi.atualizarStatusVeiculo(veiculoAtivo.id, {
                   status_operacional: 'parado_ligado',
                   ultima_ignicao: 0,
                   ultimo_rpm: 0,
@@ -1855,18 +1855,18 @@ export const PainelCondutorNativo: React.FC = () => {
       if (tokenExtraido) {
         setCarregandoAuth(true);
         try {
-          const mot = await d1Api.buscarMotoristaPorToken(tokenExtraido);
+          const mot = await supabaseApi.buscarMotoristaPorToken(tokenExtraido);
           if (mot) {
             localStorage.setItem('frotas360_condutor_token', tokenExtraido);
             localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(mot));
             window.history.replaceState({}, document.title, window.location.pathname);
             setMotorista(mot);
 
-            const sessao = await d1Api.getSessaoAtivaMotorista(mot.id);
+            const sessao = await supabaseApi.getSessaoAtivaMotorista(mot.id);
             if (sessao && sessao.status === 'ativo') {
               setSessaoAtiva(sessao);
               setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
-              const veics = await d1Api.getVeiculos(undefined, sessao.tenant_id);
+              const veics = await supabaseApi.getVeiculos(undefined, sessao.tenant_id);
               const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
               if (v) setVeiculoAtivo(v);
             }
@@ -1900,7 +1900,7 @@ export const PainelCondutorNativo: React.FC = () => {
 
     // REGRA DE NÃO DUPLICIDADE 2: Se a viatura lida já estiver com sessão ativa de outro condutor
     try {
-      const sessaoExistente = await d1Api.getSessaoAtivaVeiculo(veiculo.id);
+      const sessaoExistente = await supabaseApi.getSessaoAtivaVeiculo(veiculo.id);
       if (sessaoExistente && sessaoExistente.status === 'ativo' && String(sessaoExistente.motorista_id) !== String(motorista.id)) {
         const horaInicio = sessaoExistente.iniciado_em
           ? new Date(sessaoExistente.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
@@ -2016,8 +2016,8 @@ export const PainelCondutorNativo: React.FC = () => {
         console.warn('[CondutorPWA] Falha ao iniciar sessão nativa no Supabase:', errInit);
       }
 
-      await d1Api.iniciarSessaoViatura(novaSessao);
-      await d1Api.assumirViatura(veiculo.id, motorista.id, motorista.nome, novaSessao.device_uuid || 'app-apk-nativo');
+      await supabaseApi.iniciarSessaoViatura(novaSessao);
+      await supabaseApi.assumirViatura(veiculo.id, motorista.id, motorista.nome, novaSessao.device_uuid || 'app-apk-nativo');
 
       // 3.1 Blindagem: Persistência local no motor SQLite nativo
       if (sqliteStorage.isAvailable()) {
@@ -2037,7 +2037,7 @@ export const PainelCondutorNativo: React.FC = () => {
       }
 
       // Sincronização imediata na tabela 'veiculos'
-      await d1Api.atualizarStatusVeiculo(veiculo.id, {
+      await supabaseApi.atualizarStatusVeiculo(veiculo.id, {
         status_operacional: 'em_transito',
         motorista_id: motorista.id,
         ultima_ignicao: 1,
@@ -2080,7 +2080,7 @@ export const PainelCondutorNativo: React.FC = () => {
 
       // Atualiza telemetria inicial da viatura
       const odoInicial = Number(veiculo.odometro_km) || 0;
-      await d1Api.enviarTelemetriaPosicao({
+      await supabaseApi.enviarTelemetriaPosicao({
         veiculo_id: veiculo.id,
         dispositivo_id: String(veiculo.dispositivo_id || novaSessao.device_uuid || 'app-apk-nativo'),
         device_uuid: String(novaSessao.device_uuid || 'app-apk-nativo'),
@@ -2238,7 +2238,7 @@ export const PainelCondutorNativo: React.FC = () => {
           distanciaPercorridaM: 0
         });
 
-        await d1Api.enviarTelemetriaPosicao({
+        await supabaseApi.enviarTelemetriaPosicao({
           veiculo_id: veiculoAtivo.id,
           tenant_id: veiculoAtivo.tenant_id || motorista?.tenant_id,
           motorista_id: motoristaIdAtual,
@@ -2409,12 +2409,12 @@ export const PainelCondutorNativo: React.FC = () => {
       // Dispara o encerramento da sessão e marca viatura como disponível e desligada no D1
       try {
         if (motoristaIdAtual) {
-          await d1Api.encerrarTurnoCondutor(veiculoIdAtual, motoristaIdAtual, dadosFechamento);
+          await supabaseApi.encerrarTurnoCondutor(veiculoIdAtual, motoristaIdAtual, dadosFechamento);
         }
         if (sessaoIdAtual) {
-          await d1Api.encerrarSessaoViatura(sessaoIdAtual, dadosFechamento);
+          await supabaseApi.encerrarSessaoViatura(sessaoIdAtual, dadosFechamento);
         }
-        await d1Api.finalizarTurno(veiculoIdAtual);
+        await supabaseApi.finalizarTurno(veiculoIdAtual);
       } catch (e) {
         console.warn('[CondutorPWA] Aviso na finalização no D1:', e);
       }
@@ -2426,7 +2426,7 @@ export const PainelCondutorNativo: React.FC = () => {
 
       // Atualização estrita e imediata na tabela 'veiculos' do D1
       try {
-        await d1Api.atualizarStatusVeiculo(veiculoAtivo.id, {
+        await supabaseApi.atualizarStatusVeiculo(veiculoAtivo.id, {
           status_operacional: 'disponivel',
           motorista_id: null,
           ultima_ignicao: 0,
@@ -2505,7 +2505,7 @@ export const PainelCondutorNativo: React.FC = () => {
 
       // Atualiza a lista de viaturas disponíveis em background
       if (motorista?.tenant_id) {
-        d1Api.getVeiculos(undefined, motorista.tenant_id).then(veics => {
+        supabaseApi.getVeiculos(undefined, motorista.tenant_id).then(veics => {
           if (veics) setVeiculosDisponiveis(veics);
         }).catch(() => {});
       }

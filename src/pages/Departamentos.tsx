@@ -14,7 +14,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { UnidadeDepartamento } from '../types';
 
 export const Departamentos: React.FC = () => {
@@ -48,7 +48,7 @@ export const Departamentos: React.FC = () => {
         setDepartamentos([]);
         return;
       }
-      const lista = await d1Api.getDepartamentos(targetTid);
+      const lista = await supabaseApi.getDepartamentos(targetTid);
       setDepartamentos(lista || []);
     } catch (e: any) {
       console.error('Erro ao carregar departamentos:', e);
@@ -97,7 +97,7 @@ export const Departamentos: React.FC = () => {
 
       if (depEditando) {
         // EDIÇÃO
-        await d1Api.editarDepartamento(depEditando.id, {
+        await supabaseApi.editarDepartamento(depEditando.id, {
           nome: nome.trim(),
           sigla: sigla.trim().toUpperCase(),
           responsavel_nome: responsavelNome.trim() || 'Gestor Designado',
@@ -110,7 +110,7 @@ export const Departamentos: React.FC = () => {
           setErro('Erro de isolamento: Nenhuma entidade/tenant ativa selecionada.');
           return;
         }
-        const novo = await d1Api.criarDepartamento({
+        const novo = await supabaseApi.criarDepartamento({
           nome: nome.trim(),
           sigla: sigla.trim().toUpperCase(),
           responsavel_nome: responsavelNome.trim() || 'Gestor Designado',

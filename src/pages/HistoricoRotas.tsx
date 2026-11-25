@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { HistoricoPosicao, RelatorioSessao, MetricasConsolidadasViagem, STATUS_ROTULOS } from '../types';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { RouteMatchingService, formatarNumeroSeguro, extrairDataSegura } from '../services/routeMatchingService';
 import { SnapToRoadService } from '../services/snapToRoadService';
@@ -1118,7 +1118,7 @@ const HistoricoRotas: React.FC = () => {
       if (pontosValidos.length === 0) {
         let pontos: HistoricoPosicao[] = [];
         if (sess && !String(sess.id).startsWith('trecho_')) {
-          pontos = await d1Api.getHistoricoPeriodo(
+          pontos = await supabaseApi.getHistoricoPeriodo(
             vid,
             sess.iniciado_em,
             sess.finalizado_em || null,
@@ -1126,7 +1126,7 @@ const HistoricoRotas: React.FC = () => {
             sess.id
           );
         } else {
-          pontos = await d1Api.getHistorico(
+          pontos = await supabaseApi.getHistorico(
             vid, 
             targetTid, 
             dataInicio, 
@@ -1224,7 +1224,7 @@ const HistoricoRotas: React.FC = () => {
       }
 
       // Fallback para getRelatorioSessoes local
-      const lista = await d1Api.getRelatorioSessoes(
+      const lista = await supabaseApi.getRelatorioSessoes(
         vid,
         targetTid || undefined,
         50,
@@ -2131,7 +2131,7 @@ const HistoricoRotas: React.FC = () => {
 
     try {
       setLimpandoHistorico(true);
-      const resultado = await d1Api.limparHistoricoTelemetriaDualEngine({
+      const resultado = await supabaseApi.limparHistoricoTelemetriaDualEngine({
         veiculoId: escopoLimpeza === 'apenas_viatura' ? veiculoId : undefined,
         tenantId: targetTid,
         escopo: escopoLimpeza

@@ -18,7 +18,7 @@ import {
   HelpCircle
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { d1Api } from '../services/d1Api';
+import { supabaseApi } from '../services/supabaseApi';
 import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 import { Tenant, TipoContaTenant } from '../types';
 import { EditarTenantModal } from '../components/EditarTenantModal';
@@ -122,7 +122,7 @@ export const Tenants: React.FC = () => {
       }
 
       // Fallback API
-      const lista = await d1Api.fetchTenants();
+      const lista = await supabaseApi.fetchTenants();
       setTenants(lista);
     } catch (err: any) {
       console.error('[Tenants] Erro ao carregar tenants do Supabase:', err);
@@ -154,7 +154,7 @@ export const Tenants: React.FC = () => {
 
     try {
       setSalvando(true);
-      const novo = await d1Api.criarTenant({
+      const novo = await supabaseApi.criarTenant({
         nome: nomePrincipal,
         razao_social: (razaoSocial || nomePrincipal).trim(),
         nome_fantasia: (nomeFantasia || nomePrincipal).trim(),
