@@ -200,8 +200,9 @@ class ObdBluetoothService {
 
   /**
    * Conecta ao canal RFCOMM (prioriza connectInsecure para clones ELM327 e faz fallback para connect regular)
+   * Inclui limpeza explícita e tratamento contra 'socket closed', 'RFCOMM_CreateConnection failed' e BUSY
    */
-  private conectarCanalRfcomm(targetAddress: string, timeoutMs: number = 15000): Promise<void> {
+  private conectarCanalRfcomm(targetAddress: string, timeoutMs: number = 12000): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
       let finalizado = false;
@@ -209,7 +210,13 @@ class ObdBluetoothService {
       const timer = setTimeout(() => {
         if (!finalizado) {
           finalizado = true;
-          reject(new Error('Timeout ao conectar canal serial SPP'));
+          // Força reset e desconexão prévia em caso de timeout
+          try {
+            if (btRaw && typeof btRaw.disconnect === 'function') {
+              btRaw.disconnect(() => {}, () => {});
+            }
+          } catch (e) {}
+          reject(new Error('Timeout ao conectar canal serial SPP RFCOMM (0x1101)'));
         }
       }, timeoutMs);
 
@@ -226,16 +233,40 @@ class ObdBluetoothService {
         if (!finalizado) {
           finalizado = true;
           clearTimeout(timer);
-          console.warn('[OBD SPP] Falha na abertura RFCOMM:', err);
-          reject(err || new Error('Falha ao abrir canal serial'));
+          const errStr = typeof err === 'string' ? err : (err?.message || JSON.stringify(err));
+          console.warn('[OBD SPP] Falha na abertura RFCOMM:', errStr);
+
+          // Limpeza imediata do socket em falhas de timeout, socket closed ou BUSY
+          try {
+            if (btRaw && typeof btRaw.disconnect === 'function') {
+              btRaw.disconnect(() => {}, () => {});
+            }
+          } catch (e) {}
+
+          reject(err || new Error(`Falha RFCOMM: ${errStr}`));
         }
       };
+
+      // Limpeza higiênica prévia do socket antes de iniciar nova tentativa RFCOMM
+      try {
+        if (btRaw && typeof btRaw.disconnect === 'function') {
+          btRaw.disconnect(() => {}, () => {});
+        }
+      } catch (e) {}
 
       // Prioriza connectInsecure para evitar travas de handshake seguro no ELM327
       if (btRaw && typeof btRaw.connectInsecure === 'function') {
         console.log('[OBD SPP] Conectando via connectInsecure em:', targetAddress);
         btRaw.connectInsecure(targetAddress, onSucesso, (errInsecure: any) => {
-          console.warn('[OBD SPP] connectInsecure falhou, tentando fallback connect regular...', errInsecure);
+          const errMsg = String(errInsecure?.message || errInsecure || '').toLowerCase();
+          console.warn('[OBD SPP] connectInsecure falhou, analisando fallback...', errMsg);
+
+          // Se o erro foi BUSY ou socket closed, não tenta imediatamente o connect síncrono para evitar colisão JV_STATUS
+          if (errMsg.includes('busy') || errMsg.includes('socket might closed')) {
+            onFalha(errInsecure);
+            return;
+          }
+
           // Fallback para connect padrão
           if (typeof btRaw.connect === 'function') {
             btRaw.connect(targetAddress, onSucesso, onFalha);
@@ -1142,19 +1173,29 @@ class ObdBluetoothService {
         }
       }
     } catch (err: any) {
-      console.warn('[OBD Loop] Erro na leitura serial:', err);
       const msg = String(err?.message || err || '').toLowerCase();
-      if (msg.includes('not connected') || msg.includes('device') || msg.includes('closed') || msg.includes('broken pipe')) {
+      console.warn(`[OBD Loop] Erro na leitura serial: ${msg}`);
+      if (msg.includes('not connected') || msg.includes('device') || msg.includes('closed') || msg.includes('broken pipe') || msg.includes('timeout') || msg.includes('busy')) {
         this.tentativasReconexaoLoop++;
-        console.warn(`[OBD Loop] Instabilidade na conexão Bluetooth (falha ${this.tentativasReconexaoLoop}/15)...`);
+        console.warn(`[OBD Loop] Instabilidade no socket RFCOMM Bluetooth (falha ${this.tentativasReconexaoLoop}/15: ${msg})...`);
         
+        // Em falhas graves de socket ou busy, força desconexão limpa
+        if (msg.includes('closed') || msg.includes('broken pipe') || msg.includes('busy')) {
+          try {
+            const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+            if (btRaw && typeof btRaw.disconnect === 'function') {
+              btRaw.disconnect(() => {}, () => {});
+            }
+          } catch (e) {}
+        }
+
         // Tolerância e debounce ampliados para até 15 ciclos consecutivos de falha antes de resetar enlace
         // Garante que oscilações temporárias em paradas ou segundo plano não derrubem a corrida ativa
         if (this.tentativasReconexaoLoop >= 15) {
           console.warn('[OBD Loop] Limite de tolerância atingido (15 falhas consecutivas). Resetando enlace e agendando reconexão...');
           this.desconectar(true);
         } else {
-          // Tenta reconexão silenciosa transparente em background sem derrubar sessão
+          // Tenta reconexão silenciosa transparente em background com backoff progressivo
           this.agendarProximaReconexao();
         }
       }

@@ -42,8 +42,9 @@ export async function processarWatchdogIgnicao(
           try {
             await sqliteStorage.encerrarSessaoLocal(sessaoIdStr, timestampFim);
             console.log('[SQLite] Encerramento de sessão persistido com sucesso no banco local.');
-          } catch (sqlErr) {
-            console.warn('[ERRO SQLITE] Falha ao gravar encerramento local:', sqlErr);
+          } catch (sqlErr: any) {
+            const errDet = sqlErr?.message || JSON.stringify(sqlErr);
+            console.warn(`[WATCHDOG] Falha ao gravar encerramento local no SQLite: ${errDet}`);
           }
         }
 
@@ -103,7 +104,8 @@ export async function processarWatchdogIgnicao(
             encerradoEm: timestampFim
           };
         } else {
-          console.error('[WATCHDOG ERRO] Falha ao encerrar sessão no Supabase:', errorSb);
+          const errDetail = errorSb?.message || JSON.stringify(errorSb);
+          console.error(`[WATCHDOG] Falha ao encerrar sessão no Supabase: ${errDetail}`);
           return {
             motorDesligado: true,
             sessaoEncerrada: false,
@@ -111,7 +113,8 @@ export async function processarWatchdogIgnicao(
           };
         }
       } catch (err: any) {
-        console.error('[WATCHDOG ERRO] Exceção durante encerramento atômico:', err);
+        const errDetail = err?.message || JSON.stringify(err);
+        console.error(`[WATCHDOG] Exceção durante encerramento atômico: ${errDetail}`);
         return {
           motorDesligado: true,
           sessaoEncerrada: false,

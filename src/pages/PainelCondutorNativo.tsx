@@ -1539,8 +1539,10 @@ export const PainelCondutorNativo: React.FC = () => {
         const emDeslocamentoReal = velAtualNum >= 2.0;
 
         // Watchdog estrito baseado UNICAMENTE em RPM = 0 e Velocidade = 0:
-        // Executa o processador dedicado watchdogIgny com sensibilidade de 17 ciclos (~25s) para confirmação robusta
-        if (sessaoAtiva?.id) {
+        // REGRA DE RESILIÊNCIA EM SEGUNDO PLANO (BUILD-260):
+        // Se a tela estiver oculta/bloqueada (emSegundoPlano == true), eventos transitórios de LOCKSCREEN/DOZING
+        // não devem disparar encerramento indevido de sessão enquanto o veículo estiver em viagem.
+        if (sessaoAtiva?.id && !emSegundoPlano) {
           processarWatchdogIgnicao(
             rpmReal,
             velAtualNum,
@@ -1561,12 +1563,16 @@ export const PainelCondutorNativo: React.FC = () => {
               audioFeedback.tocarFimCorrida();
               gerenciarNotificacaoPersistente(false);
               setToastNotificacao('Corrida encerrada automaticamente por desligamento do motor.');
-              handleEncerrarTurno(true, false).catch((err) => {
-                console.error('[WatchdogIgny] Erro no pós-encerramento:', err);
+              handleEncerrarTurno(true, false).catch((err: any) => {
+                const errDetail = err?.message || JSON.stringify(err);
+                console.error(`[WATCHDOG] Erro no pós-encerramento: ${errDetail}`);
                 encerrandoRef.current = false;
               });
             }
-          }).catch(() => {});
+          }).catch((err: any) => {
+            const errDetail = err?.message || JSON.stringify(err);
+            console.warn(`[WATCHDOG] Falha no ciclo de verificação: ${errDetail}`);
+          });
         }
 
         // Exige ciclos consecutivos com RPM zero e parado antes de disparar o timer de corte
@@ -1591,8 +1597,8 @@ export const PainelCondutorNativo: React.FC = () => {
           inicioCorteIgnicaoRef.current = null;
         }
 
-        // Se estiver em segundo plano e com comunicação recente, não interrompe a sessão
-        if (emSegundoPlano && tempoSemRespostaObdMs < 12000) {
+        // Se estiver em segundo plano, ou com comunicação recente, não interrompe a sessão por corte temporário
+        if (emSegundoPlano) {
           inicioCorteIgnicaoRef.current = null;
         }
 

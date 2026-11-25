@@ -522,10 +522,13 @@ class GpsTrackerService {
 
     this.lastPoint = ponto;
 
-    // DEPOIS (Precisão Horizontal Estrita com suporte a curvas de rua):
+    // Filtro Cinemático de Localização (BUILD-260):
+    // Suporta acurácia horizontal variável (h_accuracy até 55m em túneis/garagens) e evita descartar
+    // rastreamento se o intervalo de tempo sem pontos válidos ultrapassar 12 segundos
     const precisaoSatelite = Number(pos.coords.accuracy) || 999;
-    const precisaoConfiavel = precisaoSatelite <= 35;
-    const isDeslocamentoReal = (velocidadeKmH >= 2.0) && (distFromLastMove >= 5) && precisaoConfiavel;
+    const tempoSemFixMs = now - (this.lastMovementTime || now);
+    const precisaoConfiavel = precisaoSatelite <= 45 || (precisaoSatelite <= 65 && tempoSemFixMs > 12000);
+    const isDeslocamentoReal = (velocidadeKmH >= 2.0) && (distFromLastMove >= 4) && precisaoConfiavel;
 
     // 1. Armazena na fila offline (IndexedDB, SQLite nativo e memória) apenas se houver deslocamento real (>= 5m e >= 2.0 km/h)
     if (isDeslocamentoReal) {
