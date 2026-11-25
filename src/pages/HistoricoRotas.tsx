@@ -41,7 +41,7 @@ import { SnapToRoadService } from '../services/snapToRoadService';
 import { formatarDistanciaDisplay, formatarDistanciaLegivel, obterPartesDistanciaLegivel } from '../utils/formatters';
 import { ModalDossiePDF } from '../components/ModalDossiePDF';
 import { calcularCombustivelECustoUnificado } from '../utils/telemetryCalculations';
-import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
+import { supabase, isSupabaseConfigured, buscarTodosPontosPaginadosSupabase } from '../services/supabaseClient';
 
 // ============================================================================
 // PARADAS / OCIOSIDADE
@@ -1061,24 +1061,22 @@ const HistoricoRotas: React.FC = () => {
       let pontosValidos: HistoricoPosicao[] = [];
 
       if (isSupabaseConfigured && supabase) {
-        let queryPosicoes = supabase
-          .from('historico_posicoes')
-          .select('*')
-          .gte('capturado_em', `${dataInicio}T00:00:00Z`)
-          .lte('capturado_em', `${dataFim}T23:59:59Z`)
-          .order('capturado_em', { ascending: true });
+        // Paginação automática sem limite de 1000 pontos para viagens longas (100% dos pontos)
+        const posicoes = await buscarTodosPontosPaginadosSupabase(client => {
+          let q = client
+            .from('historico_posicoes')
+            .select('*')
+            .gte('capturado_em', `${dataInicio}T00:00:00Z`)
+            .lte('capturado_em', `${dataFim}T23:59:59Z`)
+            .order('capturado_em', { ascending: true });
 
-        if (sFiltroId && sFiltroId !== 'todas' && !String(sFiltroId).startsWith('trecho_')) {
-          queryPosicoes = queryPosicoes.eq('sessao_id', sFiltroId);
-        } else if (vid && vid !== 'todos') {
-          queryPosicoes = queryPosicoes.eq('veiculo_id', vid);
-        }
-
-        const { data: posicoes, error: errPosicoes } = await queryPosicoes;
-
-        if (errPosicoes) {
-          console.warn('[HistoricoRotas] Erro ao buscar posições no Supabase:', errPosicoes);
-        }
+          if (sFiltroId && sFiltroId !== 'todas' && !String(sFiltroId).startsWith('trecho_')) {
+            q = q.eq('sessao_id', sFiltroId);
+          } else if (vid && vid !== 'todos') {
+            q = q.eq('veiculo_id', vid);
+          }
+          return q;
+        }, 1000);
 
         if (posicoes && posicoes.length > 0) {
           pontosValidos = posicoes
@@ -1813,13 +1811,17 @@ const HistoricoRotas: React.FC = () => {
       // Se houver sessão específica selecionada no Supabase (não 'todas' e não trecho sintético)
       if (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas' && !String(sessaoSelecionadaId).startsWith('trecho_')) {
         if (isSupabaseConfigured && supabase) {
-          const { data: posicoesSessao, error: errPos } = await supabase
-            .from('historico_posicoes')
-            .select('*')
-            .eq('sessao_id', String(sessaoSelecionadaId))
-            .order('capturado_em', { ascending: true });
+          // Busca paginada completa sem truncar em 1000 pontos para o Dossiê PDF
+          const posicoesSessao = await buscarTodosPontosPaginadosSupabase(client =>
+            client
+              .from('historico_posicoes')
+              .select('*')
+              .eq('sessao_id', String(sessaoSelecionadaId))
+              .order('capturado_em', { ascending: true }),
+            1000
+          );
 
-          if (!errPos && posicoesSessao && posicoesSessao.length > 0) {
+          if (posicoesSessao && posicoesSessao.length > 0) {
             baseHistoricoParaDossie = posicoesSessao
               .map((p: any): HistoricoPosicao => ({
                 id: p.id,

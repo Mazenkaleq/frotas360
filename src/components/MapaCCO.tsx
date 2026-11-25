@@ -4,7 +4,7 @@ import { Veiculo, EventoAlerta } from '../types';
 import { calcularStatusConexao } from '../utils/statusConexao';
 import { telemetriaService } from '../services/telemetriaService';
 import { supabaseApi } from '../services/supabaseApi';
-import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
+import { supabase, isSupabaseConfigured, buscarTodosPontosPaginadosSupabase } from '../services/supabaseClient';
 import { RouteMatchingService } from '../services/routeMatchingService';
 import { Crosshair, Route, Eye, EyeOff, Navigation2, Compass } from 'lucide-react';
 
@@ -520,19 +520,20 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
         let historico: any[] = [];
         const hoje = new Date().toISOString().slice(0, 10);
 
-        // 1. Tenta buscar pontos no Supabase primeiro (FONTE NATIVA DE TELEMETRIA)
+        // 1. Tenta buscar pontos no Supabase primeiro (FONTE NATIVA DE TELEMETRIA) com paginação completa
         if (isSupabaseConfigured && supabase) {
           try {
-            let querySupabase = supabase
-              .from('historico_posicoes')
-              .select('*')
-              .eq('veiculo_id', String(veiculoSelecionadoId))
-              .gte('capturado_em', `${hoje}T00:00:00Z`)
-              .order('capturado_em', { ascending: true })
-              .limit(3000);
+            const posSupabase = await buscarTodosPontosPaginadosSupabase(client =>
+              client
+                .from('historico_posicoes')
+                .select('*')
+                .eq('veiculo_id', String(veiculoSelecionadoId))
+                .gte('capturado_em', `${hoje}T00:00:00Z`)
+                .order('capturado_em', { ascending: true }),
+              1000
+            );
 
-            const { data: posSupabase, error: errSupabase } = await querySupabase;
-            if (!errSupabase && posSupabase && posSupabase.length > 0) {
+            if (posSupabase && posSupabase.length > 0) {
               historico = posSupabase.map((p: any) => ({
                 id: p.id,
                 tenant_id: p.tenant_id,

@@ -38,7 +38,7 @@ import {
 import { Capacitor } from '@capacitor/core';
 import { telemetriaService, deduplicarPontosLoteEstrito, PontoTelemetriaItem } from './telemetriaService';
 import { dbRouter } from './fleetDatabaseRouter';
-import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { supabase, isSupabaseConfigured, buscarTodosPontosPaginadosSupabase } from './supabaseClient';
 
 // Mapa de controle de contingência para modo Híbrido Automático (veiculo_id -> timestamp do último pacote 4G)
 const ultimosPacotes4GMap = new Map<string, number>();
@@ -4083,71 +4083,57 @@ export class SupabaseApiClient {
     motoristaId?: string | number
   ): Promise<HistoricoPosicao[]> {
     const tid = tenantId || this.getTenantAtivoId();
-    if (this.isConfigured && (veiculoId || motoristaId)) {
+    if (isSupabaseConfigured && supabase && (veiculoId || motoristaId)) {
       try {
-        let sql = `
-          SELECT 
-            id, tenant_id, veiculo_id, dispositivo_id, motorista_id, latitude, longitude, velocidade, rumo, ignicao,
-            temperatura_motor, rpm, tensao_bateria, odometro_km, dados_extras_json,
-            data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
-          FROM historico_posicoes 
-          WHERE 1=1
-        `;
-        const params: any[] = [];
-        if (veiculoId && veiculoId !== 'todos') {
-          sql += ' AND veiculo_id = ?';
-          params.push(String(veiculoId));
-        }
-        if (motoristaId && motoristaId !== 'todos') {
-          sql += ' AND motorista_id = ?';
-          params.push(String(motoristaId));
-        }
-        if (tid) {
-          sql += ' AND tenant_id = ?';
-          params.push(String(tid));
-        }
-        if (dataFiltro && dataFiltro !== 'todos') {
-          if (dataFiltro === 'hoje' || dataFiltro === 'turno') {
-            sql += " AND (date(data_hora_gps) = date('now') OR date(data_hora_gps) = date('now', 'localtime'))";
-          } else if (dataFim && dataFim !== dataFiltro) {
-            sql += ' AND date(data_hora_gps) >= date(?) AND date(data_hora_gps) <= date(?)';
-            params.push(dataFiltro, dataFim);
-          } else {
-            sql += ' AND date(data_hora_gps) = date(?)';
-            params.push(dataFiltro);
-          }
-        }
-        sql += ' ORDER BY data_hora_gps ASC LIMIT 5000;';
+        const posicoes = await buscarTodosPontosPaginadosSupabase(client => {
+          let q = client
+            .from('historico_posicoes')
+            .select('*')
+            .order('capturado_em', { ascending: true });
 
-        let res = await this.executeD1Http<any>(sql, params);
-        if ((!res.results || res.results.length === 0) && (dataFiltro === 'hoje' || dataFiltro === 'turno')) {
-          // Fallback resiliente: se não houver pontos hoje, busca histórico geral
-          let fallbackSql = `
-            SELECT 
-              id, tenant_id, veiculo_id, dispositivo_id, motorista_id, latitude, longitude, velocidade, rumo, ignicao,
-              temperatura_motor, rpm, tensao_bateria, odometro_km, dados_extras_json,
-              data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
-            FROM historico_posicoes 
-            WHERE 1=1
-          `;
-          const fallbackParams: any[] = [];
           if (veiculoId && veiculoId !== 'todos') {
-            fallbackSql += ' AND veiculo_id = ?';
-            fallbackParams.push(String(veiculoId));
+            q = q.eq('veiculo_id', String(veiculoId));
           }
           if (motoristaId && motoristaId !== 'todos') {
-            fallbackSql += ' AND motorista_id = ?';
-            fallbackParams.push(String(motoristaId));
+            q = q.eq('motorista_id', String(motoristaId));
           }
-          fallbackSql += ' ORDER BY data_hora_gps ASC LIMIT 5000;';
-          res = await this.executeD1Http<any>(fallbackSql, fallbackParams);
-        }
+          if (tid) {
+            q = q.eq('tenant_id', String(tid));
+          }
+          if (dataFiltro && dataFiltro !== 'todos') {
+            if (dataFiltro === 'hoje' || dataFiltro === 'turno') {
+              const hoje = new Date().toISOString().slice(0, 10);
+              q = q.gte('capturado_em', `${hoje}T00:00:00Z`);
+            } else if (dataFim && dataFim !== dataFiltro) {
+              q = q.gte('capturado_em', `${dataFiltro}T00:00:00Z`).lte('capturado_em', `${dataFim}T23:59:59Z`);
+            } else {
+              q = q.gte('capturado_em', `${dataFiltro}T00:00:00Z`).lte('capturado_em', `${dataFiltro}T23:59:59Z`);
+            }
+          }
+          return q;
+        }, 1000);
 
-        if (res.success && res.results && res.results.length > 0) {
-          return res.results.map(r => ({
-            ...r,
-            odometro: r.odometro_km || 0,
-            data_hora: r.data_hora_gps || r.data_hora_servidor
+        if (posicoes && posicoes.length > 0) {
+          return posicoes.map((r: any): HistoricoPosicao => ({
+            id: r.id,
+            tenant_id: r.tenant_id,
+            veiculo_id: r.veiculo_id,
+            dispositivo_id: r.dispositivo_id || 0,
+            motorista_id: r.motorista_id || null,
+            sessao_id: r.sessao_id || null,
+            latitude: Number(r.latitude),
+            longitude: Number(r.longitude),
+            velocidade: Number(r.velocidade || 0),
+            rumo: Number(r.rumo || 0),
+            ignicao: Boolean(r.ignicao),
+            temperatura_motor: r.temperatura_motor !== null && r.temperatura_motor !== undefined ? Number(r.temperatura_motor) : undefined,
+            rpm: r.rpm !== null && r.rpm !== undefined ? Number(r.rpm) : undefined,
+            tensao_bateria: r.tensao_bateria !== null && r.tensao_bateria !== undefined ? Number(r.tensao_bateria) : undefined,
+            odometro: Number(r.odometro_km || r.odometro || 0),
+            data_hora: r.capturado_em || r.criado_em,
+            data_hora_gps: r.capturado_em || r.criado_em,
+            data_hora_servidor: r.criado_em,
+            dados_extras_json: r.dados_extras_json || {}
           }));
         }
       } catch (e) {
@@ -4158,7 +4144,7 @@ export class SupabaseApiClient {
   }
 
   /**
-   * Pontos de historico_posicoes de uma viatura dentro de uma sessão (via sessao_id ou janela de tempo início/fim).
+   * Pontos de historico_posicoes de uma viatura dentro de uma sessão (sem limite de 1000/3000 pontos).
    */
   public async getHistoricoPeriodo(
     veiculoId: string | number,
@@ -4168,46 +4154,54 @@ export class SupabaseApiClient {
     sessaoId?: string | number | null
   ): Promise<HistoricoPosicao[]> {
     const tid = this.getTenantAtivoId();
-    if (this.isConfigured) {
+    if (isSupabaseConfigured && supabase) {
       try {
-        let sql: string;
-        let params: any[];
+        const posicoes = await buscarTodosPontosPaginadosSupabase(client => {
+          let q = client
+            .from('historico_posicoes')
+            .select('*')
+            .order('capturado_em', { ascending: true });
 
-        if (sessaoId) {
-          sql = `
-            SELECT 
-              id, tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id, latitude, longitude, velocidade, rumo, ignicao,
-              temperatura_motor, rpm, tensao_bateria, odometro_km, dados_extras_json,
-              data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
-            FROM historico_posicoes
-            WHERE (sessao_id = ? OR (veiculo_id = ? AND datetime(data_hora_gps) >= datetime(?, '-60 seconds') AND datetime(data_hora_gps) <= datetime(COALESCE(?, 'now'), '+60 seconds')))
-          `;
-          params = [String(sessaoId), String(veiculoId), inicio, fim || null];
-        } else {
-          sql = `
-            SELECT 
-              id, tenant_id, veiculo_id, dispositivo_id, motorista_id, sessao_id, latitude, longitude, velocidade, rumo, ignicao,
-              temperatura_motor, rpm, tensao_bateria, odometro_km, dados_extras_json,
-              data_hora_gps, data_hora_gps as data_hora, data_hora_servidor
-            FROM historico_posicoes
-            WHERE veiculo_id = ?
-              AND datetime(data_hora_gps) >= datetime(?, '-60 seconds')
-              AND datetime(data_hora_gps) <= datetime(COALESCE(?, 'now'), '+60 seconds')
-          `;
-          params = [String(veiculoId), inicio, fim || null];
-
-          if (motoristaId && motoristaId !== 'todos') {
-            sql += ' AND (motorista_id = ? OR motorista_id IS NULL)';
-            params.push(String(motoristaId));
+          if (sessaoId) {
+            q = q.eq('sessao_id', String(sessaoId));
+          } else {
+            if (veiculoId && veiculoId !== 'todos') {
+              q = q.eq('veiculo_id', String(veiculoId));
+            }
+            if (inicio) {
+              q = q.gte('capturado_em', inicio);
+            }
+            if (fim) {
+              q = q.lte('capturado_em', fim);
+            }
+            if (motoristaId && motoristaId !== 'todos') {
+              q = q.eq('motorista_id', String(motoristaId));
+            }
           }
-        }
-        sql += ' ORDER BY data_hora_gps ASC LIMIT 3000;';
-        const res = await this.executeD1Http<any>(sql, params);
-        if (res.success && res.results) {
-          return res.results.map((r: any) => ({
-            ...r,
-            odometro: r.odometro_km || 0,
-            data_hora: r.data_hora_gps || r.data_hora_servidor
+          return q;
+        }, 1000);
+
+        if (posicoes && posicoes.length > 0) {
+          return posicoes.map((r: any): HistoricoPosicao => ({
+            id: r.id,
+            tenant_id: r.tenant_id,
+            veiculo_id: r.veiculo_id,
+            dispositivo_id: r.dispositivo_id || 0,
+            motorista_id: r.motorista_id || null,
+            sessao_id: r.sessao_id || null,
+            latitude: Number(r.latitude),
+            longitude: Number(r.longitude),
+            velocidade: Number(r.velocidade || 0),
+            rumo: Number(r.rumo || 0),
+            ignicao: Boolean(r.ignicao),
+            temperatura_motor: r.temperatura_motor !== null && r.temperatura_motor !== undefined ? Number(r.temperatura_motor) : undefined,
+            rpm: r.rpm !== null && r.rpm !== undefined ? Number(r.rpm) : undefined,
+            tensao_bateria: r.tensao_bateria !== null && r.tensao_bateria !== undefined ? Number(r.tensao_bateria) : undefined,
+            odometro: Number(r.odometro_km || r.odometro || 0),
+            data_hora: r.capturado_em || r.criado_em,
+            data_hora_gps: r.capturado_em || r.criado_em,
+            data_hora_servidor: r.criado_em,
+            dados_extras_json: r.dados_extras_json || {}
           }));
         }
       } catch (e) {
