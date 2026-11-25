@@ -4684,14 +4684,14 @@ export class D1ApiClient {
             latitude: Number(p.latitude),
             longitude: Number(p.longitude),
             velocidade: Number(p.velocidade || 0),
-            rpm: p.rpm !== undefined && p.rpm !== null ? Number(p.rpm) : null,
+            rpm: p.rpm !== undefined && p.rpm !== null ? Number(p.rpm) : 0,
             tensao_bateria: p.tensao_bateria !== undefined && p.tensao_bateria !== null ? Number(p.tensao_bateria) : null,
             temperatura_motor: p.temperatura_motor !== undefined && p.temperatura_motor !== null ? Number(p.temperatura_motor) : null,
             ignicao: Boolean(ignicaoNum === 1),
             precisao_gps: p.precisao_gps !== undefined && p.precisao_gps !== null ? Number(p.precisao_gps) : (p.precisao !== undefined && p.precisao !== null ? Number(p.precisao) : null),
-            distancia_percorrida_m: p.distancia_percorrida_m !== undefined && p.distancia_percorrida_m !== null ? Number(p.distancia_percorrida_m) : null,
+            distancia_percorrida_m: p.distancia_percorrida_m !== undefined && p.distancia_percorrida_m !== null ? Number(p.distancia_percorrida_m) : 0,
             odometro_km: p.odometro_km !== undefined && p.odometro_km !== null ? Number(Number(p.odometro_km).toFixed(2)) : (odometroKmVeic || null),
-            evento_tipo: 'rastreamento_batch',
+            evento_tipo: 'TRACKING_BATCH',
             criado_em: dataHoraCriado,
             capturado_em: dataHoraCriado
           };

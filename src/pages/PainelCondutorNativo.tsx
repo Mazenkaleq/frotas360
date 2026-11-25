@@ -2078,21 +2078,8 @@ export const PainelCondutorNativo: React.FC = () => {
       ultimoPontoCalculoVelRef.current = { lat, lng, time: Date.now() };
       ultimaVelocidadeRef.current = velKmH;
 
-      // Atualiza telemetria inicial e grava o ponto de partida da sessão no historico_posicoes
+      // Atualiza telemetria inicial da viatura
       const odoInicial = Number(veiculo.odometro_km) || 0;
-      await gravarPontoTelemetriaSupabase({
-        sessaoId: novaSessao.id,
-        veiculoId: veiculo.id,
-        tenantId: veiculo.tenant_id || motorista.tenant_id,
-        latitude: lat,
-        longitude: lng,
-        velocidade: velKmH,
-        rumo: heading || 0,
-        ignicao: 1,
-        distanciaPercorridaM: 0,
-        odometroKm: odoInicial
-      }).catch(e => console.warn('[CondutorPWA] Falha ao gravar ponto inicial no Supabase:', e));
-
       await d1Api.enviarTelemetriaPosicao({
         veiculo_id: veiculo.id,
         dispositivo_id: String(veiculo.dispositivo_id || novaSessao.device_uuid || 'app-apk-nativo'),
@@ -2106,6 +2093,7 @@ export const PainelCondutorNativo: React.FC = () => {
         rumo: heading || 0,
         ignicao: 1,
         odometro_km: odoInicial,
+        distancia_percorrida_m: 0,
         status_operacional: 'parado_ligado',
         gravar_historico: true
       });

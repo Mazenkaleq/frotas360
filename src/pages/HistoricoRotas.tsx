@@ -2777,7 +2777,7 @@ const HistoricoRotas: React.FC = () => {
                     <h3 className="text-base font-bold text-white">Limpar Histórico de Trajetos & Sessões</h3>
                     <span className="px-2 py-0.5 text-[10px] font-bold bg-red-600 text-white rounded-full uppercase">SUPERADMIN</span>
                   </div>
-                  <p className="text-xs text-slate-400">Expurgo Dual-Engine (Cloudflare D1 + Supabase PostgreSQL)</p>
+                  <p className="text-xs text-slate-400">Expurgo de Telemetria (Supabase PostgreSQL)</p>
                 </div>
               </div>
               <button 
@@ -2797,7 +2797,7 @@ const HistoricoRotas: React.FC = () => {
                 <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-amber-400"/>
                 <div>
                   <p className="font-semibold text-amber-200">Atenção SuperAdmin: Ação Irreversível</p>
-                  <p className="mt-0.5 text-slate-300">Os registros de telemetria e corridas serão expurgados permanentemente das tabelas <code className="bg-slate-800 px-1 py-0.5 rounded text-amber-300">historico_posicoes</code> e <code className="bg-slate-800 px-1 py-0.5 rounded text-amber-300">sessoes_viatura</code> no Cloudflare D1 e no Supabase PostgreSQL.</p>
+                  <p className="mt-0.5 text-slate-300">Os registros de telemetria e corridas serão expurgados permanentemente das tabelas <code className="bg-slate-800 px-1 py-0.5 rounded text-amber-300">historico_posicoes</code> e <code className="bg-slate-800 px-1 py-0.5 rounded text-amber-300">sessoes_viatura</code> no Supabase PostgreSQL.</p>
                   <p className="mt-1 text-[11px] text-slate-400">Veículos, condutores, secretarias e permissões serão 100% preservados.</p>
                 </div>
               </div>

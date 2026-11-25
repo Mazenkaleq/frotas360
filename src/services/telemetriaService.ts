@@ -244,7 +244,18 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
       ? (localStorage.getItem('frotas360_condutor_tenant_id') || localStorage.getItem('frotas360_tenant_id'))
       : null;
 
-    const rows = pontos.map(p => {
+    // Deduplicação em memória do lote: evitar duplicatas de mesmo sessao_id + veiculo_id + capturadoEm/timestamp
+    const vistos = new Set<string>();
+    const pontosUnicos: PontoTelemetriaItem[] = [];
+    for (const p of pontos) {
+      const chavePonto = `${p.sessaoId || 'sem_sessao'}_${p.veiculoId}_${p.capturadoEm || p.latitude + ',' + p.longitude}`;
+      if (!vistos.has(chavePonto)) {
+        vistos.add(chavePonto);
+        pontosUnicos.push(p);
+      }
+    }
+
+    const rows = pontosUnicos.map(p => {
       const agoraIso = p.capturadoEm || new Date().toISOString();
       const tenantFinal = String(p.tenantId || tenantSessaoStorage || 'tenant-pmcv');
       return {
@@ -256,7 +267,7 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
         velocidade: Number(p.velocidade || 0),
         rpm: p.rpm !== undefined && p.rpm !== null ? Number(p.rpm) : 0,
         ignicao: Boolean(p.ignicao),
-        distancia_percorrida_m: p.distanciaPercorridaM !== undefined && p.distanciaPercorridaM !== null ? Number(p.distanciaPercorridaM) : null,
+        distancia_percorrida_m: p.distanciaPercorridaM !== undefined && p.distanciaPercorridaM !== null ? Number(p.distanciaPercorridaM) : 0,
         odometro_km: p.odometroKm !== undefined && p.odometroKm !== null ? Number(Number(p.odometroKm).toFixed(2)) : null,
         precisao_gps: p.precisaoGps !== undefined && p.precisaoGps !== null ? Number(p.precisaoGps) : null,
         tensao_bateria: p.tensaoBateria !== undefined && p.tensaoBateria !== null ? Number(p.tensaoBateria) : null,
