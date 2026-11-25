@@ -36,7 +36,7 @@ import {
   SEED_HISTORICO_VEICULO_1
 } from '../data/seedData';
 import { Capacitor } from '@capacitor/core';
-import { telemetriaService } from './telemetriaService';
+import { telemetriaService, deduplicarPontosLoteEstrito, PontoTelemetriaItem } from './telemetriaService';
 import { dbRouter } from './fleetDatabaseRouter';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
@@ -4486,29 +4486,52 @@ export class SupabaseApiClient {
           }
         }
 
-        const rowsSupabase = pontos.map(p => {
-          const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculo_id));
-          const tenantSeguro = (p as any).tenant_id || v?.tenant_id || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-pmcv';
-          const sessaoSegura = p.sessao_id && sessoesValidas.has(String(p.sessao_id)) ? String(p.sessao_id) : null;
-          const ignicaoNum = Number(p.velocidade || 0) > 0 || Number(p.rpm || 0) > 400 ? 1 : (p.ignicao ? 1 : 0);
-          const odometroKmVeic = Number(v?.odometro_km || (p as any).odometro_km || 0);
+        // Deduplicação estrita de pontos em lote antes da inserção
+        const pontosAdaptados: PontoTelemetriaItem[] = pontos.map(p => {
           const pAny = p as any;
-          const dataHoraCriado = pAny.data_hora_gps || pAny.data_hora || (pAny.timestamp ? new Date(pAny.timestamp).toISOString() : new Date().toISOString());
-
           return {
-            tenant_id: tenantSeguro,
-            sessao_id: sessaoSegura,
-            veiculo_id: String(p.veiculo_id),
+            sessaoId: p.sessao_id ? String(p.sessao_id) : null,
+            veiculoId: String(p.veiculo_id),
+            tenantId: p.tenant_id,
             latitude: Number(p.latitude),
             longitude: Number(p.longitude),
             velocidade: Number(p.velocidade || 0),
             rpm: p.rpm !== undefined && p.rpm !== null ? Number(p.rpm) : 0,
-            tensao_bateria: p.tensao_bateria !== undefined && p.tensao_bateria !== null ? Number(p.tensao_bateria) : null,
-            temperatura_motor: p.temperatura_motor !== undefined && p.temperatura_motor !== null ? Number(p.temperatura_motor) : null,
+            ignicao: p.ignicao ? 1 : 0,
+            distanciaPercorridaM: p.distancia_percorrida_m !== undefined && p.distancia_percorrida_m !== null ? Number(p.distancia_percorrida_m) : 0,
+            odometroKm: p.odometro_km !== undefined && p.odometro_km !== null ? Number(p.odometro_km) : null,
+            precisaoGps: p.precisao_gps || p.precisao || null,
+            tensaoBateria: p.tensao_bateria,
+            temperaturaMotor: p.temperatura_motor,
+            rumo: p.rumo,
+            capturadoEm: pAny.data_hora_gps || pAny.data_hora || (pAny.timestamp ? new Date(pAny.timestamp).toISOString() : new Date().toISOString())
+          };
+        });
+        const pontosDeduplicados = deduplicarPontosLoteEstrito(pontosAdaptados);
+        if (pontosDeduplicados.length === 0) return true;
+
+        const rowsSupabase = pontosDeduplicados.map(p => {
+          const v = localDb.getVeiculos().find(veic => String(veic.id) === String(p.veiculoId));
+          const tenantSeguro = (p as any).tenant_id || (p as any).tenantId || v?.tenant_id || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-pmcv';
+          const sessaoSegura = p.sessaoId && sessoesValidas.has(String(p.sessaoId)) ? String(p.sessaoId) : null;
+          const ignicaoNum = Number(p.velocidade || 0) > 0 || Number(p.rpm || 0) > 400 ? 1 : (p.ignicao ? 1 : 0);
+          const odometroKmVeic = Number(v?.odometro_km || p.odometroKm || 0);
+          const dataHoraCriado = p.capturadoEm || new Date().toISOString();
+
+          return {
+            tenant_id: tenantSeguro,
+            sessao_id: sessaoSegura,
+            veiculo_id: String(p.veiculoId),
+            latitude: Number(p.latitude),
+            longitude: Number(p.longitude),
+            velocidade: Number(p.velocidade || 0),
+            rpm: p.rpm !== undefined && p.rpm !== null ? Number(p.rpm) : 0,
+            tensao_bateria: p.tensaoBateria !== undefined && p.tensaoBateria !== null ? Number(p.tensaoBateria) : null,
+            temperatura_motor: p.temperaturaMotor !== undefined && p.temperaturaMotor !== null ? Number(p.temperaturaMotor) : null,
             ignicao: Boolean(ignicaoNum === 1),
-            precisao_gps: p.precisao_gps !== undefined && p.precisao_gps !== null ? Number(p.precisao_gps) : (p.precisao !== undefined && p.precisao !== null ? Number(p.precisao) : null),
-            distancia_percorrida_m: p.distancia_percorrida_m !== undefined && p.distancia_percorrida_m !== null ? Number(p.distancia_percorrida_m) : 0,
-            odometro_km: p.odometro_km !== undefined && p.odometro_km !== null ? Number(Number(p.odometro_km).toFixed(2)) : (odometroKmVeic || null),
+            precisao_gps: p.precisaoGps !== undefined && p.precisaoGps !== null ? Number(p.precisaoGps) : null,
+            distancia_percorrida_m: p.distanciaPercorridaM !== undefined && p.distanciaPercorridaM !== null ? Number(p.distanciaPercorridaM) : 0,
+            odometro_km: p.odometroKm !== undefined && p.odometroKm !== null ? Number(Number(p.odometroKm).toFixed(2)) : (odometroKmVeic || null),
             evento_tipo: 'TRACKING_BATCH',
             criado_em: dataHoraCriado,
             capturado_em: dataHoraCriado

@@ -277,24 +277,78 @@ export interface PontoTelemetriaItem {
 }
 
 /**
+ * Deduplicação estrita de pontos em lote para evitar inserções redundantes no historico_posicoes:
+ * Elimina registros do mesmo sessao_id / veiculo_id quando ocorrerem no mesmo segundo (< 1000ms)
+ * e na mesma coordenada (delta lat/lng < 0.00002 graus), preservando preferencialmente leituras
+ * com odometro_km e distancia_percorrida_m preenchidos.
+ */
+export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): PontoTelemetriaItem[] {
+  if (!pontos || pontos.length <= 1) return pontos || [];
+
+  const resultado: PontoTelemetriaItem[] = [];
+
+  for (const ponto of pontos) {
+    const timeMs = ponto.capturadoEm ? new Date(ponto.capturadoEm).getTime() : Date.now();
+    const lat = Number(ponto.latitude);
+    const lng = Number(ponto.longitude);
+    const sessaoStr = String(ponto.sessaoId || '');
+    const veicStr = String(ponto.veiculoId || '');
+
+    // Verifica se já existe um ponto similar na janela estrita de 1000ms e 0.00002 graus
+    const indiceDuplicado = resultado.findIndex(existente => {
+      const exTimeMs = existente.capturadoEm ? new Date(existente.capturadoEm).getTime() : 0;
+      const exLat = Number(existente.latitude);
+      const exLng = Number(existente.longitude);
+      const exSessaoStr = String(existente.sessaoId || '');
+      const exVeicStr = String(existente.veiculoId || '');
+
+      const mesmoVeicSessao = (exVeicStr === veicStr) && (exSessaoStr === sessaoStr);
+      const diffTempo = Math.abs(timeMs - exTimeMs);
+      const diffLat = Math.abs(lat - exLat);
+      const diffLng = Math.abs(lng - exLng);
+
+      return mesmoVeicSessao && diffTempo < 1000 && diffLat < 0.00002 && diffLng < 0.00002;
+    });
+
+    if (indiceDuplicado >= 0) {
+      const existente = resultado[indiceDuplicado];
+      // Critério de desempate: prioriza o que tiver métricas ricas de odômetro e distância
+      const pesoExistente = (existente.odometroKm !== null && existente.odometroKm !== undefined ? 2 : 0) +
+                            (existente.distanciaPercorridaM !== null && existente.distanciaPercorridaM !== undefined && existente.distanciaPercorridaM > 0 ? 1 : 0);
+      const pesoNovo = (ponto.odometroKm !== null && ponto.odometroKm !== undefined ? 2 : 0) +
+                       (ponto.distanciaPercorridaM !== null && ponto.distanciaPercorridaM !== undefined && ponto.distanciaPercorridaM > 0 ? 1 : 0);
+
+      if (pesoNovo > pesoExistente) {
+        resultado[indiceDuplicado] = ponto;
+      }
+    } else {
+      resultado.push(ponto);
+    }
+  }
+
+  return resultado;
+}
+
+// Trava contra execuções concorrentes ou sobrepostas de gravação de lote no mesmo intervalo
+let isGravandoLoteSupabaseEmProgresso = false;
+
+/**
  * Gravação de Lote (Batch) de Pontos de Telemetria no Supabase a cada 30 segundos
  */
 export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]): Promise<boolean> {
   if (!isSupabaseConfigured || !supabase || !pontos || pontos.length === 0) return false;
+  if (isGravandoLoteSupabaseEmProgresso) {
+    console.warn('[SupabaseTelemetria] Drenagem/gravação de lote em andamento, adiando execução concorrente.');
+    return false;
+  }
 
+  isGravandoLoteSupabaseEmProgresso = true;
   try {
     const tenantPadraoLote = getTenantAtivoConsistente();
 
-    // Deduplicação em memória do lote: evitar duplicatas de mesmo sessao_id + veiculo_id + capturadoEm/timestamp
-    const vistos = new Set<string>();
-    const pontosUnicos: PontoTelemetriaItem[] = [];
-    for (const p of pontos) {
-      const chavePonto = `${p.sessaoId || 'sem_sessao'}_${p.veiculoId}_${p.capturadoEm || p.latitude + ',' + p.longitude}`;
-      if (!vistos.has(chavePonto)) {
-        vistos.add(chavePonto);
-        pontosUnicos.push(p);
-      }
-    }
+    // Deduplicação estrita de pontos em lote
+    const pontosUnicos = deduplicarPontosLoteEstrito(pontos);
+    if (pontosUnicos.length === 0) return true;
 
     const rows = pontosUnicos.map(p => {
       const agoraIso = p.capturadoEm || new Date().toISOString();
@@ -362,6 +416,8 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
   } catch (err) {
     console.error('[SupabaseTelemetria] Falha geral ao gravar lote:', err);
     return false;
+  } finally {
+    isGravandoLoteSupabaseEmProgresso = false;
   }
 }
 
