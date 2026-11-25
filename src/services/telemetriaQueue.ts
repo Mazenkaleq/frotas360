@@ -216,7 +216,7 @@ export class TelemetriaQueueService {
                 finalizado_em: fimIso,
                 encerrado_em: fimIso
               };
-              if (s.odometro_final) {
+              if (s.odometro_final !== null && s.odometro_final !== undefined) {
                 updateData.km_final = Number(s.odometro_final);
                 updateData.hodometro_final = Number(s.odometro_final);
               }
@@ -241,7 +241,38 @@ export class TelemetriaQueueService {
         }
       }
 
-      // 2. Sincroniza lote de posições pendentes
+      // 2. Sincroniza pontos pendentes de pontos_trajeto (se houver registros gravados offline)
+      if (sqliteStorage.isAvailable() && isSupabaseConfigured && supabase) {
+        try {
+          const pontosTrajeto = await sqliteStorage.obterPontosTrajetoPendentes(50);
+          if (pontosTrajeto && pontosTrajeto.length > 0) {
+            const trajetoBatch: PontoTelemetriaItem[] = pontosTrajeto.map(pt => ({
+              sessaoId: pt.sessao_id,
+              veiculoId: pt.sessao_id, // Identificador de contexto
+              tenantId: 'tenant-pmcv',
+              latitude: Number(pt.latitude),
+              longitude: Number(pt.longitude),
+              velocidade: 0,
+              rpm: 0,
+              ignicao: 1,
+              eventoTipo: 'TRAJETO_OFFLINE',
+              capturadoEm: pt.criado_em
+            }));
+
+            const okTrajeto = await gravarLoteTelemetriaSupabase(trajetoBatch);
+            if (okTrajeto) {
+              const trajetoIds = pontosTrajeto.map(p => Number(p.id));
+              await sqliteStorage.marcarPontosTrajetoSincronizados(trajetoIds);
+              console.info(`[TelemetriaQueue] ${trajetoIds.length} pontos de pontos_trajeto sincronizados e purgados com sucesso.`);
+            }
+          }
+        } catch (tErr: any) {
+          const errDetail = tErr?.message || JSON.stringify(tErr);
+          console.warn(`[TelemetriaQueue] Aviso ao sincronizar pontos_trajeto: ${errDetail}`);
+        }
+      }
+
+      // 3. Sincroniza lote de posições pendentes da telemetria_queue
       const pendentes = await this.obterPontosPendentes(50);
       if (!pendentes || pendentes.length === 0) return false;
 

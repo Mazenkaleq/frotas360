@@ -206,6 +206,11 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       throw new Error('SQLite nativo indisponível');
     }
 
+    // Garante que o ID seja sempre único e determinístico
+    const pontoId = (ponto.id && String(ponto.id).trim().length > 0)
+      ? String(ponto.id)
+      : `pt-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+
     const query = `
       INSERT OR REPLACE INTO telemetria_queue (
         id, sessao_id, veiculo_id, tenant_id, latitude, longitude,
@@ -216,10 +221,10 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
     `;
 
     const params = [
-      String(ponto.id),
+      pontoId,
       ponto.sessao_id || '',
       ponto.veiculo_id || '',
-      ponto.tenant_id || 'default',
+      ponto.tenant_id || 'tenant-pmcv',
       ponto.latitude || 0,
       ponto.longitude || 0,
       ponto.velocidade || 0,
@@ -249,13 +254,14 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
   public async obterPontosPendentes(limite: number = 50): Promise<PontoOfflineFila[]> {
     if (!this.isAvailable() || !this.db) return [];
 
+    // Prioriza itens PENDING ou ERROR com menos de 5 tentativas ordenados cronologicamente (ASC)
     const query = `
       SELECT id, sessao_id, veiculo_id, tenant_id, latitude, longitude,
              velocidade, rpm, ignicao, distancia_percorrida_m, odometro_km,
              precisao_gps, tensao_bateria, temperatura_motor, rumo,
              fonte_dado, capturado_em, sync_status
       FROM telemetria_queue
-      WHERE sync_status IN ('PENDING', 'ERROR')
+      WHERE sync_status = 'PENDING' OR (sync_status = 'ERROR' AND tentativas < 5)
       ORDER BY capturado_em ASC
       LIMIT ?;
     `;
@@ -434,6 +440,40 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
   }
 
   /**
+   * Obtém pontos pendentes de pontos_trajeto (sincronizado = 0) para drenagem ao Supabase
+   */
+  public async obterPontosTrajetoPendentes(limite: number = 50): Promise<any[]> {
+    if (!this.isAvailable() || !this.db) return [];
+    try {
+      const query = `
+        SELECT id, sessao_id, latitude, longitude, criado_em 
+        FROM pontos_trajeto 
+        WHERE sincronizado = 0 
+        ORDER BY id ASC 
+        LIMIT ?;
+      `;
+      const res = await this.db.query(query, [limite]);
+      return res.values || [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /**
+   * Marca pontos de pontos_trajeto como sincronizados e purga os já enviados para evitar crescimento infinito
+   */
+  public async marcarPontosTrajetoSincronizados(ids: number[]): Promise<void> {
+    if (!this.isAvailable() || !this.db || !ids || ids.length === 0) return;
+    try {
+      const placeholders = ids.map(() => '?').join(',');
+      // Deleta diretamente os pontos confirmados para evitar acúmulo de registros órfãos
+      await this.db.run(`DELETE FROM pontos_trajeto WHERE id IN (${placeholders});`, ids);
+    } catch (e) {
+      console.warn('[SqliteStorage] Falha ao purgar pontos_trajeto sincronizados:', e);
+    }
+  }
+
+  /**
    * Obtém os últimos registros de diagnóstico gravados pelo TrackingForegroundService ou SQLite
    */
   public async obterUltimosDiagnosticos(limite: number = 50): Promise<any[]> {
@@ -513,7 +553,7 @@ export async function inicializarBancoLocal() {
     : await sqlite.createConnection('frotas_local_db', false, 'no-encryption', 1, false);
   await db.open();
 
-  // Criação da tabela blindada para offline-first
+  // Definição canônica unificada de pontos_trajeto
   const schema = `
     CREATE TABLE IF NOT EXISTS pontos_trajeto (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -523,7 +563,8 @@ export async function inicializarBancoLocal() {
       criado_em TEXT NOT NULL,
       sincronizado INTEGER DEFAULT 0
     );
-    CREATE INDEX IF NOT EXISTS idx_pontos_sync ON pontos_trajeto (sincronizado);
+    CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sessao ON pontos_trajeto (sessao_id);
+    CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sync ON pontos_trajeto (sincronizado);
   `;
   await db.execute(schema);
   return db;

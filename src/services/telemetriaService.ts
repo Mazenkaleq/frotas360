@@ -240,10 +240,15 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
   if (!isSupabaseConfigured || !supabase || !pontos || pontos.length === 0) return false;
 
   try {
+    const tenantSessaoStorage = typeof localStorage !== 'undefined'
+      ? (localStorage.getItem('frotas360_condutor_tenant_id') || localStorage.getItem('frotas360_tenant_id'))
+      : null;
+
     const rows = pontos.map(p => {
       const agoraIso = p.capturadoEm || new Date().toISOString();
+      const tenantFinal = String(p.tenantId || tenantSessaoStorage || 'tenant-pmcv');
       return {
-        tenant_id: String(p.tenantId || 'tenant-pmcv'),
+        tenant_id: tenantFinal,
         sessao_id: p.sessaoId ? String(p.sessaoId) : null,
         veiculo_id: String(p.veiculoId),
         latitude: Number(p.latitude),
