@@ -1,7 +1,9 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { sqliteStorage } from './sqliteStorageService';
 
-const REQUIRED_IDLE_CYCLES = 17; // ~25 segundos (17 ciclos de 1.5s) com RPM=0 e Vel=0 para confirmação robusta de corte real
+// Encerramento rápido exclusivo com corte real de ignição (RPM=0 e Vel=0 por 2 ciclos = ~3 segundos)
+// Parada temporária com motor ligado (RPM > 0, semáforo, marcha lenta) NUNCA encerra a sessão.
+const REQUIRED_IDLE_CYCLES = 2; // ~3 segundos (2 ciclos de 1.5s) com RPM=0 e Vel=0 para confirmação de corte real
 let idleCounter = 0;
 
 export interface WatchdogIgnicaoResultado {
@@ -26,12 +28,14 @@ export async function processarWatchdogIgnicao(
 ): Promise<WatchdogIgnicaoResultado> {
   const rpmNum = Number(rpm || 0);
   const velNum = Number(velocidade || 0);
+  // O motor só é considerado desligado se RPM for estritamente 0 e velocidade for inferior a 1.0 km/h.
+  // Se RPM > 0 (mesmo com velocidade 0 em semáforo ou marcha lenta), a sessão NUNCA encerra.
   const motorDesligado = rpmNum === 0 && velNum < 1.0;
 
   if (motorDesligado && sessaoAtivaId) {
     idleCounter++;
     if (idleCounter >= REQUIRED_IDLE_CYCLES) {
-      console.log(`[WATCHDOG] Motor desligado detectado (${idleCounter} ciclos com RPM=0 e Vel=0). Encerrando sessão automaticamente...`);
+      console.log(`[WATCHDOG] Motor desligado confirmado (${idleCounter} ciclos com RPM=0 e Vel=0). Encerrando sessão de forma rápida...`);
       const timestampFim = new Date().toISOString();
       const sessaoIdStr = String(sessaoAtivaId);
 

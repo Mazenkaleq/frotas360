@@ -222,6 +222,8 @@ export const PainelCondutorNativo: React.FC = () => {
   const encerrandoRef = useRef<boolean>(false);
   const emParadaTemporariaModoARef = useRef<boolean>(false);
   const descartePrimeiroGpsAposRetornoRef = useRef<boolean>(false);
+  // Trava imediata contra pacotes residuais após corte de ignição
+  const motorDesligadoCorteRef = useRef<boolean>(false);
 
   // Fila de buffer em memória para batch insert de alta performance no Supabase (BUILD-220)
   const bufferPontosSupabaseRef = useRef<PontoTelemetriaItem[]>([]);
@@ -833,7 +835,8 @@ export const PainelCondutorNativo: React.FC = () => {
 
   // 4.1 Monitoramento de Ignição e Auto-Checkout em Segundo Plano (Zero-Touch)
   // Regra de Corrida Única (1 ignição = 1 sessao_id): NÃO encerrar em paradas de semáforo com motor ligado.
-  // Só encerrar quando houver desligamento real e persistente comprovado por >= 25 segundos contínuos (RPM = 0 e Tensão baixa)
+  // Só encerrar quando houver desligamento real comprovado (RPM = 0 e Tensão baixa / ignicao = false).
+  // Ao detectar corte real, interrompe imediatamente o loop de telemetria e encerra rápido sem pacotes residuais.
   useEffect(() => {
     let contadorIgnicaoDesligada = 0;
 
@@ -845,10 +848,12 @@ export const PainelCondutorNativo: React.FC = () => {
 
       if (ignicaoDesligada) {
         contadorIgnicaoDesligada++;
+        // Interrompe imediatamente qualquer envio de telemetria residual com ignição ativa
+        motorDesligadoCorteRef.current = true;
 
-        // Exige >= 25 segundos contínuos de corte de ignição real confirmado antes de encerrar o turno
-        if (contadorIgnicaoDesligada >= 25 && sessaoAtiva && !encerrandoRef.current) {
-          console.log('[Zero-Touch] Ignição desligada confirmada por 25s contínuos. Encerrando turno automaticamente...');
+        // Encerramento rápido: 2 segundos contínuos de corte de ignição real confirmado encerram a corrida
+        if (contadorIgnicaoDesligada >= 2 && sessaoAtiva && !encerrandoRef.current) {
+          console.log('[Zero-Touch] Ignição desligada confirmada. Encerrando turno rapidamente...');
           encerrandoRef.current = true;
 
           try {
@@ -873,8 +878,9 @@ export const PainelCondutorNativo: React.FC = () => {
           }
         }
       } else {
-        // Se a ignição estiver ligada (ou motor em rotação no semáforo), reseta o contador de segurança
+        // Se a ignição estiver ligada (ou motor em rotação no semáforo / marcha lenta), reseta imediatamente
         contadorIgnicaoDesligada = 0;
+        motorDesligadoCorteRef.current = false;
       }
     };
 
@@ -1233,6 +1239,11 @@ export const PainelCondutorNativo: React.FC = () => {
                 }
               }
 
+              // Se houver corte de ignição detectado, bloqueia imediatamente o envio de telemetria residual
+              if (motorDesligadoCorteRef.current || (obdLive.rpm === 0 && velKmH === 0 && obdData.ignicao === false)) {
+                return;
+              }
+
               const resEnvio = await supabaseApi.enviarTelemetriaPosicao({
                 veiculo_id: veiculoAtivo.id,
                 tenant_id: tenantIdFinal,
@@ -1244,7 +1255,7 @@ export const PainelCondutorNativo: React.FC = () => {
                 longitude: lngEnvio,
                 velocidade: velKmH,
                 rumo: heading || 0,
-                ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
+                ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : (motorDesligadoCorteRef.current ? 0 : (obdData.ignicao ? 1 : 0)),
                 rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
                 temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
                 tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
@@ -1292,6 +1303,8 @@ export const PainelCondutorNativo: React.FC = () => {
       const velKmH = velObd >= 3.5 ? Math.round(velObd) : (ultimaVelocidadeRef.current >= 3.5 ? ultimaVelocidadeRef.current : 0);
 
       // Transmite se houver sessão ativa e veículo em deslocamento ou com motor ligado em marcha lenta (RPM > 0)
+      // Se a ignição foi cortada/desligada, bloqueia imediatamente o envio residual
+      if (motorDesligadoCorteRef.current) return;
       const deveTransmitir = sessaoAtiva && (velKmH >= 1 || (obdLive.rpm && obdLive.rpm > 0) || (obdData.rpm && obdData.rpm > 0));
       if (!deveTransmitir) return;
 
@@ -1587,15 +1600,20 @@ export const PainelCondutorNativo: React.FC = () => {
           ciclosRpmZeroConsecutivosRef.current = 0;
         }
 
-        // Ciclos consecutivos confirmam pré-condição de motor em repouso (>= 10 ciclos de 1.5s = 15s)
-        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 10;
+        // Ciclos consecutivos confirmam pré-condição de motor em repouso (>= 2 ciclos de 1.5s = ~3s para resposta rápida)
+        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 2;
 
         // O motor só é considerado desligado se o corte foi confirmado com RPM=0 e Vel=0 por tempo persistente,
-        // ou se houve desconexão total com veículo parado por mais de 25 segundos contínuos.
+        // ou se houve desconexão total com veículo parado por mais de 5 segundos contínuos.
+        // NUNCA desliga se o veículo estiver em deslocamento ou com motor comprovadamente ligado (marcha lenta / semáforo).
         const motorDesligado = !emDeslocamentoReal && veiculoParadoEstrito && !motorComprovadamenteLigado && (
           (corteIgnicaoConfirmado && rpmReal === 0) ||
-          (obdDesconectado && tempoSemRespostaObdMs >= 25000)
+          (obdDesconectado && tempoSemRespostaObdMs >= 5000)
         );
+
+        if (motorDesligado) {
+          motorDesligadoCorteRef.current = true;
+        }
 
         // Se estiver offline/sem internet mas com sessão ativa, garante que o timer de corte NÃO dispare se houver motor ligado
         if (estaSemConexaoInternet && (emDeslocamentoReal || motorComprovadamenteLigado)) {
@@ -1613,15 +1631,15 @@ export const PainelCondutorNativo: React.FC = () => {
         if (sessaoAtiva && motorDesligado) {
           if (modoEncerramento === 'MODO_B_IMEDIATO' || tempoToleranciaMinutos === 0) {
             // =====================================================================
-            // MODO B: Corte por Ignição desligada (persistente por pelo menos 25 segundos)
+            // MODO B: Corte por Ignição desligada (rápido e exclusivo ao desligar o motor)
             // =====================================================================
             if (!inicioCorteIgnicaoRef.current) {
               inicioCorteIgnicaoRef.current = Date.now();
-              console.log('[Modo B - Watchdog] Corte de ignição detectado (RPM=0). Iniciando janela de confirmação de 25 segundos...');
+              console.log('[Modo B - Watchdog] Corte de ignição detectado (RPM=0). Aguardando confirmação rápida (3s)...');
             } else {
               const decorridoCorteMs = Date.now() - inicioCorteIgnicaoRef.current;
-              if (decorridoCorteMs >= 25000 && !encerrandoRef.current) {
-                console.log(`[Modo B - Corte Confirmado] Motor permaneceu desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s (>= 25s). Encerrando turno e liberando viatura...`);
+              if (decorridoCorteMs >= 3000 && !encerrandoRef.current) {
+                console.log(`[Modo B - Corte Confirmado] Motor desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s (>= 3s). Encerrando turno rapidamente e liberando viatura...`);
                 encerrandoRef.current = true;
 
                 // Limpeza visual imediata no disparo do evento por RPM 0
