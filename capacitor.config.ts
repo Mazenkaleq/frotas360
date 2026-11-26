@@ -6,7 +6,19 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   // Removemos o bloco 'server: { url: ... }' para que o app carregue os arquivos da pasta 'dist' localmente no aparelho
   android: {
-    versionCode: 258
+    versionCode: 273
+  },
+  plugins: {
+    SplashScreen: {
+      launchShowDuration: 2000,
+      launchAutoHide: true,
+      backgroundColor: "#010810",
+      androidSplashResourceName: "splash",
+      androidScaleType: "CENTER_INSIDE",
+      showSpinner: false,
+      splashFullScreen: true,
+      splashImmersive: true
+    }
   }
 };
 
