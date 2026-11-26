@@ -112,7 +112,7 @@ export const MatrizRBAC: React.FC = () => {
         return;
       }
 
-      // Consulta no Cloudflare D1 com fallback de tenant caso seja perfil herdado
+      // Consulta no Supabase com fallback de tenant caso seja perfil herdado
       let permissoes = await supabaseApi.getPermissoesPorPerfil(perfilIdAlvo, tenantIdAlvo);
       if ((!permissoes || permissoes.length === 0) && tenantIdAlvo !== 'tenant-matriz-global') {
         // Tenta buscar no escopo global caso não haja registros no tenant local
@@ -207,7 +207,7 @@ export const MatrizRBAC: React.FC = () => {
     );
   };
 
-  // Salva em lote na Cloudflare D1 com os parâmetros EXATOS (tenant_id e perfil_id)
+  // Salva em lote no Supabase com os parâmetros EXATOS (tenant_id e perfil_id)
   const salvarMatrizEmLote = async () => {
     try {
       setSalvando(true);
@@ -233,7 +233,7 @@ export const MatrizRBAC: React.FC = () => {
         await recarregarPermissoes();
       }
 
-      setMensagemSucesso('Permissões dos 11 módulos salvas com sucesso no Cloudflare D1!');
+      setMensagemSucesso('Permissões dos 11 módulos salvas com sucesso no Supabase!');
       setTimeout(() => setMensagemSucesso(null), 4000);
     } catch (err) {
       console.error('Erro ao salvar permissões RBAC:', err);
@@ -264,11 +264,11 @@ export const MatrizRBAC: React.FC = () => {
       setNovoNomePerfil('');
       setNovaDescricaoPerfil('');
       setErroModal('');
-      setMensagemSucesso(`Perfil "${criado.nome_perfil}" cadastrado com sucesso no Cloudflare D1 com permissões padrão!`);
+      setMensagemSucesso(`Perfil "${criado.nome_perfil}" cadastrado com sucesso no Supabase com permissões padrão!`);
       setTimeout(() => setMensagemSucesso(null), 5000);
     } catch (err: any) {
-      console.error('[MatrizRBAC] Erro ao criar perfil no D1:', err);
-      setErroModal(err?.message || 'Erro ao criar perfil no Cloudflare D1. Tente novamente.');
+      console.error('[MatrizRBAC] Erro ao criar perfil:', err);
+      setErroModal(err?.message || 'Erro ao criar perfil no Supabase. Tente novamente.');
     } finally {
       setSalvandoModal(false);
     }
@@ -380,7 +380,7 @@ export const MatrizRBAC: React.FC = () => {
             <div>
               <span className="font-semibold">Perfil Super Administrador do Sistema:</span>
               <p className="text-xs text-sky-200/80 mt-0.5">
-                Este perfil possui privilégios totais e bypass garantido em nível de infraestrutura no Cloudflare D1 e frontend. As alterações salvas aqui documentam a matriz corporativa.
+                Este perfil possui privilégios totais e bypass garantido em nível de infraestrutura no Supabase e frontend. As alterações salvas aqui documentam a matriz corporativa.
               </p>
             </div>
           </div>
@@ -632,7 +632,7 @@ export const MatrizRBAC: React.FC = () => {
         {/* Rodapé com Informações Técnicas */}
         <div className="p-4 bg-slate-950/60 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500 gap-2">
           <span>
-            Estrutura vinculada à tabela SQLite D1: <code className="text-slate-400 font-mono">perfil_permissoes_modulos</code>
+            Estrutura vinculada à tabela: <code className="text-slate-400 font-mono">perfil_permissoes_modulos</code>
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
@@ -728,7 +728,7 @@ export const MatrizRBAC: React.FC = () => {
                   {salvandoModal ? (
                     <>
                       <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      <span>Gravando no D1...</span>
+                      <span>Gravando no Supabase...</span>
                     </>
                   ) : (
                     <>

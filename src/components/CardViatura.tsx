@@ -830,7 +830,7 @@ export const CardViatura: React.FC<CardViaturaProps> = ({
               {onInjetarPontoTeste && (
                 <button
                   onClick={() => onInjetarPontoTeste(veiculo.id)}
-                  title="Injeta coordenada teste no dispositivo para validação offline e sincronização D1"
+                  title="Injeta coordenada teste no dispositivo para validação offline e sincronização com Supabase"
                   className="px-1.5 py-0.5 text-[9px] font-semibold text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg border border-slate-700 cursor-pointer"
                 >
                   + Ponto

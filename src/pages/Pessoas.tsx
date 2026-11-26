@@ -103,8 +103,8 @@ export const Pessoas: React.FC = () => {
       setMotoristas(mots || []);
       setDepartamentos(deps || []);
     } catch (e: any) {
-      console.error('Erro ao carregar pessoas/motoristas do D1:', e);
-      setErro('Falha ao carregar registros do Cloudflare D1.');
+      console.error('Erro ao carregar pessoas/motoristas:', e);
+      setErro('Falha ao carregar registros do Supabase.');
     } finally {
       setCarregando(false);
     }
@@ -170,7 +170,7 @@ export const Pessoas: React.FC = () => {
           departamento_id: motDepartamentoId || null,
           foto_url: motFotoUrl || ''
         });
-        setSucesso(`Motorista "${motNome}" atualizado com sucesso no Cloudflare D1!`);
+        setSucesso(`Motorista "${motNome}" atualizado com sucesso no Supabase!`);
       } else {
         if (!targetTid) {
           setErro('Erro de isolamento: Nenhuma entidade selecionada.');
@@ -189,7 +189,7 @@ export const Pessoas: React.FC = () => {
           status: 'ativo',
           foto_url: motFotoUrl || undefined
         });
-        setSucesso(`Motorista "${novo.nome}" cadastrado com sucesso no Cloudflare D1!`);
+        setSucesso(`Motorista "${novo.nome}" cadastrado com sucesso no Supabase!`);
       }
 
       await carregarDados();
@@ -200,8 +200,8 @@ export const Pessoas: React.FC = () => {
         setMotEditando(null);
       }, 1200);
     } catch (err: any) {
-      console.error('Erro ao salvar motorista no D1:', err);
-      setErro(`Erro ao gravar no Cloudflare D1: ${err.message || 'Falha de conexão'}`);
+      console.error('Erro ao salvar motorista:', err);
+      setErro(`Erro ao gravar no Supabase: ${err.message || 'Falha de conexão'}`);
     } finally {
       setSalvando(false);
     }
@@ -229,7 +229,7 @@ export const Pessoas: React.FC = () => {
       try {
         await storeExcluirMotorista(motExcluindo.id);
       } catch (localErr) {
-        console.warn('[Pessoas] Alerta secundário na sincronização local/D1 pós-exclusão Supabase:', localErr);
+        console.warn('[Pessoas] Alerta secundário na sincronização local pós-exclusão Supabase:', localErr);
       }
 
       // Atualização imediata do estado da UI para sumir instantaneamente da tela
@@ -260,8 +260,8 @@ export const Pessoas: React.FC = () => {
   const handleSucessoUsuario = (usr: Usuario, isEdicao: boolean) => {
     setSucesso(
       isEdicao
-        ? `Usuário "${usr.nome}" atualizado com sucesso no Cloudflare D1!`
-        : `Usuário "${usr.nome}" cadastrado com sucesso no Cloudflare D1!`
+        ? `Usuário "${usr.nome}" atualizado com sucesso no Supabase!`
+        : `Usuário "${usr.nome}" cadastrado com sucesso no Supabase!`
     );
     setTimeout(() => setSucesso(null), 4000);
   };
@@ -271,12 +271,12 @@ export const Pessoas: React.FC = () => {
     try {
       setExcluindo(true);
       await storeExcluirUsuario(usuarioExcluindo.id);
-      setSucesso(`Usuário "${usuarioExcluindo.nome}" excluído com sucesso do Cloudflare D1!`);
+      setSucesso(`Usuário "${usuarioExcluindo.nome}" excluído com sucesso do Supabase!`);
       setUsuarioExcluindo(null);
       setTimeout(() => setSucesso(null), 4000);
     } catch (err: any) {
       console.error('Erro ao excluir usuário:', err);
-      setErro(`Falha ao excluir usuário no Cloudflare D1: ${err.message || 'Erro inesperado'}`);
+      setErro(`Falha ao excluir usuário no Supabase: ${err.message || 'Erro inesperado'}`);
     } finally {
       setExcluindo(false);
     }
@@ -296,7 +296,7 @@ export const Pessoas: React.FC = () => {
       );
       setTimeout(() => setSucesso(null), 3000);
     } catch (err: any) {
-      setErro('Falha ao alterar status do usuário no Cloudflare D1.');
+      setErro('Falha ao alterar status do usuário no Supabase.');
     }
   };
 
@@ -441,7 +441,7 @@ export const Pessoas: React.FC = () => {
           {carregando ? (
             <div className="p-12 text-center text-slate-400 text-sm">
               <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-brand-primary mb-3" />
-              <p>Carregando condutores do Cloudflare D1...</p>
+              <p>Carregando condutores do Supabase...</p>
             </div>
           ) : motoristasFiltrados.length === 0 ? (
             <div className="bg-slate-900/40 p-12 rounded-3xl border border-slate-800 text-center max-w-xl mx-auto space-y-4">
@@ -455,7 +455,7 @@ export const Pessoas: React.FC = () => {
                 <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                   {buscaMotorista
                     ? `Não encontramos registros para o termo "${buscaMotorista}".`
-                    : 'Nenhum motorista ou condutor de viatura cadastrado no Cloudflare D1 para este tenant. Clique no botão abaixo para adicionar.'}
+                    : 'Nenhum motorista ou condutor de viatura cadastrado no Supabase para este tenant. Clique no botão abaixo para adicionar.'}
                 </p>
               </div>
               {!buscaMotorista && (
@@ -629,7 +629,7 @@ export const Pessoas: React.FC = () => {
                 <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                   {buscaUsuario
                     ? `Não encontramos usuários correspondentes ao filtro "${buscaUsuario}".`
-                    : 'Nenhum operador ou usuário de sistema cadastrado para esta entidade no Cloudflare D1. Clique no botão abaixo para adicionar.'}
+                    : 'Nenhum operador ou usuário de sistema cadastrado para esta entidade no Supabase. Clique no botão abaixo para adicionar.'}
                 </p>
               </div>
               {!buscaUsuario && (
@@ -848,7 +848,7 @@ export const Pessoas: React.FC = () => {
                   </div>
 
                   <p className="text-[11px] text-slate-400 leading-relaxed">
-                    Formato quadrado <span className="text-emerald-400 font-semibold">WebP 240x240</span> ultracompacto (8-15 KB), processado via Canvas para persistência direta no D1.
+                    Formato quadrado <span className="text-emerald-400 font-semibold">WebP 240x240</span> ultracompacto (8-15 KB), processado via Canvas para persistência direta no Supabase.
                   </p>
                 </div>
               </div>
@@ -991,7 +991,7 @@ export const Pessoas: React.FC = () => {
                   disabled={salvando}
                   className="px-5 py-2.5 bg-brand-primary hover:bg-brand-primary-hover text-white text-xs font-bold rounded-xl shadow-lg transition-all cursor-pointer flex items-center gap-2"
                 >
-                  {salvando ? 'Gravando no D1...' : (motEditando ? 'Salvar Alterações' : 'Cadastrar Condutor')}
+                  {salvando ? 'Gravando no Supabase...' : (motEditando ? 'Salvar Alterações' : 'Cadastrar Condutor')}
                 </button>
               </div>
             </form>
@@ -1053,7 +1053,7 @@ export const Pessoas: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-bold text-white">Excluir Usuário</h3>
-                <p className="text-xs text-slate-400">Esta ação executará um DELETE no Cloudflare D1</p>
+                <p className="text-xs text-slate-400">Esta ação executará um DELETE no Supabase</p>
               </div>
             </div>
 
@@ -1076,7 +1076,7 @@ export const Pessoas: React.FC = () => {
                 disabled={excluindo}
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-lg shadow-rose-900/30 transition-all cursor-pointer"
               >
-                {excluindo ? 'Excluindo...' : 'Sim, Excluir no D1'}
+                {excluindo ? 'Excluindo...' : 'Sim, Excluir no Supabase'}
               </button>
             </div>
           </div>

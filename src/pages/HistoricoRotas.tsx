@@ -102,7 +102,7 @@ interface ParadaDetectada {
   numero: number | null;
 }
 
-/** Interpreta datas do D1 (SQLite 'YYYY-MM-DD HH:MM:SS' em UTC) e ISO 8601. */
+/** Interpreta datas (SQLite 'YYYY-MM-DD HH:MM:SS' em UTC) e ISO 8601. */
 function parseTs(raw?: any): number {
   if (!raw) return NaN;
   const s = String(raw).trim();
@@ -2127,7 +2127,7 @@ const HistoricoRotas: React.FC = () => {
     if (!targetTid) return;
 
     const confirmou = window.confirm(
-      "Atenção SuperAdmin: Esta ação irá zerar permanentemente todo o histórico de posições e sessões no Cloudflare D1 e no Supabase. Deseja continuar?"
+      "Atenção SuperAdmin: Esta ação irá zerar permanentemente todo o histórico de posições e sessões no Supabase PostgreSQL. Deseja continuar?"
     );
     if (!confirmou) return;
 
@@ -2140,8 +2140,8 @@ const HistoricoRotas: React.FC = () => {
       });
 
       const msgDetalhe = resultado.supabaseSuccess
-        ? 'Histórico de telemetria zerado com sucesso nos dois bancos (D1 + Supabase).'
-        : 'Histórico de telemetria zerado no Cloudflare D1 (Supabase offline ou não configurado).';
+        ? 'Histórico de telemetria zerado com sucesso no Supabase PostgreSQL.'
+        : 'Histórico de telemetria processado localmente no SQLite.';
 
       setSucessoMsg(msgDetalhe);
       setModalLimparAberto(false);
@@ -2224,7 +2224,7 @@ const HistoricoRotas: React.FC = () => {
               <button
                 onClick={() => setModalLimparAberto(true)}
                 className="flex items-center gap-1.5 px-3 py-2 bg-red-600/15 hover:bg-red-600 text-red-400 hover:text-white rounded-xl border border-red-500/30 hover:border-red-500 text-xs font-bold transition-all shadow-md active:scale-95 cursor-pointer"
-                title="Exclusivo SuperAdmin: Limpar ou zerar histórico de posições e sessões (D1 + Supabase)"
+                title="Exclusivo SuperAdmin: Limpar ou zerar histórico de posições e sessões no Supabase"
               >
                 <Trash2 className="w-4 h-4" />
                 <span className="hidden sm:inline">Limpar Histórico</span>
@@ -2761,7 +2761,7 @@ const HistoricoRotas: React.FC = () => {
         <ModalDossiePDF dias={dossieDias} onFechar={() => setDossieAberto(false)} />
       )}
 
-      {/* Modal Exclusivo de Superadmin: Limpar / Zerar Histórico de Rotas no D1 (Renderizado no nível raiz absoluto) */}
+      {/* Modal Exclusivo de Superadmin: Limpar / Zerar Histórico de Rotas no Supabase (Renderizado no nível raiz absoluto) */}
       {modalLimparAberto && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm overflow-y-auto">
           <div 

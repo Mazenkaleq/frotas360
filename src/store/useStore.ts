@@ -199,7 +199,7 @@ export const useStore = create<AppState>((set, get) => ({
     try {
       set({ carregandoDados: true });
 
-      // 1. Restaurar sessão persistida do localStorage com validação D1
+      // 1. Restaurar sessão persistida do localStorage com validação Supabase
       const storedUserRaw = localStorage.getItem('frotas360_user') || localStorage.getItem('frotas360_usuario');
       let usuarioLogado: Usuario | null = null;
 
@@ -223,7 +223,7 @@ export const useStore = create<AppState>((set, get) => ({
         }
       }
 
-      // Se não há usuário autenticado e validado no D1, encerra inicialização e exibe Login
+      // Se não há usuário autenticado e validado no Supabase, encerra inicialização e exibe Login
       if (!usuarioLogado) {
         set({
           usuarioAtual: null,
@@ -511,7 +511,7 @@ export const useStore = create<AppState>((set, get) => ({
         console.warn('[useStore] Aviso ao iniciar GPS na condução:', resGps.error);
       }
 
-      // 2. Persiste estado de assunção da viatura no D1/local
+      // 2. Persiste estado de assunção da viatura no Supabase/local
       await supabaseApi.assumirViatura(veiculoId, mId, mNome, deviceUuid);
 
       // 3. Atualiza estado em memória

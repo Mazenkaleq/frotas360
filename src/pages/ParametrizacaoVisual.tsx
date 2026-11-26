@@ -836,7 +836,7 @@ export const ParametrizacaoVisual: React.FC = () => {
             </div>
 
             <div className="text-xs text-slate-500 leading-relaxed">
-              💡 As variáveis CSS <code className="text-sky-400">--color-primary</code>, <code className="text-indigo-400">--color-secondary</code> e <code className="text-emerald-400">--color-accent</code> são persistidas na tabela <code className="text-slate-300 font-mono">parametrizacao_sistema</code> do Cloudflare D1 e propagadas para todos os operadores da empresa.
+              💡 As variáveis CSS <code className="text-sky-400">--color-primary</code>, <code className="text-indigo-400">--color-secondary</code> e <code className="text-emerald-400">--color-accent</code> são persistidas na tabela <code className="text-slate-300 font-mono">parametrizacao_sistema</code> do Supabase e propagadas para todos os operadores da empresa.
             </div>
           </div>
         </div>

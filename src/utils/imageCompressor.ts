@@ -1,7 +1,7 @@
 /**
  * Utilitário de Compressão de Imagens ultra-leve com HTML Canvas
  * Converte imagens para WebP 240x240 com corte central (cover),
- * gerando DataURLs Base64 compactas (8KB - 15KB) para gravação direta no Cloudflare D1.
+ * gerando DataURLs Base64 compactas (8KB - 15KB) para gravação direta no Supabase.
  */
 
 export interface CompressImageOptions {

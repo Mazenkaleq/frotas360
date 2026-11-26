@@ -84,7 +84,7 @@ export function calcularStatusConexao(veiculo?: Veiculo): StatusConexaoReal {
     badgeFonte = '🔌 OBD2 4G Nativo';
   }
 
-  // 2. Calcular tempo decorrido desde a última leitura (prioriza ultima_atualizacao do D1)
+  // 2. Calcular tempo decorrido desde a última leitura (prioriza ultima_atualizacao do Supabase)
   let minutosAtras = 999;
   let ultimaColetaTexto = 'Desconhecido';
 

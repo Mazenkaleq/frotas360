@@ -45,7 +45,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
   const tipoConta = tenantAtual?.tipo_conta || 'governo';
   const targetTid = tenantAtual?.id || tenantAtivoId;
 
-  // Dados auxiliares carregados do D1
+  // Dados auxiliares carregados do Supabase
   const [departamentos, setDepartamentos] = useState<UnidadeDepartamento[]>([]);
   const [motoristas, setMotoristas] = useState<Motorista[]>([]);
 
@@ -264,7 +264,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
 
     } catch (err: any) {
       console.error('Erro ao cadastrar veículo com rastreador:', err);
-      setErro('Falha ao gravar no Cloudflare D1. Verifique a conexão e tente novamente.');
+      setErro('Falha ao gravar no Supabase. Verifique a conexão e tente novamente.');
     } finally {
       setSalvando(false);
     }
@@ -291,8 +291,8 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
               </h2>
               <p className="text-xs text-slate-400">
                 {veiculoParaEditar
-                  ? 'Atualize os dados cadastrais, secretaria e modalidade de rastreamento no D1'
-                  : 'Cadastro integrado no Cloudflare D1 com vínculo direto de hardware OBD2 e condutor'}
+                  ? 'Atualize os dados cadastrais, secretaria e modalidade de rastreamento no Supabase'
+                  : 'Cadastro integrado no Supabase com vínculo direto de hardware OBD2 e condutor'}
               </p>
             </div>
           </div>
@@ -675,7 +675,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
                     </label>
 
                     <p className="text-[11px] text-sky-300/80">
-                      💡 <strong>Tolerância Offline:</strong> O celular armazena os pontos em fila local mesmo em áreas rurais ou sem sinal e sincroniza tudo com o Cloudflare D1 assim que a conexão retornar.
+                      💡 <strong>Tolerância Offline:</strong> O celular armazena os pontos em fila local mesmo em áreas rurais ou sem sinal e sincroniza tudo com o Supabase assim que a conexão retornar.
                     </p>
                   </div>
                 )}

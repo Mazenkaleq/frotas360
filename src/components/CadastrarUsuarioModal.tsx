@@ -156,8 +156,8 @@ export const CadastrarUsuarioModal: React.FC<CadastrarUsuarioModalProps> = ({
         onClose();
       }
     } catch (err: any) {
-      console.error('Erro ao salvar usuário no D1:', err);
-      setErro(err?.message || 'Falha ao persistir usuário no Cloudflare D1.');
+      console.error('Erro ao salvar usuário:', err);
+      setErro(err?.message || 'Falha ao persistir usuário no Supabase.');
     } finally {
       setSalvando(false);
     }
@@ -402,7 +402,7 @@ export const CadastrarUsuarioModal: React.FC<CadastrarUsuarioModalProps> = ({
               className="px-5 py-2.5 bg-brand-primary hover:bg-brand-primary-hover active:scale-95 text-white text-xs font-bold rounded-xl shadow-lg shadow-brand-primary/25 transition-all cursor-pointer flex items-center gap-2"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>{salvando ? 'Gravando no Cloudflare D1...' : (isEdicao ? 'Salvar Alterações' : 'Concluir Cadastro')}</span>
+              <span>{salvando ? 'Gravando no Supabase...' : (isEdicao ? 'Salvar Alterações' : 'Concluir Cadastro')}</span>
             </button>
           </div>
         </form>

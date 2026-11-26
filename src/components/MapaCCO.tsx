@@ -556,11 +556,11 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
               }));
             }
           } catch (eSup) {
-            console.warn('[MapaCCO] Erro ao buscar trajeto no Supabase, tentando fallback local/D1:', eSup);
+            console.warn('[MapaCCO] Erro ao buscar trajeto no Supabase, tentando fallback local:', eSup);
           }
         }
 
-        // 2. Se não encontrou no Supabase, busca por sessão ativa no D1 / LocalDB
+        // 2. Se não encontrou no Supabase, busca por sessão ativa no cache local
         if (!historico || historico.length === 0) {
           let sAtiva = null;
           const isDisponivelOuLivre = vAtual?.status_operacional === 'disponivel' && !vAtual?.em_viagem && !vAtual?.motorista_id && !vAtual?.motorista_ativo_id;
@@ -579,7 +579,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
           }
         }
 
-        // 3. Se ainda não encontrou, busca última sessão do dia no D1
+        // 3. Se ainda não encontrou, busca última sessão do dia no Supabase/cache
         if (!historico || historico.length === 0) {
           const todasSessoes = await supabaseApi.getSessoesViatura(veiculoSelecionadoId);
           const sessaoHoje = (todasSessoes || []).find(s => {

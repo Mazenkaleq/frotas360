@@ -1,5 +1,5 @@
 // ============================================================================
-// FROTAS 360 - INTERFACES TYPESCRIPT ESTRITAS PARA SCHEMA CLOUDFLARE D1
+// FROTAS 360 - INTERFACES TYPESCRIPT ESTRITAS PARA SCHEMA SUPABASE POSTGRESQL
 // COM SUPORTE HIERÁRQUICO MULTI-PERFIL (PREFEITURAS / EMPRESAS / PARTICULAR)
 // ============================================================================
 
@@ -226,7 +226,7 @@ export interface Veiculo {
   modalidade_rastreamento?: TipoFonteRastreamento | string; // Aliás de tipo_fonte_rastreamento
   precisao_gps?: number; // Metros
   capturado_em?: string; // ISO 8601 original do sensor/GPS
-  sincronizado_em?: string; // ISO 8601 da gravação no D1
+  sincronizado_em?: string; // ISO 8601 da gravação no Supabase
   nome_bluetooth?: string | null; // Apelido ou nome Bluetooth do leitor ELM327 (ex: OBDII)
   bluetooth_nome_dispositivo?: string | null; // Aliás de nome_bluetooth
   uso_compartilhado?: boolean | number; // 1 = compartilhado entre servidores / condutores, 0 = exclusivo

@@ -195,7 +195,7 @@ export const PainelCondutorNativo: React.FC = () => {
   const watchIdRef = useRef<number | null>(null);
   const ultimaPosicaoGravadaRef = useRef<{ lat: number; lng: number } | null>(null);
   const ultimaPosicaoOdometroRef = useRef<{ lat: number; lng: number } | null>(null);
-  const ultimoEnvioD1TimeRef = useRef<number>(0);
+  const ultimoEnvioTelemetriaTimeRef = useRef<number>(0);
   const ultimaGravacaoHistoricoTimeRef = useRef<number>(0);
   const ultimoHeadingGravadoRef = useRef<number | null>(null);
 
@@ -632,7 +632,7 @@ export const PainelCondutorNativo: React.FC = () => {
     };
   }, []);
 
-  // 3. Autenticação Direta sem Atrito (D1 Query via ?token=... ou localStorage 'condutor_auth')
+  // 3. Autenticação Direta sem Atrito (via ?token=... ou localStorage 'condutor_auth')
   useEffect(() => {
     const inicializarCondutor = async () => {
       try {
@@ -658,7 +658,7 @@ export const PainelCondutorNativo: React.FC = () => {
             localStorage.setItem('frotas360_condutor_token', tokenAtivo);
           } catch (e) {}
 
-          // Consulta direta ao Cloudflare D1
+          // Consulta direta ao Supabase
           motAuth = await supabaseApi.buscarMotoristaPorToken(tokenAtivo);
           if (motAuth) {
             // Guarda o registro completo no localStorage (chave condutor_auth)
@@ -670,7 +670,7 @@ export const PainelCondutorNativo: React.FC = () => {
           } else {
             // Se o token salvo for inválido ou foi revogado, remove do storage
             localStorage.removeItem('frotas360_condutor_token');
-            setErroAuth(`Token "${tokenAtivo}" não foi localizado no Cloudflare D1 ou condutor inativo.`);
+            setErroAuth(`Token "${tokenAtivo}" não foi localizado no Supabase ou condutor inativo.`);
           }
         } else {
           // Busca no localStorage pela chave condutor_auth (ou migração de chave legada)
@@ -754,7 +754,7 @@ export const PainelCondutorNativo: React.FC = () => {
         }
       } catch (err: any) {
         console.error('[CondutorPWA] Erro na autenticação inicial:', err);
-        setErroAuth('Falha ao conectar ao Cloudflare D1.');
+        setErroAuth('Falha ao conectar ao Supabase.');
       } finally {
         setCarregandoAuth(false);
       }
@@ -950,7 +950,7 @@ export const PainelCondutorNativo: React.FC = () => {
     return () => clearInterval(intervalo);
   }, [obdData?.ignicao, obdData?.rpm, obdData?.velocidade, obdData?.tensaoBateria, velocidade, sessaoAtiva]);
 
-  // 5. Rastreamento e persistência contínua de telemetria no D1 e CCO via watchPosition durante o turno
+  // 5. Rastreamento e persistência contínua de telemetria no Supabase e CCO via watchPosition durante o turno
   useEffect(() => {
     if (!sessaoAtiva || !veiculoAtivo || !motorista) {
       if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
@@ -1144,11 +1144,11 @@ export const PainelCondutorNativo: React.FC = () => {
         const isPrimeiroPonto = !ultimaPosicaoGravadaRef.current;
         const deveGravarHistorico = isPrimeiroPonto || (emMovimentoReal && precisaoGps <= 50);
 
-        const tempoDesdeUltimoEnvio = agora - (ultimoEnvioD1TimeRef.current || 0);
+        const tempoDesdeUltimoEnvio = agora - (ultimoEnvioTelemetriaTimeRef.current || 0);
         const deveEnviarD1 = deveGravarHistorico || (tempoDesdeUltimoEnvio >= 4000);
 
         if (deveEnviarD1) {
-          ultimoEnvioD1TimeRef.current = agora;
+          ultimoEnvioTelemetriaTimeRef.current = agora;
           if (deveGravarHistorico) {
             ultimaGravacaoHistoricoTimeRef.current = agora;
             ultimaPosicaoGravadaRef.current = { lat: latitude, lng: longitude };
@@ -1334,10 +1334,10 @@ export const PainelCondutorNativo: React.FC = () => {
 
               if (resEnvio) {
                 if (pontoOfflineCriado) {
-                  // Sucesso na escrita D1: remove da fila offline
+                  // Sucesso na escrita: remove da fila offline
                   await telemetriaQueue.deletarPontosSincronizados([pontoFilaId]);
                 }
-                // Assim que o D1 confirmar a gravação com sucesso, despeja todos os pontos pendentes da fila
+                // Assim que confirmar a gravação com sucesso, despeja todos os pontos pendentes da fila
                 descarregarFilaOffline();
               }
             } catch (err) {
@@ -1353,13 +1353,13 @@ export const PainelCondutorNativo: React.FC = () => {
 
     watchIdRef.current = watchId;
 
-    // Batimento cardíaco contínuo (a cada 4 segundos) para garantir envio ao D1 mesmo com veículo parado
+    // Batimento cardíaco contínuo (a cada 4 segundos) para garantir envio ao Supabase mesmo com veículo parado
     const heartbeatTimer = setInterval(() => {
       const agora = Date.now();
-      const tempoDesdeUltimoEnvio = agora - (ultimoEnvioD1TimeRef.current || 0);
+      const tempoDesdeUltimoEnvio = agora - (ultimoEnvioTelemetriaTimeRef.current || 0);
       if (tempoDesdeUltimoEnvio < 4000) return;
 
-      ultimoEnvioD1TimeRef.current = agora;
+      ultimoEnvioTelemetriaTimeRef.current = agora;
       const obdLive = obdBluetoothService.getTelemetria();
       const velObd = (obdLive.status === 'conectado_bluetooth' && obdLive.velocidade > 0) ? obdLive.velocidade : 0;
       const velKmH = velObd >= 3.5 ? Math.round(velObd) : (ultimaVelocidadeRef.current >= 3.5 ? ultimaVelocidadeRef.current : 0);
@@ -2100,7 +2100,7 @@ export const PainelCondutorNativo: React.FC = () => {
       ultimaPosicaoGravadaRef.current = { lat, lng };
       ultimaPosicaoOdometroRef.current = { lat, lng };
       ultimaGravacaoHistoricoTimeRef.current = Date.now();
-      ultimoEnvioD1TimeRef.current = Date.now();
+      ultimoEnvioTelemetriaTimeRef.current = Date.now();
       ultimoHeadingGravadoRef.current = heading || 0;
       ultimoPontoCalculoVelRef.current = { lat, lng, time: Date.now() };
       ultimaVelocidadeRef.current = velKmH;
@@ -2403,7 +2403,7 @@ export const PainelCondutorNativo: React.FC = () => {
         await descarregarBufferSupabase();
       } catch (e) {}
 
-      // Encerramento Atômico e Síncrono da Sessão em Ambos os Bancos (Supabase e D1)
+      // Encerramento Atômico e Síncrono da Sessão no Supabase
       try {
         await encerrarSessaoCompleta(
           sessaoIdAtual,
@@ -2433,7 +2433,7 @@ export const PainelCondutorNativo: React.FC = () => {
         }
       }
 
-      // Dispara o encerramento da sessão e marca viatura como disponível e desligada no D1
+      // Dispara o encerramento da sessão e marca viatura como desligada no Supabase
       try {
         if (motoristaIdAtual) {
           await supabaseApi.encerrarTurnoCondutor(veiculoIdAtual, motoristaIdAtual, dadosFechamento);
@@ -2443,7 +2443,7 @@ export const PainelCondutorNativo: React.FC = () => {
         }
         await supabaseApi.finalizarTurno(veiculoIdAtual);
       } catch (e) {
-        console.warn('[CondutorPWA] Aviso na finalização no D1:', e);
+        console.warn('[CondutorPWA] Aviso na finalização no Supabase:', e);
       }
 
       // Desconecta explicitamente o scanner OBD2 Bluetooth e zera os PIDs
@@ -2507,7 +2507,7 @@ export const PainelCondutorNativo: React.FC = () => {
       ultimaPosicaoGravadaRef.current = null;
       ultimaPosicaoOdometroRef.current = null;
       ultimaGravacaoHistoricoTimeRef.current = 0;
-      ultimoEnvioD1TimeRef.current = 0;
+      ultimoEnvioTelemetriaTimeRef.current = 0;
       ultimoHeadingGravadoRef.current = null;
       ultimoPontoCalculoVelRef.current = null;
       ultimaVelocidadeRef.current = 0;
@@ -2677,7 +2677,7 @@ export const PainelCondutorNativo: React.FC = () => {
           </div>
 
           <div className="text-center text-[11px] text-slate-500 pb-2 space-y-1">
-            <div>CCO Frotas 360 • Acesso Operacional via Cloudflare D1</div>
+            <div>CCO Frotas 360 • Acesso Operacional via Supabase</div>
             <div className="text-[11px] text-emerald-400 font-mono font-semibold tracking-wider">
               Frotas 360 {getFullVersionString()}
             </div>

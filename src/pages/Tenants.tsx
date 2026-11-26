@@ -392,7 +392,7 @@ export const Tenants: React.FC = () => {
         </div>
       )}
 
-      {/* Grid de Tenants Carregados do D1 */}
+      {/* Grid de Tenants Carregados do Supabase */}
       {!carregando && tenants.length > 0 && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {tenants.map(t => {
