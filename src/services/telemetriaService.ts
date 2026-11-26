@@ -278,9 +278,10 @@ export interface PontoTelemetriaItem {
 
 /**
  * Deduplicação estrita de pontos em lote para evitar inserções redundantes no historico_posicoes:
- * Elimina registros do mesmo sessao_id / veiculo_id quando ocorrerem no mesmo segundo (< 1000ms)
- * e na mesma coordenada (delta lat/lng < 0.00002 graus), preservando preferencialmente leituras
- * com odometro_km e distancia_percorrida_m preenchidos.
+ * 1. Elimina registros do mesmo sessao_id / veiculo_id quando ocorrerem na mesma janela de tempo (< 1200ms)
+ *    e na mesma coordenada (delta lat/lng < 0.00003 graus ~ 3 metros), preservando leituras com métricas ricas.
+ * 2. Elimina leituras consecutivas idênticas/redundantes (mesma latitude, longitude, velocidade, rpm e ignição)
+ *    em janelas de até 3000ms quando não há deslocamento nem alteração de telemetria da viatura.
  */
 export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): PontoTelemetriaItem[] {
   if (!pontos || pontos.length <= 1) return pontos || [];
@@ -291,32 +292,54 @@ export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): Pont
     const timeMs = ponto.capturadoEm ? new Date(ponto.capturadoEm).getTime() : Date.now();
     const lat = Number(ponto.latitude);
     const lng = Number(ponto.longitude);
+    const vel = Number(ponto.velocidade || 0);
+    const rpm = Number(ponto.rpm || 0);
+    const ign = Boolean(ponto.ignicao);
     const sessaoStr = String(ponto.sessaoId || '');
     const veicStr = String(ponto.veiculoId || '');
 
-    // Verifica se já existe um ponto similar na janela estrita de 1000ms e 0.00002 graus
+    // Verifica se já existe um ponto similar na janela estrita ou se é uma duplicata redundante
     const indiceDuplicado = resultado.findIndex(existente => {
       const exTimeMs = existente.capturadoEm ? new Date(existente.capturadoEm).getTime() : 0;
       const exLat = Number(existente.latitude);
       const exLng = Number(existente.longitude);
+      const exVel = Number(existente.velocidade || 0);
+      const exRpm = Number(existente.rpm || 0);
+      const exIgn = Boolean(existente.ignicao);
       const exSessaoStr = String(existente.sessaoId || '');
       const exVeicStr = String(existente.veiculoId || '');
 
       const mesmoVeicSessao = (exVeicStr === veicStr) && (exSessaoStr === sessaoStr);
+      if (!mesmoVeicSessao) return false;
+
       const diffTempo = Math.abs(timeMs - exTimeMs);
       const diffLat = Math.abs(lat - exLat);
       const diffLng = Math.abs(lng - exLng);
 
-      return mesmoVeicSessao && diffTempo < 1000 && diffLat < 0.00002 && diffLng < 0.00002;
+      // Critério 1: Mesmo segundo (< 1200ms) e mesma coordenada (< 0.00003 graus)
+      if (diffTempo < 1200 && diffLat < 0.00003 && diffLng < 0.00003) {
+        return true;
+      }
+
+      // Critério 2: Leitura idêntica em repouso/sem variação em janela de até 2500ms
+      if (diffTempo < 2500 && diffLat < 0.00001 && diffLng < 0.00001 && exVel === vel && Math.abs(exRpm - rpm) <= 20 && exIgn === ign) {
+        return true;
+      }
+
+      return false;
     });
 
     if (indiceDuplicado >= 0) {
       const existente = resultado[indiceDuplicado];
-      // Critério de desempate: prioriza o que tiver métricas ricas de odômetro e distância
-      const pesoExistente = (existente.odometroKm !== null && existente.odometroKm !== undefined ? 2 : 0) +
-                            (existente.distanciaPercorridaM !== null && existente.distanciaPercorridaM !== undefined && existente.distanciaPercorridaM > 0 ? 1 : 0);
-      const pesoNovo = (ponto.odometroKm !== null && ponto.odometroKm !== undefined ? 2 : 0) +
-                       (ponto.distanciaPercorridaM !== null && ponto.distanciaPercorridaM !== undefined && ponto.distanciaPercorridaM > 0 ? 1 : 0);
+      // Critério de desempate: prioriza o que tiver métricas ricas de odômetro, distância, tensão e temperatura
+      const pesoExistente = (existente.odometroKm !== null && existente.odometroKm !== undefined ? 3 : 0) +
+                            (existente.distanciaPercorridaM !== null && existente.distanciaPercorridaM !== undefined && existente.distanciaPercorridaM > 0 ? 2 : 0) +
+                            (existente.tensaoBateria !== null && existente.tensaoBateria !== undefined && existente.tensaoBateria > 0 ? 1 : 0) +
+                            (existente.temperaturaMotor !== null && existente.temperaturaMotor !== undefined && existente.temperaturaMotor > 0 ? 1 : 0);
+      const pesoNovo = (ponto.odometroKm !== null && ponto.odometroKm !== undefined ? 3 : 0) +
+                       (ponto.distanciaPercorridaM !== null && ponto.distanciaPercorridaM !== undefined && ponto.distanciaPercorridaM > 0 ? 2 : 0) +
+                       (ponto.tensaoBateria !== null && ponto.tensaoBateria !== undefined && ponto.tensaoBateria > 0 ? 1 : 0) +
+                       (ponto.temperaturaMotor !== null && ponto.temperaturaMotor !== undefined && ponto.temperaturaMotor > 0 ? 1 : 0);
 
       if (pesoNovo > pesoExistente) {
         resultado[indiceDuplicado] = ponto;

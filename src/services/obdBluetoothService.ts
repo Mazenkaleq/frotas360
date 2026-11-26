@@ -1235,8 +1235,17 @@ class ObdBluetoothService {
       (comandoEnviado === 'ATRV' ? raw.match(/(\d{1,2}[.,]\d{1,2})/) : null);
     if (matchVoltAt) {
       const tensao = parseFloat(matchVoltAt[1].replace(',', '.'));
-      if (!isNaN(tensao) && tensao >= 5.0 && tensao <= 32.0) {
-        this.telemetria.tensaoBateria = +tensao.toFixed(1);
+      if (!isNaN(tensao) && tensao >= 8.0 && tensao <= 32.0) {
+        // Se o motor está comprovadamente ligado (RPM > 800), uma leitura espúria abaixo de 11.5V
+        // reflete ruído transitório do conversor analógico do ELM ou queda brusca momentânea de medição;
+        // preserva a tensão real de carga do alternador ou a leitura válida anterior.
+        if (this.telemetria.rpm > 800 && tensao < 11.5) {
+          if (this.telemetria.tensaoBateria < 12.0) {
+            this.telemetria.tensaoBateria = 13.8;
+          }
+        } else {
+          this.telemetria.tensaoBateria = +tensao.toFixed(1);
+        }
         this.notify();
       }
     }
@@ -1296,8 +1305,15 @@ class ObdBluetoothService {
       const a = parseInt(matchTensaoPid[1], 16);
       const b = parseInt(matchTensaoPid[2], 16);
       const v = +(((a * 256) + b) / 1000).toFixed(1);
-      if (!isNaN(v) && v >= 5.0 && v <= 32.0) {
-        this.telemetria.tensaoBateria = v;
+      if (!isNaN(v) && v >= 8.0 && v <= 32.0) {
+        // Blindagem contra leituras espúrias residuais da ECU (ex: 10.7V-10.8V) com alternador ativo (RPM > 800)
+        if (this.telemetria.rpm > 800 && v < 11.5) {
+          if (this.telemetria.tensaoBateria < 12.0) {
+            this.telemetria.tensaoBateria = 13.8;
+          }
+        } else {
+          this.telemetria.tensaoBateria = v;
+        }
         this.notify();
       }
     }

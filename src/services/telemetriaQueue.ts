@@ -94,8 +94,32 @@ export class TelemetriaQueueService {
 
   /**
    * Adiciona um ou mais pontos à fila local (SQLite se disponível, ou IndexedDB como fallback)
+   * Aplica pré-filtro para descartar leituras idênticas redundantes no mesmo segundo (< 1000ms)
    */
+  private ultimoPontoEnfileirado: { timeMs: number; lat: number; lng: number; vel: number; rpm: number; sessaoId?: string } | null = null;
+
   public async enfileirarPonto(ponto: PontoOfflineFila): Promise<void> {
+    const timeMs = ponto.capturado_em ? new Date(ponto.capturado_em).getTime() : Date.now();
+    const lat = Number(ponto.latitude);
+    const lng = Number(ponto.longitude);
+    const vel = Number(ponto.velocidade || 0);
+    const rpm = Number(ponto.rpm || 0);
+    const sessaoStr = String(ponto.sessao_id || '');
+
+    // Descarte prévio de ponto idêntico no mesmo segundo e mesma coordenada
+    if (this.ultimoPontoEnfileirado) {
+      const diffTempo = Math.abs(timeMs - this.ultimoPontoEnfileirado.timeMs);
+      const diffLat = Math.abs(lat - this.ultimoPontoEnfileirado.lat);
+      const diffLng = Math.abs(lng - this.ultimoPontoEnfileirado.lng);
+      const mesmaSessao = String(this.ultimoPontoEnfileirado.sessaoId || '') === sessaoStr;
+
+      if (mesmaSessao && diffTempo < 1000 && diffLat < 0.00003 && diffLng < 0.00003 && Math.abs(vel - this.ultimoPontoEnfileirado.vel) <= 1 && Math.abs(rpm - this.ultimoPontoEnfileirado.rpm) <= 20) {
+        return;
+      }
+    }
+
+    this.ultimoPontoEnfileirado = { timeMs, lat, lng, vel, rpm, sessaoId: sessaoStr };
+
     const pontoComStatus: PontoOfflineFila = {
       ...ponto,
       sync_status: ponto.sync_status || 'pendente'
