@@ -64,16 +64,16 @@ export const ClusterAnalogico: React.FC<ClusterAnalogicoProps> = ({
 
   const maxWidthClass =
     tamanho === 'sm'
-      ? 'max-w-[290px]'
+      ? 'max-w-[270px]'
       : tamanho === 'lg'
-      ? 'max-w-[440px]'
-      : 'max-w-[360px]';
+      ? 'max-w-[400px]'
+      : 'max-w-[325px]';
 
   return (
     <div className={`w-full ${maxWidthClass} mx-auto select-none`}>
       <svg
-        viewBox="0 0 320 178"
-        className="w-full h-auto overflow-visible drop-shadow-[0_6px_20px_rgba(0,0,0,0.75)]"
+        viewBox="0 0 320 166"
+        className="w-full h-auto overflow-visible drop-shadow-[0_4px_14px_rgba(0,0,0,0.7)]"
       >
         <defs>
           {/* Gradiente metálico escuro do fundo dos mostradores */}

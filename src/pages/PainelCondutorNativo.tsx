@@ -2778,17 +2778,17 @@ export const PainelCondutorNativo: React.FC = () => {
 
       {/* CABEÇALHO: LOGO DA ENTIDADE, NOME DO CONDUTOR E SECRETARIA     */}
       {/* ============================================================== */}
-      <header className="bg-slate-900/95 border-b border-slate-800/80 p-4 sticky top-0 z-30 backdrop-blur-md">
+      <header className="bg-slate-900/95 border-b border-slate-800/80 px-3.5 py-2.5 sticky top-0 z-30 backdrop-blur-md">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             {activeTenant?.logo_url ? (
               <img 
                 src={activeTenant.logo_url} 
                 alt="Logo da Entidade" 
-                className="w-11 h-11 object-contain rounded-xl bg-slate-950 border border-slate-700 p-1"
+                className="w-9 h-9 object-contain rounded-xl bg-slate-950 border border-slate-700 p-1"
               />
             ) : (
-              <div className="w-11 h-11 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-black text-lg flex items-center justify-center shadow-md">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-black text-sm flex items-center justify-center shadow-md">
                 F360
               </div>
             )}
@@ -2799,7 +2799,7 @@ export const PainelCondutorNativo: React.FC = () => {
                   CNH {motorista.cnh_categoria || 'B'}
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5">
+              <p className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
                 <Building2 className="w-3 h-3 text-slate-500 shrink-0" />
                 <span className="truncate max-w-[210px]">{lotacaoTexto}</span>
               </p>
@@ -2809,14 +2809,14 @@ export const PainelCondutorNativo: React.FC = () => {
           <button
             onClick={handleLogout}
             title="Sair / Trocar de Crachá"
-            className="p-2 text-slate-400 hover:text-rose-400 rounded-xl hover:bg-slate-800 transition cursor-pointer"
+            className="p-1.5 text-slate-400 hover:text-rose-400 rounded-xl hover:bg-slate-800 transition cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
           </button>
         </div>
 
         {/* Barra de conectividade e status */}
-        <div className="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
+        <div className="mt-2 pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
           <div className="flex items-center gap-2">
             <span className="flex items-center gap-1 text-slate-400">
               {trackerState.isOnline ? (
@@ -2911,7 +2911,7 @@ export const PainelCondutorNativo: React.FC = () => {
       {/* ============================================================== */}
       {/* CONTEÚDO PRINCIPAL (EXATAMENTE 2 ESTADOS)                      */}
       {/* ============================================================== */}
-      <main className="p-4 flex-1 flex flex-col justify-center space-y-4 relative">
+      <main className="px-3.5 py-2.5 flex-1 flex flex-col justify-center space-y-3 relative">
         {/* Toast Notificação de Encerramento Automático */}
         {toastNotificacao && (
           <div className="fixed top-16 left-4 right-4 z-50 max-w-sm mx-auto bg-emerald-950/90 border border-emerald-500/50 text-emerald-200 text-xs font-semibold px-4 py-3 rounded-2xl shadow-2xl backdrop-blur-md flex items-center gap-2 animate-in fade-in slide-in-from-top-4 duration-300">
@@ -2924,30 +2924,30 @@ export const PainelCondutorNativo: React.FC = () => {
         {/* ESTADO A: DISPONÍVEL (VARREDURA ZERO-TOUCH ATIVA)             */}
         {/* ============================================================== */}
         {!sessaoAtiva ? (
-          <div className="bg-slate-900/80 border border-slate-800 rounded-3xl p-6 text-center space-y-6 shadow-xl my-auto">
-            <div className="w-20 h-20 rounded-3xl bg-slate-800/80 border border-emerald-500/30 flex items-center justify-center mx-auto text-emerald-400 shadow-inner relative">
-              <Car className="w-10 h-10" />
-              <div className="absolute -top-1 -right-1 w-4 h-4 bg-emerald-400 rounded-full animate-ping" />
+          <div className="bg-slate-900/80 border border-slate-800 rounded-3xl p-5 text-center space-y-4 shadow-xl my-auto">
+            <div className="w-16 h-16 rounded-2xl bg-slate-800/80 border border-emerald-500/30 flex items-center justify-center mx-auto text-emerald-400 shadow-inner relative">
+              <Car className="w-8 h-8" />
+              <div className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-emerald-400 rounded-full animate-ping" />
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <div className="flex items-center justify-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <h2 className="text-xl font-black text-white">Zero-Touch Proximidade Ativo</h2>
+                <h2 className="text-lg font-black text-white">Zero-Touch Proximidade Ativo</h2>
               </div>
-              <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
+              <p className="text-[11px] text-slate-400 max-w-xs mx-auto leading-relaxed">
                 Aproxime-se do veículo ou ligue a ignição. O Frotas 360 detecta o leitor OBD2 e inicia o trajeto automaticamente sem necessidade de QR Code.
               </p>
             </div>
 
             {/* Radar / Status de Busca */}
-            <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-2xl flex items-center justify-center gap-2 text-xs text-emerald-300 font-mono">
-              <Bluetooth className="w-4 h-4 text-emerald-400 animate-pulse" />
+            <div className="p-2.5 bg-slate-950/70 border border-slate-800 rounded-xl flex items-center justify-center gap-2 text-xs text-emerald-300 font-mono">
+              <Bluetooth className="w-3.5 h-3.5 text-emerald-400 animate-pulse" />
               <span>Escaneando adaptadores Bluetooth pareados...</span>
             </div>
 
             {/* Botão de Contingência (Apenas opcional) */}
-            <div className="pt-2 border-t border-slate-800/80 space-y-2">
+            <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
               <button
                 type="button"
                 onClick={() => {
@@ -2958,7 +2958,7 @@ export const PainelCondutorNativo: React.FC = () => {
                     }
                   });
                 }}
-                className="w-full py-3 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2"
+                className="w-full py-2.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2"
               >
                 <span>🔄 Tentar Reconectar Viatura Agora</span>
               </button>
@@ -2978,17 +2978,17 @@ export const PainelCondutorNativo: React.FC = () => {
           /* ============================================================== */
           /* ESTADO B: TURNO ATIVO / EM VIAGEM (VEÍCULO VINCULADO)           */
           /* ============================================================== */
-          <div className="space-y-4 my-auto">
+          <div className="space-y-3 my-auto">
             {/* Card com Placa, Modelo, Origem, Horário de Início e Telemetria */}
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-2xl space-y-4">
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-3.5 shadow-2xl space-y-3">
               <div className="flex items-center justify-between">
                 <div>
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+                  <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider block">
                     Viatura em Operação
                   </span>
-                  <div className="flex items-center gap-2 mt-1">
+                  <div className="flex items-center gap-2 mt-0.5">
                     {/* Placa Estilo Mercosul */}
-                    <span className="font-mono text-2xl font-black text-white bg-slate-950 px-3 py-1 rounded-xl border border-slate-700 tracking-wider">
+                    <span className="font-mono text-xl font-black text-white bg-slate-950 px-2.5 py-0.5 rounded-lg border border-slate-700 tracking-wider">
                       {veiculoAtivo?.placa || 'VIATURA'}
                     </span>
                     {(() => {
@@ -3006,8 +3006,8 @@ export const PainelCondutorNativo: React.FC = () => {
                         ? 'bg-rose-500'
                         : (stChave === 'em_transito' ? 'bg-emerald-400' : (stChave === 'parado_ligado' ? 'bg-amber-400' : 'bg-cyan-400'));
                       return (
-                        <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full uppercase ${rotulo.bg} ${rotulo.cor} border ${rotulo.border} flex items-center gap-1.5`}>
-                          <span className={`w-2 h-2 rounded-full ${dotBg} animate-pulse`} />
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${rotulo.bg} ${rotulo.cor} border ${rotulo.border} flex items-center gap-1.5`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${dotBg} animate-pulse`} />
                           <span>{rotulo.nome}</span>
                         </span>
                       );
@@ -3016,12 +3016,12 @@ export const PainelCondutorNativo: React.FC = () => {
                 </div>
 
                 <div className="text-right">
-                  <span className="text-[10px] text-slate-500 font-semibold block">Tempo em Curso</span>
-                  <span className="font-mono text-base font-black text-cyan-400">{duracaoTurno}</span>
+                  <span className="text-[9px] text-slate-500 font-semibold block">Tempo em Curso</span>
+                  <span className="font-mono text-sm font-black text-cyan-400">{duracaoTurno}</span>
                 </div>
               </div>
 
-              <div className="text-xs text-slate-300 border-t border-slate-800/80 pt-3 flex items-center justify-between">
+              <div className="text-[11px] text-slate-300 border-t border-slate-800/80 pt-2 flex items-center justify-between">
                 <span className="font-semibold">{veiculoAtivo?.marca} {veiculoAtivo?.modelo} ({veiculoAtivo?.ano})</span>
                 {(trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth') ? (
                   <button
@@ -3035,7 +3035,7 @@ export const PainelCondutorNativo: React.FC = () => {
                         }
                       }
                     }}
-                    className={`font-mono text-[11px] px-2 py-0.5 rounded-lg border cursor-pointer transition-all ${
+                    className={`font-mono text-[10px] px-2 py-0.5 rounded-lg border cursor-pointer transition-all ${
                       obdData.status === 'conectado_bluetooth' || trackerState.bluetoothConnected
                         ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30'
                         : 'bg-rose-500/15 text-rose-300 border-rose-500/30 animate-pulse'
@@ -3046,32 +3046,32 @@ export const PainelCondutorNativo: React.FC = () => {
                       : '⚡ Conectar OBD2 Bluetooth'}
                   </button>
                 ) : (
-                  <span className="font-mono text-[11px] text-slate-400">
+                  <span className="font-mono text-[10px] text-slate-400">
                     📱 GPS do Telemóvel
                   </span>
                 )}
               </div>
 
               {/* VELOCIDADE REAL DO CONDUTOR (BUILD-152) */}
-              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex items-center justify-between shadow-lg">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-400">
-                    <Gauge className="w-6 h-6"/>
+              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl px-3.5 py-2 flex items-center justify-between shadow-lg">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-400">
+                    <Gauge className="w-5 h-5"/>
                   </div>
                   <div>
-                    <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">Velocidade Atual</span>
+                    <span className="text-[9px] font-bold tracking-wider text-slate-400 uppercase">Velocidade Atual</span>
                     <div className="flex items-baseline gap-1.5">
-                      <span className="text-3xl font-black text-white font-mono">
+                      <span className="text-2xl font-black text-white font-mono leading-none">
                         {(obdData.status === "conectado_bluetooth" || trackerState.bluetoothConnected) && obdData.velocidade > 0
                           ? Number(obdData.velocidade)
                           : (velocidade < 4 ? 0 : Math.round(velocidade))}
                       </span>
-                      <span className="text-xs font-bold text-slate-400">km/h</span>
+                      <span className="text-[10px] font-bold text-slate-400">km/h</span>
                     </div>
                   </div>
                 </div>
                 <div className="text-right">
-                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                  <span className={`text-[9px] font-semibold px-2 py-0.5 rounded-full border ${
                     (obdData.status === "conectado_bluetooth" || trackerState.bluetoothConnected) && obdData.velocidade > 0
                       ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
                       : "bg-sky-500/10 text-sky-400 border-sky-500/30"
@@ -3082,35 +3082,35 @@ export const PainelCondutorNativo: React.FC = () => {
               </div>
 
               {/* Origem e Horário de Início */}
-              <div className="p-3 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-semibold">
-                  <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <div className="px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-1">
+                <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-semibold">
+                  <MapPin className="w-3 h-3 text-emerald-400 shrink-0" />
                   <span>Origem Registrada:</span>
                 </div>
-                <p className="text-xs text-white font-medium pl-5 leading-snug">{origemTexto}</p>
-                <div className="text-[10px] text-slate-500 font-mono pl-5 flex items-center gap-1">
-                  <Clock className="w-3 h-3 text-slate-600" />
+                <p className="text-[11px] text-white font-medium pl-4.5 leading-snug">{origemTexto}</p>
+                <div className="text-[9px] text-slate-500 font-mono pl-4.5 flex items-center gap-1">
+                  <Clock className="w-2.5 h-2.5 text-slate-600" />
                   <span>Iniciado às {new Date(sessaoAtiva.iniciado_em).toLocaleTimeString('pt-BR')}</span>
                 </div>
               </div>
 
               {/* Telemetria (ECU & GPS) */}
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
                 {/* TACÔMETRO / CONTA-GIROS DA ECU (RPM EM TEMPO REAL) */}
                 {(obdData.status === 'conectado_bluetooth' || trackerState.bluetoothConnected || trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd2' || Boolean((veiculoAtivo as any)?.leitor_obd_id || (veiculoAtivo as any)?.id_obd)) ? (
-                  <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-emerald-500/30 rounded-2xl p-3.5 shadow-xl relative overflow-hidden">
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                        <span className={`w-2 h-2 rounded-full ${(obdData.rpm > 0 || velocidade >= 2) ? 'bg-emerald-400 animate-ping' : 'bg-slate-600'}`} />
+                  <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-emerald-500/30 rounded-2xl px-3 py-2 shadow-xl relative overflow-hidden">
+                    <div className="flex items-center justify-between mb-0.5">
+                      <span className="text-[9px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                        <span className={`w-1.5 h-1.5 rounded-full ${(obdData.rpm > 0 || velocidade >= 2) ? 'bg-emerald-400 animate-ping' : 'bg-slate-600'}`} />
                         Tacômetro ECU • Giro do Motor
                       </span>
-                      <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                      <span className="text-[8px] font-mono font-bold px-1.5 py-0.2 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
                         RPM LIVE
                       </span>
                     </div>
 
                     {/* Cluster Analógico Integrado: Temperatura (C-H), Tacômetro (RPM x100) e Combustível (E-F) */}
-                    <div className="my-1">
+                    <div className="my-0.5">
                       {(() => {
                         const rpmLive = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
                         const ignicaoReal = Boolean(rpmLive > 0 || (obdData.tensaoBateria >= 13.0) || velocidade >= 3);
@@ -3129,7 +3129,7 @@ export const PainelCondutorNativo: React.FC = () => {
                     </div>
 
                     {/* Rodapé Interno com Velocidade e Ignição */}
-                    <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 font-medium">
+                    <div className="flex items-center justify-between mt-1 pt-1 border-t border-slate-800/80 text-[9px] text-slate-400 font-medium">
                       <span>Velocidade: <strong className="text-white font-mono">{velocidade} km/h</strong></span>
                       {(() => {
                         const rpmVal = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
@@ -3150,23 +3150,23 @@ export const PainelCondutorNativo: React.FC = () => {
                   </div>
                 ) : (
                   /* Velocidade Instantânea GPS Celular */
-                  <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                  <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2 text-center">
+                    <span className="text-[9px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
                       <Gauge className="w-3 h-3 text-cyan-400" /> Velocidade
                     </span>
-                    <div className="font-mono text-3xl font-black text-white mt-0.5 tracking-tight">
+                    <div className="font-mono text-2xl font-black text-white mt-0.5 tracking-tight">
                       {velocidade}
-                      <span className="text-xs font-normal text-slate-400 ml-1">km/h</span>
+                      <span className="text-[10px] font-normal text-slate-400 ml-1">km/h</span>
                     </div>
-                    <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">
+                    <span className="text-[8px] text-slate-400 block mt-0.5 font-medium">
                       {velocidade >= 2 ? '🟢 Em Movimento' : '🟡 Parado'}
                     </span>
                   </div>
                 )}
 
                 {/* Distância da Corrida */}
-                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center">
+                  <span className="text-[9px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
                     <MapPin className="w-3 h-3 text-sky-400" /> Corrida Atual
                   </span>
                   {(() => {
@@ -3174,10 +3174,10 @@ export const PainelCondutorNativo: React.FC = () => {
                     return (
                       <div className="flex flex-col items-center justify-center mt-0.5">
                         <div className="flex items-baseline justify-center gap-1">
-                          <span className="font-mono text-3xl font-black text-sky-400 tracking-tight">{distInfo.valor}</span>
-                          <span className="text-xs font-semibold text-slate-400">{distInfo.unidade}</span>
+                          <span className="font-mono text-2xl font-black text-sky-400 tracking-tight">{distInfo.valor}</span>
+                          <span className="text-[10px] font-semibold text-slate-400">{distInfo.unidade}</span>
                         </div>
-                        <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">
+                        <span className="text-[8px] text-slate-400 block mt-0.5 font-medium">
                           Distância Percorrida
                         </span>
                       </div>
@@ -3186,13 +3186,13 @@ export const PainelCondutorNativo: React.FC = () => {
                 </div>
 
                 {/* Consumo */}
-                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center flex flex-col justify-between">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center flex flex-col justify-between">
+                  <span className="text-[9px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
                     <Fuel className="w-3 h-3 text-emerald-400" /> Consumo
                   </span>
-                  <div className="font-mono text-2xl font-black text-emerald-400 mt-0.5">
+                  <div className="font-mono text-xl font-black text-emerald-400 mt-0.5">
                     {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) ? (
-                      <span className="text-slate-500 text-xl font-bold">--</span>
+                      <span className="text-slate-500 text-lg font-bold">--</span>
                     ) : (
                       (() => {
                         const rpmAtual = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
@@ -3201,7 +3201,7 @@ export const PainelCondutorNativo: React.FC = () => {
                           return (
                             <>
                               {trackerState.lastPoint.km_l}
-                              <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                              <span className="text-[10px] font-normal text-slate-400 ml-1">km/L</span>
                             </>
                           );
                         }
@@ -3212,7 +3212,7 @@ export const PainelCondutorNativo: React.FC = () => {
                           return (
                             <>
                               {kml}
-                              <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                              <span className="text-[10px] font-normal text-slate-400 ml-1">km/L</span>
                             </>
                           );
                         }
@@ -3222,30 +3222,30 @@ export const PainelCondutorNativo: React.FC = () => {
                           return (
                             <>
                               {lh}
-                              <span className="text-xs font-normal text-slate-400 ml-1">L/h</span>
+                              <span className="text-[10px] font-normal text-slate-400 ml-1">L/h</span>
                             </>
                           );
                         }
                         return (
                           <>
                             {trackerState.lastPoint?.km_l ?? '--'}
-                            <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                            <span className="text-[10px] font-normal text-slate-400 ml-1">km/L</span>
                           </>
                         );
                       })()
                     )}
                   </div>
                   {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) && (
-                    <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
+                    <span className="inline-block text-[8px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-0.5 border border-amber-400/20">
                       Requer OBD2
                     </span>
                   )}
                 </div>
 
                 {/* RPM */}
-                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center flex flex-col justify-between">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Giro Motor (RPM)</span>
-                  <div className="font-mono text-lg font-bold text-white mt-0.5">
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2 text-center flex flex-col justify-between">
+                  <span className="text-[9px] font-bold text-slate-500 uppercase block">Giro Motor (RPM)</span>
+                  <div className="font-mono text-base font-bold text-white mt-0.5">
                     {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) ? (
                       <span className="text-slate-500 font-bold">--</span>
                     ) : (
@@ -3253,18 +3253,18 @@ export const PainelCondutorNativo: React.FC = () => {
                     )}
                   </div>
                   {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) && (
-                    <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
+                    <span className="inline-block text-[8px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-0.5 border border-amber-400/20">
                       Requer OBD2
                     </span>
                   )}
                 </div>
 
                 {/* Bateria / Alternador */}
-                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center flex flex-col justify-between">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2 text-center flex flex-col justify-between">
+                  <span className="text-[9px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
                     <Battery className="w-3 h-3 text-amber-400" /> Bateria
                   </span>
-                  <div className="font-mono text-lg font-bold text-cyan-400 mt-0.5">
+                  <div className="font-mono text-base font-bold text-cyan-400 mt-0.5">
                     {(() => {
                       if (trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) {
                         return <span className="text-slate-500 font-bold">--</span>;
@@ -3282,7 +3282,7 @@ export const PainelCondutorNativo: React.FC = () => {
                     })()}
                   </div>
                   {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) && (
-                    <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
+                    <span className="inline-block text-[8px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-0.5 border border-amber-400/20">
                       Requer OBD2
                     </span>
                   )}
@@ -3295,9 +3295,9 @@ export const PainelCondutorNativo: React.FC = () => {
               id="btn-encerrar-turno"
               onClick={() => setModalConfirmarEncerramento(true)}
               disabled={encerrando}
-              className="w-full py-4 px-6 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-rose-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
+              className="w-full py-3.5 px-5 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 active:scale-98 text-white font-black text-xs uppercase tracking-wider rounded-2xl shadow-xl shadow-rose-950/60 transition flex items-center justify-center gap-2.5 cursor-pointer"
             >
-              <Power className="w-5 h-5" />
+              <Power className="w-4 h-4" />
               <span>{encerrando ? 'ENCERRANDO...' : '🛑 ENCERRAR TURNO / LIBERAR CARRO'}</span>
             </button>
           </div>
