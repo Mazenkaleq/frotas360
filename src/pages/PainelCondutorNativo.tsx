@@ -340,16 +340,36 @@ export const PainelCondutorNativo: React.FC = () => {
       }
 
       if (supabase) {
+        const timestampFim = new Date().toISOString();
         const { error } = await supabase
           .from('sessoes_viatura')
           .update({
-            encerrado_em: new Date().toISOString(),
-            status_sessao: 'encerrado'
+            encerrado_em: timestampFim,
+            finalizado_em: timestampFim,
+            status_sessao: 'encerrado',
+            status: 'finalizado'
           })
           .eq('id', sessaoId);
 
         if (error) {
           console.warn('[Supabase] Aviso ao atualizar sessoes_viatura:', error);
+        }
+
+        if (veiculoAtivo?.id) {
+          await supabase
+            .from('veiculos')
+            .update({
+              status_operacional: 'desligado',
+              em_viagem: false,
+              motorista_id: null,
+              motorista_ativo_id: null,
+              ultima_velocidade: 0,
+              ultimo_rpm: 0,
+              ultima_ignicao: 0,
+              atualizado_em: timestampFim,
+              ultima_atualizacao: timestampFim
+            })
+            .eq('id', String(veiculoAtivo.id));
         }
       }
 
@@ -833,40 +853,73 @@ export const PainelCondutorNativo: React.FC = () => {
     return () => clearInterval(interval);
   }, [sessaoAtiva]);
 
-  // 4.1 Monitoramento de Ignição e Auto-Checkout em Segundo Plano (Zero-Touch)
-  // Regra de Corrida Única (1 ignição = 1 sessao_id): NÃO encerrar em paradas de semáforo com motor ligado.
-  // Só encerrar quando houver desligamento real comprovado (RPM = 0 e Tensão baixa / ignicao = false).
-  // Ao detectar corte real, interrompe imediatamente o loop de telemetria e encerra rápido sem pacotes residuais.
+  // 4.1 Monitoramento de Ignição e Auto-Checkout sem Ação Humana (Fonte Única e Rápida)
+  // Regra de Corrida Única: NÃO encerrar em paradas de semáforo com motor ligado (RPM > 0 ou marcha lenta).
+  // Só encerrar quando houver desligamento real da ignição após atividade (ignicao === false ou RPM = 0 com tensão baixa).
+  // Ao confirmar o corte, encerra a sessão, zera a corrida atual e atualiza veículo como desligado.
   useEffect(() => {
     let contadorIgnicaoDesligada = 0;
 
     const verificarEstadoIgnicao = async () => {
+      if (!sessaoAtiva || encerrandoRef.current) return;
+
       // Estado de ignição fornecido pelo OBD2 / telemetria viva
       const telemetriaAtual = obdData;
+      const telemetriaAoVivo = obdBluetoothService.getTelemetria();
+      const rpmEfetivo = Number(telemetriaAoVivo.rpm || telemetriaAtual?.rpm || 0);
+      const velEfetiva = Math.max(Number(telemetriaAoVivo.velocidade || 0), Number(telemetriaAtual?.velocidade || 0), Number(velocidade || 0));
+      const tensaoEfetiva = Number(telemetriaAoVivo.tensaoBateria || telemetriaAtual?.tensaoBateria || 0);
+
+      // Proteção estrita: se motor estiver rodando (RPM > 0) ou veículo se movendo (>= 1.5 km/h), NUNCA é corte de ignição
+      if (rpmEfetivo > 0 || velEfetiva >= 1.5) {
+        contadorIgnicaoDesligada = 0;
+        motorDesligadoCorteRef.current = false;
+        return;
+      }
+
+      // Corte real comprovado: ignicao explicitamente false ou RPM=0 com velocidade < 1.0 e tensão em repouso (< 13.0V)
       const ignicaoDesligada = telemetriaAtual?.ignicao === false || 
-        (telemetriaAtual?.rpm === 0 && (telemetriaAtual?.velocidade || 0) < 1.0 && (telemetriaAtual?.tensaoBateria || 0) < 13.0);
+        telemetriaAoVivo.ignicao === false ||
+        (rpmEfetivo === 0 && velEfetiva < 1.0 && (tensaoEfetiva === 0 || tensaoEfetiva < 13.0));
 
       if (ignicaoDesligada) {
         contadorIgnicaoDesligada++;
         // Interrompe imediatamente qualquer envio de telemetria residual com ignição ativa
         motorDesligadoCorteRef.current = true;
 
-        // Encerramento rápido: 2 segundos contínuos de corte de ignição real confirmado encerram a corrida
+        // Gatilho único e rápido: 2 ciclos (2 segundos contínuos de corte confirmado)
         if (contadorIgnicaoDesligada >= 2 && sessaoAtiva && !encerrandoRef.current) {
-          console.log('[Zero-Touch] Ignição desligada confirmada. Encerrando turno rapidamente...');
+          console.log('[Zero-Touch] Ignição desligada confirmada. Encerrando e zerando Corrida Atual automaticamente...');
           encerrandoRef.current = true;
 
           try {
-            // 1. Limpeza visual imediata dos mostradores
+            // 1. Limpeza e reset visual imediato da Corrida Atual
             setDistanciaTotal(0);
             distanciaTotalRef.current = 0;
+            distanciaGpsMetrosRef.current = 0;
+            distanciaObdMetrosRef.current = 0;
             setVelocidade(0);
-            setObdData(prev => ({ ...prev, tensaoBateria: 0.0, rpm: 0, velocidade: 0, ignicao: false }));
+            setTempoParado(0);
+            setDuracaoTurno('00:00:00');
+            setCoordenadasTrajeto([]);
+            setObdData({
+              rpm: 0,
+              velocidade: 0,
+              temperaturaMotor: 0,
+              tensaoBateria: 0.0,
+              maf: 0,
+              nivelCombustivel: 0,
+              distanciaAcumuladaMetros: 0,
+              status: 'desconectado',
+              conectado: false,
+              dispositivoNome: null,
+              atualizadoEm: new Date().toISOString()
+            });
 
             // 2. Feedback sonoro e notificação persistente
             audioFeedback.tocarFimCorrida();
             gerenciarNotificacaoPersistente(false);
-            setToastNotificacao('Turno encerrado automaticamente por corte de ignição.');
+            setToastNotificacao('Corrida finalizada automaticamente por desligamento do motor.');
             setTimeout(() => setToastNotificacao(null), 4000);
 
             // 3. Executa a rotina padrão de encerramento de turno e liberação do veículo
@@ -878,7 +931,6 @@ export const PainelCondutorNativo: React.FC = () => {
           }
         }
       } else {
-        // Se a ignição estiver ligada (ou motor em rotação no semáforo / marcha lenta), reseta imediatamente
         contadorIgnicaoDesligada = 0;
         motorDesligadoCorteRef.current = false;
       }
@@ -886,7 +938,7 @@ export const PainelCondutorNativo: React.FC = () => {
 
     const intervalo = setInterval(verificarEstadoIgnicao, 1000);
     return () => clearInterval(intervalo);
-  }, [obdData?.ignicao, obdData?.rpm, obdData?.velocidade, obdData?.tensaoBateria, sessaoAtiva]);
+  }, [obdData?.ignicao, obdData?.rpm, obdData?.velocidade, obdData?.tensaoBateria, velocidade, sessaoAtiva]);
 
   // 5. Rastreamento e persistência contínua de telemetria no D1 e CCO via watchPosition durante o turno
   useEffect(() => {
@@ -1556,42 +1608,9 @@ export const PainelCondutorNativo: React.FC = () => {
         // garantindo que métricas de odômetro e consumo continuem acumulando perfeitamente.
         const emDeslocamentoReal = velAtualNum >= 2.0;
 
-        // Watchdog estrito baseado UNICAMENTE em RPM = 0 e Velocidade = 0:
-        // REGRA DE RESILIÊNCIA EM SEGUNDO PLANO (BUILD-260):
-        // Se a tela estiver oculta/bloqueada (emSegundoPlano == true), eventos transitórios de LOCKSCREEN/DOZING
-        // não devem disparar encerramento indevido de sessão enquanto o veículo estiver em viagem.
-        if (sessaoAtiva?.id && !emSegundoPlano) {
-          processarWatchdogIgnicao(
-            rpmReal,
-            velAtualNum,
-            sessaoAtiva.id,
-            undefined,
-            veiculoAtivo?.id
-          ).then(res => {
-            if (res.sessaoEncerrada && !encerrandoRef.current) {
-              encerrandoRef.current = true;
-              processarEncerramentoAutomaticoTurno(String(sessaoAtiva.id));
-
-              // Limpeza visual imediata no disparo do evento por RPM 0
-              setDistanciaTotal(0);
-              distanciaTotalRef.current = 0;
-              setVelocidade(0);
-              setObdData(prev => ({ ...prev, tensaoBateria: 0.0, rpm: 0, velocidade: 0 }));
-
-              audioFeedback.tocarFimCorrida();
-              gerenciarNotificacaoPersistente(false);
-              setToastNotificacao('Corrida encerrada automaticamente por desligamento do motor.');
-              handleEncerrarTurno(true, false).catch((err: any) => {
-                const errDetail = err?.message || JSON.stringify(err);
-                console.error(`[WATCHDOG] Erro no pós-encerramento: ${errDetail}`);
-                encerrandoRef.current = false;
-              });
-            }
-          }).catch((err: any) => {
-            const errDetail = err?.message || JSON.stringify(err);
-            console.warn(`[WATCHDOG] Falha no ciclo de verificação: ${errDetail}`);
-          });
-        }
+        // A detecção centralizada de corte de ignição e encerramento automático é gerenciada
+        // exclusivamente pelo hook verificarEstadoIgnicao (fonte única e rápida).
+        // Aqui apenas atualizamos status para Modo A (tolerância configurada) caso aplicável.
 
         // Exige ciclos consecutivos com RPM zero e parado antes de disparar o timer de corte
         if (rpmReal === 0 && veiculoParadoEstrito) {
@@ -1626,39 +1645,11 @@ export const PainelCondutorNativo: React.FC = () => {
         }
 
         // =========================================================================
-        // MÁQUINA DE ESTADOS: MODO B (CORTE POR IGNIÇÃO 10-15s) vs MODO A (PARADAS UNIFICADAS)
+        // MÁQUINA DE ESTADOS: MODO B (Gatilho centralizado em verificarEstadoIgnicao) vs MODO A (PARADAS UNIFICADAS)
         // =========================================================================
         if (sessaoAtiva && motorDesligado) {
           if (modoEncerramento === 'MODO_B_IMEDIATO' || tempoToleranciaMinutos === 0) {
-            // =====================================================================
-            // MODO B: Corte por Ignição desligada (rápido e exclusivo ao desligar o motor)
-            // =====================================================================
-            if (!inicioCorteIgnicaoRef.current) {
-              inicioCorteIgnicaoRef.current = Date.now();
-              console.log('[Modo B - Watchdog] Corte de ignição detectado (RPM=0). Aguardando confirmação rápida (3s)...');
-            } else {
-              const decorridoCorteMs = Date.now() - inicioCorteIgnicaoRef.current;
-              if (decorridoCorteMs >= 3000 && !encerrandoRef.current) {
-                console.log(`[Modo B - Corte Confirmado] Motor desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s (>= 3s). Encerrando turno rapidamente e liberando viatura...`);
-                encerrandoRef.current = true;
-
-                // Limpeza visual imediata no disparo do evento por RPM 0
-                setDistanciaTotal(0);
-                distanciaTotalRef.current = 0;
-                setVelocidade(0);
-                setObdData(prev => ({ ...prev, tensaoBateria: 0.0, rpm: 0, velocidade: 0 }));
-
-                audioFeedback.tocarFimCorrida();
-                gerenciarNotificacaoPersistente(false);
-                setToastNotificacao('Corrida encerrada automaticamente por desligamento do veículo.');
-                handleEncerrarTurno(true, false).catch((err) => {
-                  console.error('[Modo B] Falha ao encerrar turno:', err);
-                  encerrandoRef.current = false;
-                  inicioCorteIgnicaoRef.current = null;
-                });
-                return;
-              }
-            }
+            // No Modo B imediato, o encerramento rápido e exclusivo é processado pelo gatilho centralizado verificarEstadoIgnicao.
           } else {
             // =====================================================================
             // MODO A: Rota Unificada (Agrupa paradas rápidas no mesmo Dossiê)
@@ -2267,7 +2258,7 @@ export const PainelCondutorNativo: React.FC = () => {
           rumo: 0,
           ignicao: 0,
           odometro_km: odoFinalLiberacao,
-          status_operacional: 'disponivel',
+          status_operacional: 'desligado',
           gravar_historico: true
         });
       } catch (e) {
@@ -2442,10 +2433,10 @@ export const PainelCondutorNativo: React.FC = () => {
         obdBluetoothService.desconectar();
       } catch (e) {}
 
-      // Atualização estrita e imediata na tabela 'veiculos' do D1
+      // Atualização estrita e imediata na tabela 'veiculos' do Supabase
       try {
         await supabaseApi.atualizarStatusVeiculo(veiculoAtivo.id, {
-          status_operacional: 'disponivel',
+          status_operacional: 'desligado',
           motorista_id: null,
           ultima_ignicao: 0,
           ultimo_rpm: 0,

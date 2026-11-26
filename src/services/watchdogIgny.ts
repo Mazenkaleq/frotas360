@@ -71,12 +71,12 @@ export async function processarWatchdogIgnicao(
 
           errorSb = error;
 
-          // Se veiculoId fornecido, libera o veículo no Supabase
+          // Se veiculoId fornecido, atualiza o status_operacional para 'desligado' e reseta ignição
           if (veiculoId) {
             await client
               .from('veiculos')
               .update({
-                status_operacional: 'disponivel',
+                status_operacional: 'desligado',
                 em_viagem: false,
                 motorista_id: null,
                 motorista_ativo_id: null,
