@@ -1,0 +1,1010 @@
+package com.frotas360.app;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.location.LocationRequest;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteStatement;
+import java.io.File;
+import android.util.Log;
+import androidx.core.app.NotificationCompat;
+import androidx.core.app.ServiceCompat;
+import androidx.core.content.ContextCompat;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.TimeZone;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Foreground Service de rastreamento do Frotas 360.
+ *
+ * Modos:
+ *  - STANDBY (ação nula / boot / Bluetooth ACL): apenas mantém o processo vivo com a notificação,
+ *    SEM WakeLock e SEM GPS (não drena bateria fora de turno).
+ *  - TRACKING (ACTION_START_TRACKING): adquire PARTIAL_WAKE_LOCK de CPU e registra o LocationManager
+ *    nativo (GPS_PROVIDER, 3s / 3m), armazenando os pontos numa fila nativa que o JS drena via
+ *    NativeForegroundService.drainNativeLocations(). Um "tick" nativo a cada 5s acorda a WebView,
+ *    evitando o throttling agressivo de timers JS com a tela bloqueada.
+ *  - STOP (ACTION_STOP / STOP_SERVICE): libera o WakeLock, remove o GPS e encerra o serviço.
+ */
+public class TrackingForegroundService extends Service implements LocationListener {
+    private static final String TAG = "Frotas360_Tracking";
+    private static final String CHANNEL_ID = "frotas360_tracking_channel";
+    private static final int NOTIFICATION_ID = 9001;
+
+    public static final String ACTION_START_TRACKING = "START_TRACKING";
+    public static final String ACTION_STOP = "STOP_SERVICE";
+
+    public static final String PREFS_NAME = "Frotas360_Prefs";
+    public static final String PREF_TRACKING_ATIVO = "tracking_ativo";
+    public static final String PREF_VEICULO_ID = "tracking_veiculo_id";
+    public static final String PREF_SESSAO_ID = "tracking_sessao_id";
+    public static final String PREF_TENANT_ID = "tracking_tenant_id";
+    public static final String PREF_SUPABASE_URL = "tracking_supabase_url";
+    public static final String PREF_SUPABASE_KEY = "tracking_supabase_key";
+
+    private static final long WAKELOCK_TIMEOUT_MS = 12L * 60 * 60 * 1000; // teto de segurança: 12h
+    private static final long WAKELOCK_RENOVACAO_MS = 30L * 60 * 1000;    // renova o teto a cada 30min
+    private static final long INTERVALO_GPS_MS = 1000L;                   // amostragem contínua de 1000ms (1s) para máxima densidade e curvas perfeitas
+    private static final float DISTANCIA_MIN_GPS_M = 0f;                  // 0m: sem limiar de distância para evitar saltos em lote
+    private static final long INTERVALO_TICK_MS = 5000L;
+    private static final long INTERVALO_MIN_GRAVACAO_MS = 1000L;          // Trava estrita anti-duplicidade: mínimo absoluto de 1.000ms
+    private static final float DISTANCIA_MIN_PARADO_M = 2.0f;             // Deslocamento mínimo de 2m quando parado/baixa velocidade (< 3 km/h)
+    private static final float VELOCIDADE_LIMIAR_PARADO_KMH = 3.0f;       // Limiar para detecção de veículo parado/drift
+    private static final int MAX_PONTOS_FILA = 20000;
+
+    // Fila nativa de pontos GPS (sobrevive à suspensão da WebView; drenada pelo JS)
+    private static final ConcurrentLinkedQueue<String> filaPontos = new ConcurrentLinkedQueue<>();
+    private static final AtomicInteger tamanhoFila = new AtomicInteger(0);
+
+    // Executor em background dedicado para envio HTTP POST ao Supabase sem bloquear a thread de GPS
+    private static final ExecutorService httpExecutor = Executors.newSingleThreadExecutor();
+
+    // Contexto de rastreamento configurável dinamicamente pelo JS/WebView
+    private static volatile String veiculoIdAtivo = null;
+    private static volatile String sessaoIdAtiva = null;
+    private static volatile String tenantIdAtivo = "tenant-pmcv";
+    private static volatile int ultimoRpm = 0;
+    private static volatile boolean ultimaIgnicao = true;
+
+    // Configuração Supabase REST API
+    private static volatile String supabaseUrl = "https://uyxiudoatazmtxatuitg.supabase.co";
+    private static volatile String supabaseAnonKey = "sb_publishable_knvtLX1E4xIAKI5LWmciqw_NN057PBo";
+
+    private static volatile boolean rastreando = false;
+    private static volatile NativeEventListener listener;
+    private static volatile TrackingForegroundService instancia;
+
+    public interface NativeEventListener {
+        /** tipo: "location" (novo ponto na fila) ou "tick" (batimento para manter o JS ativo) */
+        void onNativeEvent(String tipo);
+    }
+
+    private PowerManager.WakeLock wakeLock;
+    private long ultimaRenovacaoWakeLock = 0L;
+    private LocationManager locationManager;
+    private boolean gpsRegistrado = false;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    // HandlerThread dedicado para manter o loop de GPS 100% autônomo com a tela bloqueada
+    private HandlerThread gpsThread;
+    private Handler gpsHandler;
+
+    // Controle anti-duplicidade em intervalos curtos e observabilidade thread-safe
+    private final AtomicLong ultimoTimestampGravacaoMs = new AtomicLong(0L);
+    private final AtomicLong ultimoTimestampTentativaWatchdogMs = new AtomicLong(0L);
+    private int contadorFalhasWatchdogConsecutivas = 0;
+    private double ultimaLatGravada = 0.0;
+    private double ultimaLngGravada = 0.0;
+
+    private static final long WATCHDOG_INTERVALO_BASE_MS = 25000L; // Checagem a cada 25s (em vez de 5s agressivo)
+    private static final long WATCHDOG_LIMIAR_ESTAGNACAO_MS = 30000L; // Só atua após 30s sem nenhum ponto
+    private static final long WATCHDOG_MAX_BACKOFF_MS = 120000L; // Backoff progressivo máximo de 2min
+
+    // Diagnóstico e Batimento Cardíaco (Heartbeat) de tela e energia
+    private static final long INTERVALO_HEARTBEAT_MS = 12000L; // Batimento a cada 12 segundos
+    private String ultimoProvedorGps = "nenhum";
+    private BroadcastReceiver screenAndPowerReceiver = null;
+    private SQLiteDatabase localDbInstance = null;
+    private static final String NOME_BANCO_DIAGNOSTICO = "frotas360_diag.db";
+
+    private final Runnable heartbeatRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!rastreando) return;
+            gravarBatimentoDiagnostico("HEARTBEAT");
+            handler.postDelayed(this, INTERVALO_HEARTBEAT_MS);
+        }
+    };
+
+    private final Runnable tickRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!rastreando) return;
+            garantirWakeLock();
+            revalidarGpsSeNecessario();
+            emitir("tick");
+            handler.postDelayed(this, INTERVALO_TICK_MS);
+        }
+    };
+
+    /** Revalida e rearma o listener de GPS com intervalo seguro e backoff progressivo caso o sistema suspenda o fix */
+    private void revalidarGpsSeNecessario() {
+        if (!rastreando) return;
+        long agoraMs = SystemClock.elapsedRealtime();
+        long ultimoPontoMs = ultimoTimestampGravacaoMs.get();
+        if (ultimoPontoMs <= 0L) {
+            // Ainda iniciando captura; dá tempo para o hardware adquirir satélites sem interrupção
+            return;
+        }
+
+        long ageMs = agoraMs - ultimoPontoMs;
+        long ultimaTentativaMs = ultimoTimestampTentativaWatchdogMs.get();
+
+        // Calcula o intervalo mínimo de espera atual com backoff exponencial suave
+        long intervaloEsperaAtual = Math.min(
+                WATCHDOG_INTERVALO_BASE_MS * (1L + Math.min(contadorFalhasWatchdogConsecutivas, 3)),
+                WATCHDOG_MAX_BACKOFF_MS
+        );
+
+        if (ageMs > WATCHDOG_LIMIAR_ESTAGNACAO_MS && (agoraMs - ultimaTentativaMs) >= intervaloEsperaAtual) {
+            ultimoTimestampTentativaWatchdogMs.set(agoraMs);
+            contadorFalhasWatchdogConsecutivas++;
+            long ageSegundos = ageMs / 1000L;
+            Log.w(TAG, String.format(Locale.US,
+                    "Watchdog GPS: %ds sem novos pontos (tentativa #%d, backoff=%ds). Revalidando listeners nativos...",
+                    ageSegundos, contadorFalhasWatchdogConsecutivas, intervaloEsperaAtual / 1000L));
+
+            removerGps(false); // Não destrói a HandlerThread, apenas re-registra listeners
+            registrarGps();
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // API estática consumida pela MainActivity / JavascriptInterface
+    // ---------------------------------------------------------------------
+    public static void setListener(NativeEventListener l) {
+        listener = l;
+    }
+
+    public static boolean isRastreando() {
+        return rastreando;
+    }
+
+    public static boolean isWakeLockAtivo() {
+        TrackingForegroundService s = instancia;
+        return s != null && s.wakeLock != null && s.wakeLock.isHeld();
+    }
+
+    /** Permite que a WebView configure o veículo, sessão e credenciais ativas para envio direto */
+    public static void configurarContextoRastreamento(String veiculoId, String sessaoId, String tenantId, String url, String anonKey) {
+        if (veiculoId != null && !veiculoId.isEmpty()) veiculoIdAtivo = veiculoId;
+        if (sessaoId != null && !sessaoId.isEmpty()) sessaoIdAtiva = sessaoId;
+        if (tenantId != null && !tenantId.isEmpty()) tenantIdAtivo = tenantId;
+        if (url != null && !url.isEmpty()) supabaseUrl = url;
+        if (anonKey != null && !anonKey.isEmpty()) supabaseAnonKey = anonKey;
+
+        TrackingForegroundService s = instancia;
+        if (s != null) {
+            try {
+                SharedPreferences.Editor editor = s.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit();
+                if (veiculoIdAtivo != null) editor.putString(PREF_VEICULO_ID, veiculoIdAtivo);
+                if (sessaoIdAtiva != null) editor.putString(PREF_SESSAO_ID, sessaoIdAtiva);
+                if (tenantIdAtivo != null) editor.putString(PREF_TENANT_ID, tenantIdAtivo);
+                if (supabaseUrl != null) editor.putString(PREF_SUPABASE_URL, supabaseUrl);
+                if (supabaseAnonKey != null) editor.putString(PREF_SUPABASE_KEY, supabaseAnonKey);
+                editor.apply();
+            } catch (Exception e) {
+                Log.w(TAG, "Erro ao persistir contexto em SharedPreferences: " + e.getMessage());
+            }
+        }
+        Log.d(TAG, "Contexto de rastreamento nativo configurado: veiculo=" + veiculoIdAtivo + ", sessao=" + sessaoIdAtiva);
+        if (s != null) {
+            s.gravarBatimentoDiagnostico("CONTEXTO_CONFIGURADO");
+        }
+    }
+
+    /** Atualiza estado de ignição e RPM recebidos do OBD2 para compor os pacotes nativos */
+    public static void atualizarTelemetriaObd(int rpm, boolean ignicao) {
+        ultimoRpm = rpm;
+        ultimaIgnicao = ignicao;
+    }
+
+    /** Remove e retorna todos os pontos pendentes como array JSON. */
+    public static String drenarPontosJson() {
+        StringBuilder sb = new StringBuilder("[");
+        String item;
+        boolean primeiro = true;
+        while ((item = filaPontos.poll()) != null) {
+            tamanhoFila.decrementAndGet();
+            if (!primeiro) sb.append(',');
+            sb.append(item);
+            primeiro = false;
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
+    // ---------------------------------------------------------------------
+    // Ciclo de vida
+    // ---------------------------------------------------------------------
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        instancia = this;
+        criarCanalNotificacao();
+        // Chama startForeground imediatamente no onCreate para atender ao contrato estrito do Android
+        // e impedir ForegroundServiceDidNotStartInTimeException
+        iniciarEmPrimeiroPlano();
+
+        PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (powerManager != null) {
+            wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Frotas360::ForegroundTrackingWakeLock");
+            wakeLock.setReferenceCounted(false);
+        }
+        locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        gravarBatimentoDiagnostico("SERVICO_CRIADO");
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : null;
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+
+        if (ACTION_STOP.equals(action)) {
+            pararRastreamento();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        iniciarEmPrimeiroPlano();
+
+        boolean trackingAtivoSalvo = prefs.getBoolean(PREF_TRACKING_ATIVO, false);
+
+        if (ACTION_START_TRACKING.equals(action)) {
+            iniciarRastreamento();
+        } else if (intent == null || trackingAtivoSalvo || rastreando) {
+            // Reinício pelo sistema (START_STICKY) durante um turno ou processo recriado com tracking ativo:
+            // Restaura credenciais persistidas e reinicia rastreamento resiliente com WakeLock e GPS
+            if (veiculoIdAtivo == null) veiculoIdAtivo = prefs.getString(PREF_VEICULO_ID, null);
+            if (sessaoIdAtiva == null) sessaoIdAtiva = prefs.getString(PREF_SESSAO_ID, null);
+            if (tenantIdAtivo == null) tenantIdAtivo = prefs.getString(PREF_TENANT_ID, "tenant-pmcv");
+            if (supabaseUrl == null) supabaseUrl = prefs.getString(PREF_SUPABASE_URL, supabaseUrl);
+            if (supabaseAnonKey == null) supabaseAnonKey = prefs.getString(PREF_SUPABASE_KEY, supabaseAnonKey);
+            Log.d(TAG, "onStartCommand: Retomando rastreamento resiliente (START_STICKY / tracking_ativo=true)");
+            iniciarRastreamento();
+        }
+
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        pararRastreamento();
+        instancia = null;
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    // ---------------------------------------------------------------------
+    // Rastreamento ativo (turno / ignição ligada)
+    // ---------------------------------------------------------------------
+    private void iniciarRastreamento() {
+        rastreando = true;
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_TRACKING_ATIVO, true)
+                    .apply();
+        } catch (Exception e) {
+            Log.w(TAG, "Erro ao gravar tracking_ativo em SharedPreferences: " + e.getMessage());
+        }
+        ultimaRenovacaoWakeLock = 0L;
+        ultimoTimestampTentativaWatchdogMs.set(SystemClock.elapsedRealtime());
+        contadorFalhasWatchdogConsecutivas = 0;
+        garantirWakeLock();
+        registrarGps();
+        registrarReceiverTelaEEnergia();
+        handler.removeCallbacks(tickRunnable);
+        handler.postDelayed(tickRunnable, INTERVALO_TICK_MS);
+        handler.removeCallbacks(heartbeatRunnable);
+        handler.postDelayed(heartbeatRunnable, INTERVALO_HEARTBEAT_MS);
+        gravarBatimentoDiagnostico("INICIO_RASTREAMENTO");
+        Log.d(TAG, "Rastreamento ativo: PARTIAL_WAKE_LOCK adquirido, GPS nativo e Relógio de Diagnóstico registrados.");
+    }
+
+    private void pararRastreamento() {
+        rastreando = false;
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_TRACKING_ATIVO, false)
+                    .apply();
+        } catch (Exception e) {
+            Log.w(TAG, "Erro ao limpar tracking_ativo em SharedPreferences: " + e.getMessage());
+        }
+        gravarBatimentoDiagnostico("FIM_RASTREAMENTO");
+        desregistrarReceiverTelaEEnergia();
+        handler.removeCallbacks(tickRunnable);
+        handler.removeCallbacks(heartbeatRunnable);
+        removerGps(true);
+        if (wakeLock != null && wakeLock.isHeld()) {
+            try {
+                wakeLock.release();
+            } catch (Exception ignored) {}
+        }
+        fecharBancoLocal();
+        Log.d(TAG, "Rastreamento encerrado: WakeLock liberado e GPS nativo removido.");
+    }
+
+    private void garantirWakeLock() {
+        if (wakeLock == null || !rastreando) return;
+        long agora = SystemClock.elapsedRealtime();
+        try {
+            if (!wakeLock.isHeld() || (agora - ultimaRenovacaoWakeLock) >= WAKELOCK_RENOVACAO_MS) {
+                // Não-referenciado: um novo acquire(timeout) apenas renova o teto de segurança
+                wakeLock.acquire(WAKELOCK_TIMEOUT_MS);
+                ultimaRenovacaoWakeLock = agora;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Falha ao adquirir WakeLock: " + e.getMessage());
+        }
+    }
+
+    private void registrarGps() {
+        if (gpsRegistrado || locationManager == null) return;
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            Log.w(TAG, "Permissão ACCESS_FINE_LOCATION ausente; GPS nativo não registrado.");
+            return;
+        }
+
+        // Inicializa HandlerThread próprio para isolar o loop de GPS e não depender da MainThread/WebView com tela apagada
+        if (gpsThread == null || !gpsThread.isAlive()) {
+            gpsThread = new HandlerThread("Frotas360-GpsThread");
+            gpsThread.start();
+            gpsHandler = new Handler(gpsThread.getLooper());
+        }
+        Looper targetLooper = gpsThread.getLooper();
+
+        try {
+            // Android 12+ (API 31+): Força LocationRequest com QUALITY_HIGH_ACCURACY contínua e maxUpdateDelay=0 (sem batching longo)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    LocationRequest request = new LocationRequest.Builder(INTERVALO_GPS_MS)
+                        .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+                        .setMinUpdateDistanceMeters(DISTANCIA_MIN_GPS_M)
+                        .setMinUpdateIntervalMillis(1000L)
+                        .setMaxUpdateDelayMillis(0L) // Desativa batching: entrega imediata de cada coordenada capturada sem retenção
+                        .build();
+
+                    // Registra GPS_PROVIDER usando o Executor associado à HandlerThread dedicada
+                    java.util.concurrent.Executor gpsExecutor = (gpsHandler != null)
+                        ? (Runnable r) -> gpsHandler.post(r)
+                        : ContextCompat.getMainExecutor(this);
+
+                    locationManager.requestLocationUpdates(
+                        LocationManager.GPS_PROVIDER,
+                        request,
+                        gpsExecutor,
+                        this
+                    );
+                    gpsRegistrado = true;
+                    Log.d(TAG, "LocationRequest (QUALITY_HIGH_ACCURACY, maxUpdateDelay=0) registrado no GPS_PROVIDER em HandlerThread (Android S+).");
+
+                    // Adiciona também NETWORK_PROVIDER com alta precisão e sem batching no Android 12+ para redundância imediata
+                    if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                        LocationRequest netRequest = new LocationRequest.Builder(INTERVALO_GPS_MS)
+                            .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+                            .setMinUpdateDistanceMeters(DISTANCIA_MIN_GPS_M)
+                            .setMinUpdateIntervalMillis(1000L)
+                            .setMaxUpdateDelayMillis(0L)
+                            .build();
+
+                        locationManager.requestLocationUpdates(
+                            LocationManager.NETWORK_PROVIDER,
+                            netRequest,
+                            gpsExecutor,
+                            this
+                        );
+                        Log.d(TAG, "LocationRequest (maxUpdateDelay=0) registrado no NETWORK_PROVIDER em HandlerThread (Android S+).");
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Falha ao registrar LocationRequest no Android S+, usando fallback: " + t.getMessage());
+                }
+            }
+
+            // Fallback / Registro Padrão de Alta Precisão no HandlerThread do Foreground Service
+            if (!gpsRegistrado && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                locationManager.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    INTERVALO_GPS_MS,
+                    DISTANCIA_MIN_GPS_M,
+                    this,
+                    targetLooper != null ? targetLooper : Looper.getMainLooper()
+                );
+                gpsRegistrado = true;
+                Log.d(TAG, "GPS_PROVIDER registrado com sucesso em HandlerThread nativo.");
+            }
+
+            // Provedor complementar (NETWORK_PROVIDER) para cobrir túneis, garagens e transições (fallback legacy)
+            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                locationManager.requestLocationUpdates(
+                    LocationManager.NETWORK_PROVIDER,
+                    INTERVALO_GPS_MS,
+                    DISTANCIA_MIN_GPS_M,
+                    this,
+                    targetLooper != null ? targetLooper : Looper.getMainLooper()
+                );
+                gpsRegistrado = true;
+                Log.d(TAG, "NETWORK_PROVIDER registrado como suporte contínuo em segundo plano.");
+            }
+        } catch (SecurityException se) {
+            Log.w(TAG, "SecurityException ao registrar GPS: " + se.getMessage());
+        } catch (Exception e) {
+            Log.w(TAG, "Erro ao registrar GPS: " + e.getMessage());
+        }
+    }
+
+    private void removerGps(boolean encerrarThread) {
+        if (locationManager != null) {
+            try {
+                locationManager.removeUpdates(this);
+            } catch (Exception ignored) {}
+        }
+        gpsRegistrado = false;
+        if (encerrarThread && gpsThread != null) {
+            try {
+                gpsThread.quitSafely();
+            } catch (Exception ignored) {}
+            gpsThread = null;
+            gpsHandler = null;
+        }
+    }
+
+    private void removerGps() {
+        removerGps(true);
+    }
+
+    // ---------------------------------------------------------------------
+    // LocationListener
+    // ---------------------------------------------------------------------
+    @Override
+    public void onLocationChanged(Location loc) {
+        if (!rastreando || loc == null) return;
+        garantirWakeLock();
+
+        long agoraMs = SystemClock.elapsedRealtime();
+        long ultimoMs = ultimoTimestampGravacaoMs.get();
+        long diffTempo = agoraMs - ultimoMs;
+
+        // 1. Trava anti-duplicidade estrita de rajada: bloqueia absolutamente qualquer disparo < 1.000 ms
+        if (ultimoMs > 0L && diffTempo < INTERVALO_MIN_GRAVACAO_MS) {
+            return;
+        }
+
+        // Calcula distância em relação ao último ponto gravado
+        float distanciaDeslocamento = 0f;
+        if (ultimoMs > 0L) {
+            float[] results = new float[1];
+            Location.distanceBetween(ultimaLatGravada, ultimaLngGravada, loc.getLatitude(), loc.getLongitude(), results);
+            distanciaDeslocamento = results[0];
+        }
+
+        // Velocidade estimada em km/h
+        float velKmh = loc.hasSpeed() && loc.getSpeed() >= 0 ? (loc.getSpeed() * 3.6f) : 0f;
+
+        // 2. Trava anti-drift calibrada: exige deslocamento mínimo de 2.0m quando em baixa velocidade / parado (< 3.0 km/h)
+        if (ultimoMs > 0L && velKmh < VELOCIDADE_LIMIAR_PARADO_KMH && distanciaDeslocamento < DISTANCIA_MIN_PARADO_M) {
+            return;
+        }
+
+        ultimoTimestampGravacaoMs.set(agoraMs);
+        contadorFalhasWatchdogConsecutivas = 0; // Ponto recebido com sucesso: reseta contador de falhas do watchdog
+        ultimaLatGravada = loc.getLatitude();
+        ultimaLngGravada = loc.getLongitude();
+        ultimoProvedorGps = loc.getProvider() != null ? loc.getProvider() : "gps";
+
+        // Log estruturado de Fix GPS nativo para observabilidade em tempo real
+        boolean telaLigada = false;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+                    telaLigada = pm.isInteractive();
+                } else {
+                    telaLigada = pm.isScreenOn();
+                }
+            }
+        } catch (Exception ignored) {}
+
+        float precisaoM = loc.hasAccuracy() ? loc.getAccuracy() : 999f;
+
+        // 3. Filtro Suave e Preciso de GPS (Regra de Não Regressão em Tela Aberta):
+        // Com tela aberta (telaLigada == true), mantém 100% o comportamento original intacto.
+        // Com tela bloqueada (telaLigada == false), descarta leituras imprecisas (precisao > 55m em curto intervalo ou > 70m)
+        // e saltos anômalos de coordenadas (velocidade calculada > 130 km/h com deslocamento > 50m),
+        // mas permite fallback automático se passar mais de 15s sem fix para nunca interromper a gravação em sinal fraco.
+        if (!telaLigada && ultimoMs > 0L) {
+            long tempoSemPontoMs = diffTempo;
+            if (precisaoM > 55f && tempoSemPontoMs < 15000L) {
+                Log.d(TAG, String.format(Locale.US,
+                    "[FiltroGPS_TelaBloqueada] Ponto impreciso descartado (precisao=%.1fm > 55m, semPonto=%dms)",
+                    precisaoM, tempoSemPontoMs));
+                return;
+            }
+
+            if (diffTempo > 0L) {
+                float velCalculadaKmh = (distanciaDeslocamento / (diffTempo / 1000f)) * 3.6f;
+                if (distanciaDeslocamento > 50f && velCalculadaKmh > 130f && tempoSemPontoMs < 15000L) {
+                    Log.d(TAG, String.format(Locale.US,
+                        "[FiltroGPS_TelaBloqueada] Salto anômalo descartado (dist=%.1fm, velCalc=%.1f km/h > 130 km/h)",
+                        distanciaDeslocamento, velCalculadaKmh));
+                    return;
+                }
+            }
+        }
+        String sessaoIdLog = (sessaoIdAtiva != null && !sessaoIdAtiva.isEmpty()) ? sessaoIdAtiva : "sem_sessao";
+        Log.i(TAG, String.format(Locale.US,
+                "[Frotas360_FixGPS] sessao=%s | lat=%.6f | lng=%.6f | vel_kmh=%.1f | precisao_m=%.1f | tela_ligada=%b",
+                sessaoIdLog, loc.getLatitude(), loc.getLongitude(), velKmh, precisaoM, telaLigada));
+
+        try {
+            JSONObject o = new JSONObject();
+            o.put("lat", loc.getLatitude());
+            o.put("lng", loc.getLongitude());
+            o.put("accuracy", loc.hasAccuracy() ? loc.getAccuracy() : 999);
+            o.put("speed", loc.hasSpeed() ? loc.getSpeed() : -1);
+            o.put("heading", loc.hasBearing() ? loc.getBearing() : -1);
+            o.put("altitude", loc.hasAltitude() ? loc.getAltitude() : 0);
+            o.put("timestamp", loc.getTime());
+            o.put("provider", loc.getProvider());
+
+            filaPontos.offer(o.toString());
+            if (tamanhoFila.incrementAndGet() > MAX_PONTOS_FILA) {
+                if (filaPontos.poll() != null) tamanhoFila.decrementAndGet();
+            }
+
+            // Envio HTTP POST 100% autônomo diretamente para o Supabase em background thread
+            despacharPontoHttpNativo(loc);
+        } catch (Exception e) {
+            Log.w(TAG, "Falha ao serializar ponto GPS: " + e.getMessage());
+        }
+        emitir("location");
+    }
+
+    /**
+     * Envia o ponto capturado diretamente para o Supabase REST via HttpURLConnection em background,
+     * garantindo transmissão ininterrupta com a tela bloqueada ou suspensão da WebView.
+     */
+    private void despacharPontoHttpNativo(Location loc) {
+        if (veiculoIdAtivo == null || veiculoIdAtivo.isEmpty()) return;
+
+        final double lat = loc.getLatitude();
+        final double lng = loc.getLongitude();
+        final double velKmh = loc.hasSpeed() && loc.getSpeed() >= 0 ? +(loc.getSpeed() * 3.6f) : 0.0;
+        final double precisao = loc.hasAccuracy() ? loc.getAccuracy() : 10.0;
+        final double rumo = loc.hasBearing() ? loc.getBearing() : 0.0;
+
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        final String agoraIso = sdf.format(new Date());
+
+        httpExecutor.execute(() -> {
+            try {
+                // 1. Inserir em 'historico_posicoes'
+                URL urlHistorico = new URL(supabaseUrl + "/rest/v1/historico_posicoes");
+                HttpURLConnection connHist = (HttpURLConnection) urlHistorico.openConnection();
+                connHist.setRequestMethod("POST");
+                connHist.setConnectTimeout(8000);
+                connHist.setReadTimeout(8000);
+                connHist.setDoOutput(true);
+                connHist.setRequestProperty("Content-Type", "application/json");
+                connHist.setRequestProperty("apikey", supabaseAnonKey);
+                connHist.setRequestProperty("Authorization", "Bearer " + supabaseAnonKey);
+                connHist.setRequestProperty("Prefer", "return=minimal");
+
+                JSONObject rowHist = new JSONObject();
+                rowHist.put("tenant_id", tenantIdAtivo);
+                if (sessaoIdAtiva != null && !sessaoIdAtiva.isEmpty()) {
+                    rowHist.put("sessao_id", sessaoIdAtiva);
+                }
+                rowHist.put("veiculo_id", veiculoIdAtivo);
+                rowHist.put("latitude", lat);
+                rowHist.put("longitude", lng);
+                rowHist.put("velocidade", velKmh);
+                rowHist.put("rpm", ultimoRpm);
+                rowHist.put("ignicao", ultimaIgnicao);
+                rowHist.put("precisao_gps", precisao);
+                rowHist.put("evento_tipo", "TRACKING_NATIVO_BACKGROUND");
+                rowHist.put("capturado_em", agoraIso);
+                rowHist.put("criado_em", agoraIso);
+
+                JSONArray batchArray = new JSONArray();
+                batchArray.put(rowHist);
+
+                byte[] postData = batchArray.toString().getBytes(StandardCharsets.UTF_8);
+                connHist.setFixedLengthStreamingMode(postData.length);
+                try (OutputStream os = connHist.getOutputStream()) {
+                    os.write(postData);
+                    os.flush();
+                }
+
+                int codeHist = connHist.getResponseCode();
+                connHist.disconnect();
+
+                if (codeHist >= 200 && codeHist < 300) {
+                    Log.d(TAG, "[Supabase Nativo] Ponto GPS enviado com sucesso (" + lat + ", " + lng + ") HTTP " + codeHist);
+                } else {
+                    Log.w(TAG, "[Supabase Nativo] Resposta inesperada ao inserir historico_posicoes: HTTP " + codeHist);
+                }
+
+                // 2. Atualizar snapshot da viatura em 'veiculos'
+                URL urlVeiculo = new URL(supabaseUrl + "/rest/v1/veiculos?id=eq." + veiculoIdAtivo);
+                HttpURLConnection connVeic = (HttpURLConnection) urlVeiculo.openConnection();
+                connVeic.setRequestMethod("PATCH");
+                connVeic.setConnectTimeout(6000);
+                connVeic.setReadTimeout(6000);
+                connVeic.setDoOutput(true);
+                connVeic.setRequestProperty("Content-Type", "application/json");
+                connVeic.setRequestProperty("apikey", supabaseAnonKey);
+                connVeic.setRequestProperty("Authorization", "Bearer " + supabaseAnonKey);
+                connVeic.setRequestProperty("Prefer", "return=minimal");
+
+                String statusOp = velKmh >= 3.5 ? "em_transito" : (ultimaIgnicao ? "parado_ligado" : "desligado");
+                JSONObject patchVeic = new JSONObject();
+                patchVeic.put("ultima_latitude", lat);
+                patchVeic.put("ultima_longitude", lng);
+                patchVeic.put("ultima_velocidade", velKmh);
+                patchVeic.put("ultimo_rumo", rumo);
+                patchVeic.put("ultima_ignicao", ultimaIgnicao ? 1 : 0);
+                patchVeic.put("ultimo_rpm", ultimoRpm);
+                patchVeic.put("status_operacional", statusOp);
+                patchVeic.put("ultima_atualizacao", agoraIso);
+
+                byte[] patchData = patchVeic.toString().getBytes(StandardCharsets.UTF_8);
+                connVeic.setFixedLengthStreamingMode(patchData.length);
+                try (OutputStream os = connVeic.getOutputStream()) {
+                    os.write(patchData);
+                    os.flush();
+                }
+
+                int codeVeic = connVeic.getResponseCode();
+                connVeic.disconnect();
+                if (codeVeic >= 200 && codeVeic < 300) {
+                    Log.d(TAG, "[Supabase Nativo] Snapshot de viatura atualizado: " + veiculoIdAtivo);
+                }
+            } catch (Exception e) {
+                // Em zonas de sombra ou viagens longas sem conectividade imediata, os pontos permanecem intactos na fila nativa e no SQLite
+                Log.d(TAG, "[Supabase Nativo] Zona sem sinal / rede em segundo plano (ponto retido com segurança na fila): " + e.getMessage());
+            }
+        });
+    }
+
+    @Override
+    public void onProviderEnabled(String provider) {
+        if (rastreando && LocationManager.GPS_PROVIDER.equals(provider)) {
+            gpsRegistrado = false;
+            registrarGps();
+        }
+    }
+
+    @Override
+    public void onProviderDisabled(String provider) {}
+
+    @Override
+    @Deprecated
+    public void onStatusChanged(String provider, int status, Bundle extras) {}
+
+    private void emitir(String tipo) {
+        NativeEventListener l = listener;
+        if (l != null) {
+            try {
+                l.onNativeEvent(tipo);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Notificação persistente
+    // ---------------------------------------------------------------------
+    private void iniciarEmPrimeiroPlano() {
+        Intent notificationIntent = new Intent(this, MainActivity.class);
+        notificationIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pendingIntent = PendingIntent.getActivity(
+            this, 0, notificationIntent,
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0
+        );
+
+        Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Frotas-360: Monitoramento Ativo")
+            .setContentText("Rastreamento GPS contínuo e telemetria operacional.")
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentIntent(pendingIntent)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setSound(null)
+            .build();
+
+        // Conforme manuais Android: valida permissão antes de invocar ServiceCompat.startForeground com FOREGROUND_SERVICE_TYPE_LOCATION
+        boolean temPermissaoLocalizacao = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && temPermissaoLocalizacao) {
+            int serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType);
+        } else {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, 0);
+        }
+    }
+
+    private void criarCanalNotificacao() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID,
+                "Frotas-360: Monitoramento Ativo",
+                NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("Mantém a comunicação Bluetooth e telemetria GPS ativas em segundo plano.");
+            channel.setShowBadge(false);
+            channel.enableLights(false);
+            channel.enableVibration(false);
+            channel.setSound(null, null);
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 'Relógio' de Diagnóstico: Eventos de Tela, Energia e Heartbeat em SQLite
+    // ---------------------------------------------------------------------
+    private void registrarReceiverTelaEEnergia() {
+        if (screenAndPowerReceiver != null) return;
+        try {
+            screenAndPowerReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null || intent.getAction() == null) return;
+                    String action = intent.getAction();
+                    if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                        gravarBatimentoDiagnostico("SCREEN_OFF");
+                    } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                        gravarBatimentoDiagnostico("SCREEN_ON");
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                            PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED.equals(action)) {
+                        gravarBatimentoDiagnostico("DEVICE_IDLE_MODE_CHANGED");
+                    }
+                }
+            };
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                filter.addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED);
+            }
+
+            // Compatibilidade estrita com Android 14+ (API 34 / TIRAMISU / UPSIDE_DOWN_CAKE)
+            // Impede SecurityException por falta de flag RECEIVER_NOT_EXPORTED
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenAndPowerReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenAndPowerReceiver, filter);
+            }
+            Log.d(TAG, "BroadcastReceiver de tela e energia registrado com sucesso.");
+        } catch (Throwable t) {
+            Log.w(TAG, "Falha ao registrar receiver de tela e energia: " + t.getMessage());
+        }
+    }
+
+    private void desregistrarReceiverTelaEEnergia() {
+        if (screenAndPowerReceiver != null) {
+            try {
+                unregisterReceiver(screenAndPowerReceiver);
+            } catch (Throwable ignored) {}
+            screenAndPowerReceiver = null;
+        }
+    }
+
+    private synchronized SQLiteDatabase obterOuCriarBancoLocal() {
+        if (localDbInstance != null && localDbInstance.isOpen()) {
+            return localDbInstance;
+        }
+        try {
+            File dbFile = getDatabasePath(NOME_BANCO_DIAGNOSTICO);
+            if (dbFile.getParentFile() != null && !dbFile.getParentFile().exists()) {
+                dbFile.getParentFile().mkdirs();
+            }
+            localDbInstance = SQLiteDatabase.openOrCreateDatabase(dbFile, null);
+            // PRAGMA journal_mode = WAL executado FORA de transação aberta
+            try {
+                localDbInstance.execSQL("PRAGMA journal_mode = WAL;");
+                localDbInstance.execSQL("PRAGMA synchronous = NORMAL;");
+            } catch (Throwable pragmaErr) {
+                Log.w(TAG, "Aviso ao configurar PRAGMA WAL no SQLite nativo: " + pragmaErr.getMessage());
+            }
+
+            localDbInstance.execSQL(
+                "CREATE TABLE IF NOT EXISTS diagnostico_heartbeat (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "evento TEXT NOT NULL," +
+                "tela_ligada INTEGER NOT NULL," +
+                "idle_mode INTEGER NOT NULL," +
+                "wakelock_ativo INTEGER NOT NULL," +
+                "ultimo_ponto_age_s INTEGER NOT NULL," +
+                "provedor_ultimo_ponto TEXT NOT NULL," +
+                "contador_falhas_watchdog INTEGER NOT NULL," +
+                "sessao_id TEXT," +
+                "criado_em TEXT NOT NULL" +
+                ");"
+            );
+            return localDbInstance;
+        } catch (Throwable e) {
+            Log.w(TAG, "Falha ao abrir SQLite local isolado para diagnósticos (" + NOME_BANCO_DIAGNOSTICO + "): " + e.getMessage());
+            return null;
+        }
+    }
+
+    private synchronized void fecharBancoLocal() {
+        if (localDbInstance != null) {
+            try {
+                if (localDbInstance.isOpen()) {
+                    localDbInstance.close();
+                }
+            } catch (Throwable ignored) {}
+            localDbInstance = null;
+        }
+    }
+
+    public void gravarBatimentoDiagnostico(String evento) {
+        httpExecutor.execute(() -> {
+            try {
+                boolean telaLigada = false;
+                boolean idleMode = false;
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+                        telaLigada = pm.isInteractive();
+                    } else {
+                        telaLigada = pm.isScreenOn();
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        idleMode = pm.isDeviceIdleMode();
+                    }
+                }
+
+                boolean wakeLockAtivo = wakeLock != null && wakeLock.isHeld();
+                long agoraMs = SystemClock.elapsedRealtime();
+                long ultimoPontoMs = ultimoTimestampGravacaoMs.get();
+                long ageS = (ultimoPontoMs > 0) ? ((agoraMs - ultimoPontoMs) / 1000L) : -1L;
+
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+                sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+                String agoraIso = sdf.format(new Date());
+
+                String sessao = sessaoIdAtiva != null ? sessaoIdAtiva : "sem_sessao";
+                String provedor = ultimoProvedorGps != null ? ultimoProvedorGps : "nenhum";
+
+                Log.i(TAG, String.format(Locale.US,
+                    "[Frotas360_Heartbeat] evento=%s | tela_ligada=%b | idle=%b | wl=%b | age_s=%d | prov=%s | falhas_wd=%d",
+                    evento, telaLigada, idleMode, wakeLockAtivo, ageS, provedor, contadorFalhasWatchdogConsecutivas));
+
+                SQLiteDatabase db = obterOuCriarBancoLocal();
+                if (db != null && db.isOpen()) {
+                    String sql = "INSERT INTO diagnostico_heartbeat (evento, tela_ligada, idle_mode, wakelock_ativo, ultimo_ponto_age_s, provedor_ultimo_ponto, contador_falhas_watchdog, sessao_id, criado_em) " +
+                                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);";
+                    SQLiteStatement stmt = db.compileStatement(sql);
+                    stmt.bindString(1, evento);
+                    stmt.bindLong(2, telaLigada ? 1 : 0);
+                    stmt.bindLong(3, idleMode ? 1 : 0);
+                    stmt.bindLong(4, wakeLockAtivo ? 1 : 0);
+                    stmt.bindLong(5, ageS);
+                    stmt.bindString(6, provedor);
+                    stmt.bindLong(7, contadorFalhasWatchdogConsecutivas);
+                    stmt.bindString(8, sessao);
+                    stmt.bindString(9, agoraIso);
+                    stmt.executeInsert();
+                    stmt.close();
+
+                    // Mantém apenas os últimos 500 registros para economizar armazenamento
+                    db.execSQL("DELETE FROM diagnostico_heartbeat WHERE id NOT IN (SELECT id FROM diagnostico_heartbeat ORDER BY id DESC LIMIT 500);");
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "Erro ao gravar batimento de diagnóstico no SQLite isolado: " + e.getMessage());
+            }
+        });
+    }
+
+    /** Permite leitura direta dos diagnósticos gravados em formato JSON estruturado */
+    public static String obterUltimosDiagnosticosJson(Context context, int limite) {
+        JSONArray array = new JSONArray();
+        SQLiteDatabase db = null;
+        android.database.Cursor cursor = null;
+        try {
+            File dbFile = context.getDatabasePath(NOME_BANCO_DIAGNOSTICO);
+            if (!dbFile.exists()) {
+                Log.i(TAG, "obterUltimosDiagnosticosJson: Arquivo " + dbFile.getAbsolutePath() + " ainda não existe.");
+                return "[]";
+            }
+
+            db = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+            cursor = db.rawQuery(
+                "SELECT id, evento, tela_ligada, idle_mode, wakelock_ativo, ultimo_ponto_age_s, provedor_ultimo_ponto, contador_falhas_watchdog, sessao_id, criado_em " +
+                "FROM diagnostico_heartbeat ORDER BY id DESC LIMIT ?",
+                new String[]{String.valueOf(limite)}
+            );
+
+            while (cursor.moveToNext()) {
+                JSONObject obj = new JSONObject();
+                obj.put("id", cursor.getInt(0));
+                obj.put("evento", cursor.getString(1));
+                obj.put("tela_ligada", cursor.getInt(2) == 1);
+                obj.put("idle_mode", cursor.getInt(3) == 1);
+                obj.put("wakelock_ativo", cursor.getInt(4) == 1);
+                obj.put("ultimo_ponto_age_s", cursor.getLong(5));
+                obj.put("provedor_ultimo_ponto", cursor.getString(6));
+                obj.put("contador_falhas_watchdog", cursor.getInt(7));
+                obj.put("sessao_id", cursor.getString(8));
+                obj.put("criado_em", cursor.getString(9));
+                array.put(obj);
+            }
+            Log.d(TAG, "obterUltimosDiagnosticosJson lidos com sucesso: " + array.length() + " registros do arquivo " + dbFile.getName());
+        } catch (Throwable e) {
+            Log.w(TAG, "Erro ao ler diagnósticos em JSON: " + e.getMessage());
+        } finally {
+            if (cursor != null) {
+                try { cursor.close(); } catch (Throwable ignored) {}
+            }
+            if (db != null) {
+                try { db.close(); } catch (Throwable ignored) {}
+            }
+        }
+        return array.toString();
+    }
+}

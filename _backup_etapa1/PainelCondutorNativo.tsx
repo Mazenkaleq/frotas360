@@ -1,0 +1,3716 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { Html5Qrcode } from 'html5-qrcode';
+import { 
+  Camera, 
+  X, 
+  Smartphone, 
+  Car, 
+  ShieldCheck, 
+  AlertTriangle, 
+  Power, 
+  MapPin, 
+  Gauge, 
+  Fuel, 
+  Battery, 
+  Clock, 
+  LogOut, 
+  Wifi, 
+  WifiOff, 
+  Bluetooth, 
+  BluetoothOff,
+  Download,
+  Building2,
+  UserCheck,
+  Play,
+  Check,
+  CheckCircle,
+  Activity,
+  RefreshCw
+} from 'lucide-react';
+import { d1Api } from '../services/d1Api';
+import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
+import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
+import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase, gravarLoteTelemetriaSupabase, PontoTelemetriaItem } from '../services/telemetriaService';
+import { telemetriaQueue } from '../services/telemetriaQueue';
+import { sqliteStorage } from '../services/sqliteStorageService';
+import { supabase } from '../services/supabaseClient';
+import { processarWatchdogIgnicao, resetarWatchdogIgnicao } from '../services/watchdogIgny';
+import { useStore } from '../store/useStore';
+import { useTheme } from '../context/ThemeContext';
+import { Motorista, Veiculo, SessaoViatura, PontoOfflineFila, STATUS_ROTULOS } from '../types';
+import { encodePolyline } from '../utils/polyline';
+import { SnapToRoadService, Coordenada } from '../services/snapToRoadService';
+import { safeSplit } from '../services/routeMatchingService';
+import { getFullVersionString } from '../version';
+import { ClusterAnalogico } from '../components/telemetria/ClusterAnalogico';
+import { audioFeedback } from '../utils/audioFeedback';
+import { dbRouter } from '../services/fleetDatabaseRouter';
+import { formatarDistanciaDisplay } from '../utils/formatters';
+import { executarAutoDetectZeroTouch } from '../services/zeroTouchService';
+
+const CONDUTOR_AUTH_KEY = 'condutor_auth';
+
+export function extrairIdentificadorQrCode(conteudo: string): string {
+  if (!conteudo) return '';
+  const texto = conteudo.trim();
+
+  // Se for uma URL que contém o parâmetro ?token=
+  if (texto.includes('token=')) {
+    try {
+      const url = new URL(texto.startsWith('http') ? texto : `https://${texto}`);
+      const token = url.searchParams.get('token');
+      if (token) return token.trim();
+    } catch {
+      const match = texto.match(/token=([a-zA-Z0-9\-_]+)/);
+      if (match && match[1]) return match[1].trim();
+    }
+  }
+
+  // Se o QR Code vier como JSON
+  if (texto.startsWith('{') && texto.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(texto);
+      if (parsed.token_acesso) return String(parsed.token_acesso).trim();
+      if (parsed.token) return String(parsed.token).trim();
+    } catch {}
+  }
+
+  // Se já for diretamente um token de condutor
+  if (texto.startsWith('tok-')) {
+    return texto;
+  }
+
+  // Se for código ou placa de viatura, retorna o texto limpo
+  return texto;
+}
+
+// Alias de retrocompatibilidade
+export const extrairTokenCracha = extrairIdentificadorQrCode;
+
+// Geocodificação reversa real consultando Nominatim / OpenStreetMap
+async function obterEnderecoReverso(lat: number, lng: number): Promise<string> {
+  if (!lat || !lng || isNaN(lat) || isNaN(lng)) {
+    return 'Localização GPS Indefinida';
+  }
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
+      { headers: { 'Accept-Language': 'pt-BR,pt;q=0.9', 'User-Agent': 'Frotas360-PWA/1.0' } }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.address) {
+        const a = data.address;
+        const rua = a.road || a.street || a.pedestrian || a.suburb || '';
+        const num = a.house_number ? `, ${a.house_number}` : '';
+        const bairro = a.suburb || a.neighbourhood || a.city_district || a.city || '';
+        if (rua) return `${rua}${num}${bairro ? ` - ${bairro}` : ''}`;
+      }
+      if (data && data.display_name) {
+        return safeSplit(data.display_name, ',').slice(0, 3).join(',');
+      }
+    }
+  } catch (e) {
+    console.warn('[CondutorPWA] Geocodificação reversa indisponível, exibindo coordenadas:', e);
+  }
+  return `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+}
+
+export const PainelCondutorNativo: React.FC = () => {
+  const { tenantAtivo, tenantAtual, departamentos } = useStore();
+  const activeTenant = tenantAtivo || tenantAtual;
+
+  // Estado do Condutor
+  const [motorista, setMotorista] = useState<Motorista | null>(null);
+  const [carregandoAuth, setCarregandoAuth] = useState<boolean>(true);
+  const [erroAuth, setErroAuth] = useState<string | null>(null);
+
+  // Instalação PWA Standalone (beforeinstallprompt)
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [modalInstrucoesInstalacao, setModalInstrucoesInstalacao] = useState<boolean>(false);
+
+  const isStandalone = typeof window !== 'undefined' && (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as any).standalone === true ||
+    document.referrer.includes('android-app://')
+  );
+
+  // ESTADO OPERACIONAL:
+  // null = ESTADO A (Disponível / Aguardando Viatura)
+  // Objeto = ESTADO B (Turno Ativo / Em Viagem)
+  const [sessaoAtiva, setSessaoAtiva] = useState<SessaoViatura | null>(null);
+  const [veiculoAtivo, setVeiculoAtivo] = useState<Veiculo | null>(null);
+  const [origemTexto, setOrigemTexto] = useState<string>('Obtendo localização...');
+  const [duracaoTurno, setDuracaoTurno] = useState<string>('00:00:00');
+  const [encerrando, setEncerrando] = useState<boolean>(false);
+  const [iniciandoTurno, setIniciandoTurno] = useState<boolean>(false);
+  const iniciandoAutonomoRef = useRef<boolean>(false);
+
+  // Câmera / Scanner QR Code
+  const [cameraAberta, setCameraAberta] = useState<boolean>(false);
+  const [modoScanner, setModoScanner] = useState<'viatura' | 'cracha'>('viatura');
+  const [erroScanner, setErroScanner] = useState<string | null>(null);
+  const html5QrCodeRef = useRef<Html5Qrcode | null>(null);
+
+  // Fallback de seleção manual em caso de falha de hardware de câmera
+  const [selecaoManualAberta, setSelecaoManualAberta] = useState<boolean>(false);
+  const [veiculosDisponiveis, setVeiculosDisponiveis] = useState<Veiculo[]>([]);
+  const [modalConfirmarEncerramento, setModalConfirmarEncerramento] = useState<boolean>(false);
+  const [modalDiagnosticosAberto, setModalDiagnosticosAberto] = useState<boolean>(false);
+  const [listaDiagnosticos, setListaDiagnosticos] = useState<any[]>([]);
+  const [carregandoDiagnosticos, setCarregandoDiagnosticos] = useState<boolean>(false);
+  const [toastNotificacao, setToastNotificacao] = useState<string | null>(null);
+  const [modalAvisoOcupado, setModalAvisoOcupado] = useState<{
+    veiculo: Veiculo;
+    motoristaNome: string;
+    orgao: string;
+    horaInicio: string;
+  } | null>(null);
+
+  // Telemetria & Rastreamento
+  const { parametrizacao } = useTheme();
+  const parametrizacaoRef = useRef(parametrizacao);
+  useEffect(() => {
+    parametrizacaoRef.current = parametrizacao;
+  }, [parametrizacao]);
+  const modoOperacaoCorridas = parametrizacao?.modo_operacao_corridas || 'hibrido';
+  const rawTolerancia = parametrizacao?.tempo_tolerancia_desligado_minutos;
+  const tempoLimiteParadaMinutos = (rawTolerancia !== undefined && rawTolerancia !== null && !isNaN(Number(rawTolerancia)))
+    ? Number(rawTolerancia)
+    : 10;
+  const tempoLimiteParadaSegundos = tempoLimiteParadaMinutos * 60;
+
+  const [trackerState, setTrackerState] = useState<TrackerState>(gpsTrackerService.getState());
+  const [obdData, setObdData] = useState<ObdTelemetria>(obdBluetoothService.getTelemetria());
+  const [velocidade, setVelocidade] = useState<number>(0);
+  const [distanciaTotal, setDistanciaTotal] = useState<number>(0);
+  const distanciaTotalRef = useRef<number>(0);
+  const distanciaGpsMetrosRef = useRef<number>(0);
+  const distanciaObdMetrosRef = useRef<number>(0);
+  const [tempoParado, setTempoParado] = useState<number>(0);
+  const tempoParadoSegundos = tempoParado;
+  const [coordenadasTrajeto, setCoordenadasTrajeto] = useState<[number, number][]>([]);
+
+  const watchIdRef = useRef<number | null>(null);
+  const ultimaPosicaoGravadaRef = useRef<{ lat: number; lng: number } | null>(null);
+  const ultimaPosicaoOdometroRef = useRef<{ lat: number; lng: number } | null>(null);
+  const ultimoEnvioD1TimeRef = useRef<number>(0);
+  const ultimaGravacaoHistoricoTimeRef = useRef<number>(0);
+  const ultimoHeadingGravadoRef = useRef<number | null>(null);
+
+  // Referência cinemática para cálculo amortecido de velocidade (quando coords.speed oscila)
+  const ultimoPontoCalculoVelRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
+  const ultimaVelocidadeRef = useRef<number>(0);
+
+  // Acúmulo Real de Telemetria durante a corrida
+  const picoTempRef = useRef<number | null>(null);
+  const picoRpmRef = useRef<number | null>(null);
+  const minTensaoRef = useRef<number | null>(null);
+  const amostrasConsumoRef = useRef<number[]>([]);
+  const picoVelocidadeRef = useRef<number>(0);
+  const litrosConsumidosSessaoRef = useRef<number>(0);
+  const ultimoConsumoTimestampRef = useRef<number>(Date.now());
+  const ultimaCoordenadaHaversineRef = useRef<{ lat: number; lng: number } | null>(null);
+
+  // Monitoramento autônomo de repouso prolongado, corte de ignição e inatividade (Watchdog Auto-Stop)
+  const inicioRepousoRef = useRef<number | null>(null);
+  const inicioCorteIgnicaoRef = useRef<number | null>(null);
+  const ciclosRpmZeroConsecutivosRef = useRef<number>(0);
+  const inicioInatividadeParadoRef = useRef<number | null>(null);
+  const ultimaPosicaoWatchdogRef = useRef<{ lat: number; lng: number } | null>(null);
+  const encerrandoRef = useRef<boolean>(false);
+  const emParadaTemporariaModoARef = useRef<boolean>(false);
+  const descartePrimeiroGpsAposRetornoRef = useRef<boolean>(false);
+
+  // Fila de buffer em memória para batch insert de alta performance no Supabase (BUILD-220)
+  const bufferPontosSupabaseRef = useRef<PontoTelemetriaItem[]>([]);
+  const isEnviandoBatchSupabaseRef = useRef<boolean>(false);
+
+  const descarregarBufferSupabase = async () => {
+    if (isEnviandoBatchSupabaseRef.current || bufferPontosSupabaseRef.current.length === 0) return;
+    isEnviandoBatchSupabaseRef.current = true;
+    const loteParaEnviar = [...bufferPontosSupabaseRef.current];
+    bufferPontosSupabaseRef.current = [];
+    try {
+      await gravarLoteTelemetriaSupabase(loteParaEnviar);
+    } catch (err) {
+      // Em caso de falha de conexão temporária, recoloca no início da fila para a próxima tentativa
+      bufferPontosSupabaseRef.current = [...loteParaEnviar, ...bufferPontosSupabaseRef.current];
+    } finally {
+      isEnviandoBatchSupabaseRef.current = false;
+    }
+  };
+
+  // Notificação Persistente de Foreground / Background Tracking
+  const notifPersistenteRef = useRef<any>(null);
+  const gerenciarNotificacaoPersistente = async (ativo: boolean, placa?: string) => {
+    try {
+      await telemetriaService.gerenciarForegroundNotification(ativo, placa);
+
+      if (typeof window === 'undefined') return;
+      if (!('Notification' in window)) return;
+
+      if (ativo) {
+        if (Notification.permission === 'default') {
+          await Notification.requestPermission().catch(() => {});
+        }
+        if (Notification.permission === 'granted') {
+          const tituloNotif = 'Frotas-360: Monitoramento de Frota Ativo';
+          const corpoNotif = placa ? `Viatura ${placa} em monitoramento contínuo.` : 'Rastreamento GPS contínuo e telemetria operacional.';
+          // Exibe ou atualiza notificação persistente via Service Worker ou Notification API
+          if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+            const reg = await navigator.serviceWorker.ready;
+            reg.showNotification(tituloNotif, {
+              body: corpoNotif,
+              icon: '/pwa-192x192.png',
+              badge: '/pwa-192x192.png',
+              tag: 'frotas360-foreground-tracking',
+              renotify: false,
+              silent: true
+            } as any).catch(() => {});
+          } else if (!notifPersistenteRef.current) {
+            notifPersistenteRef.current = new Notification(tituloNotif, {
+              body: corpoNotif,
+              icon: '/pwa-192x192.png',
+              tag: 'frotas360-foreground-tracking',
+              silent: true
+            } as any);
+          }
+        }
+      } else {
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.ready;
+          const notifs = await reg.getNotifications({ tag: 'frotas360-foreground-tracking' });
+          notifs.forEach(n => n.close());
+        }
+        if (notifPersistenteRef.current) {
+          notifPersistenteRef.current.close();
+          notifPersistenteRef.current = null;
+        }
+      }
+    } catch (e) {
+      console.warn('[CondutorPWA] Notificação de foreground não exibida:', e);
+    }
+  };
+
+  // Screen WakeLock para manter a CPU e sensores ativos durante tela apagada ou em suporte
+  const wakeLockRef = useRef<any>(null);
+
+  /**
+   * Executado autonomamente quando o motor é desligado em campo
+   */
+  const processarEncerramentoAutomaticoTurno = async (sessaoId: string) => {
+    console.log('[FROTAS 360] Motor desligado detectado. Iniciando limpeza e encerramento de turno...');
+
+    try {
+      // 1. Zera imediatamente as variáveis visuais no painel do condutor
+      setDistanciaTotal(0);
+      distanciaTotalRef.current = 0;
+      distanciaGpsMetrosRef.current = 0;
+      distanciaObdMetrosRef.current = 0;
+      setVelocidade(0);
+      setTempoParado(0);
+      setDuracaoTurno('00:00:00');
+      setCoordenadasTrajeto([]);
+      setObdData({
+        rpm: 0,
+        velocidade: 0,
+        temperaturaMotor: 0,
+        tensaoBateria: 0.0,
+        maf: 0,
+        nivelCombustivel: 0,
+        distanciaAcumuladaMetros: 0,
+        status: 'desconectado',
+        conectado: false,
+        dispositivoNome: null,
+        atualizadoEm: new Date().toISOString()
+      });
+
+      // 2. Persistência local SQLite e PATCH no Supabase
+      if (sqliteStorage.isAvailable()) {
+        try {
+          await sqliteStorage.atualizarStatusSessao(sessaoId, 'encerrado');
+          await sqliteStorage.encerrarSessaoLocal(sessaoId);
+        } catch (sqlErr) {
+          console.warn('[SQLite] Erro ao registrar encerramento local:', sqlErr);
+        }
+      }
+
+      if (supabase) {
+        const { error } = await supabase
+          .from('sessoes_viatura')
+          .update({
+            encerrado_em: new Date().toISOString(),
+            status_sessao: 'encerrado'
+          })
+          .eq('id', sessaoId);
+
+        if (error) {
+          console.warn('[Supabase] Aviso ao atualizar sessoes_viatura:', error);
+        }
+      }
+
+      console.log('[FROTAS 360] Turno encerrado e sincronizado com sucesso. Painel limpo.');
+    } catch (err) {
+      console.error('[FROTAS 360] Erro ao processar encerramento automático:', err);
+    }
+  };
+
+  const solicitarWakeLock = async () => {
+    try {
+      await telemetriaService.ativarWakeLock({
+        veiculoId: veiculoAtivo?.id,
+        sessaoId: sessaoAtiva?.id,
+        tenantId: veiculoAtivo?.tenant_id || sessaoAtiva?.tenant_id || motorista?.tenant_id
+      });
+      if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
+        wakeLockRef.current = await (navigator as any).wakeLock.request('screen');
+        console.log('[CondutorPWA] Screen WakeLock ativado com sucesso.');
+      }
+    } catch (e) {
+      console.warn('[CondutorPWA] WakeLock bloqueado pelo aparelho:', e);
+    }
+  };
+
+  const liberarWakeLock = async (encerrarServicoNativo: boolean = false) => {
+    await telemetriaService.liberarWakeLock(encerrarServicoNativo);
+    if (wakeLockRef.current) {
+      try {
+        await wakeLockRef.current.release();
+        wakeLockRef.current = null;
+        console.log('[CondutorPWA] Screen WakeLock liberado.');
+      } catch (e) {}
+    }
+  };
+
+  // Descarregamento da Fila Offline do IndexedDB para o Supabase
+  const sincronizandoFilaRef = useRef<boolean>(false);
+  const descarregarFilaOffline = async () => {
+    if (sincronizandoFilaRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    try {
+      sincronizandoFilaRef.current = true;
+
+      // 0. Drena pontos capturados nativamente pelo Foreground Service Android (quando em segundo plano / tela bloqueada)
+      if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.drainNativeLocations && sessaoAtiva && veiculoAtivo) {
+        try {
+          const pontosNativosStr = (window as any).NativeForegroundService.drainNativeLocations();
+          if (pontosNativosStr) {
+            const pontosNativos = typeof pontosNativosStr === 'string' ? JSON.parse(pontosNativosStr) : pontosNativosStr;
+            if (Array.isArray(pontosNativos) && pontosNativos.length > 0) {
+              const odoBase = Number(veiculoAtivo.odometro_km) || 0;
+              let distAcumulada = distanciaTotalRef.current;
+              let ultLat = ultimaPosicaoOdometroRef.current?.lat;
+              let ultLng = ultimaPosicaoOdometroRef.current?.lng;
+
+              const loteNativo: PontoTelemetriaItem[] = pontosNativos.map((p: any) => {
+                let deltaM = 0;
+                if (ultLat !== undefined && ultLng !== undefined && p.lat && p.lng) {
+                  deltaM = calcularHaversineMetros(ultLat, ultLng, p.lat, p.lng);
+                  // Filtro anti-drift: descarta variações < 2m se praticamente parado
+                  if (deltaM < 2.0 && (!p.speed || p.speed <= 0.5)) {
+                    deltaM = 0;
+                  } else {
+                    distAcumulada += deltaM / 1000;
+                    ultLat = p.lat;
+                    ultLng = p.lng;
+                  }
+                } else if (p.lat && p.lng) {
+                  ultLat = p.lat;
+                  ultLng = p.lng;
+                }
+
+                const odoCalculado = +(odoBase + distAcumulada).toFixed(2);
+                const precisaoSegura = Math.round((Number(p.accuracy) || 10) * 10) / 10;
+
+                return {
+                  sessaoId: sessaoAtiva.id,
+                  veiculoId: veiculoAtivo.id,
+                  tenantId: sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista?.tenant_id || 'tenant-pmcv',
+                  latitude: p.lat,
+                  longitude: p.lng,
+                  velocidade: typeof p.speed === 'number' && p.speed >= 0 ? +(p.speed * 3.6).toFixed(1) : 0,
+                  rpm: obdBluetoothService.getTelemetria().rpm || 0,
+                  ignicao: 1,
+                  distanciaPercorridaM: Math.round(deltaM),
+                  odometroKm: odoCalculado,
+                  precisaoGps: precisaoSegura,
+                  rumo: p.heading >= 0 ? p.heading : 0,
+                  eventoTipo: 'TRACKING_BATCH',
+                  capturadoEm: p.timestamp ? new Date(p.timestamp).toISOString() : new Date().toISOString()
+                };
+              });
+
+              distanciaTotalRef.current = distAcumulada;
+              setDistanciaTotal(distAcumulada);
+              if (ultLat !== undefined && ultLng !== undefined) {
+                ultimaPosicaoOdometroRef.current = { lat: ultLat, lng: ultLng };
+              }
+
+              await gravarLoteTelemetriaSupabase(loteNativo);
+
+              // Atualiza coordenadas do traçado na tela se estiver visível
+              if (document.visibilityState === 'visible') {
+                const novasCoords: [number, number][] = pontosNativos.map((p: any) => [p.lat, p.lng]);
+                setCoordenadasTrajeto(prev => [...prev, ...novasCoords]);
+              }
+              console.log(`[ForegroundService] ${loteNativo.length} pontos nativos descarregados no Supabase com odometro sincronizado.`);
+            }
+          }
+        } catch (eNative) {
+          console.warn('[ForegroundService] Falha ao drenar pontos nativos:', eNative);
+        }
+      }
+
+      // Obtém lote de até 50 pontos para manter a requisição leve
+      const pontosPendentes = await telemetriaQueue.obterPontosPendentes(50);
+      if (pontosPendentes && pontosPendentes.length > 0) {
+        console.log(`[Sincronizador] Despejando lote de ${pontosPendentes.length} pontos no Supabase...`);
+        const pontosBatch: PontoTelemetriaItem[] = pontosPendentes.map(p => ({
+          sessaoId: p.sessao_id,
+          veiculoId: p.veiculo_id,
+          tenantId: p.tenant_id,
+          latitude: p.latitude,
+          longitude: p.longitude,
+          velocidade: p.velocidade,
+          rpm: p.rpm,
+          ignicao: p.ignicao ? 1 : 0,
+          distanciaPercorridaM: p.distancia_percorrida_m,
+          odometroKm: p.odometro_km,
+          precisaoGps: p.precisao_gps || p.precisao,
+          tensaoBateria: p.tensao_bateria,
+          temperaturaMotor: p.temperatura_motor,
+          rumo: p.rumo,
+          capturadoEm: p.capturado_em
+        }));
+
+        const sucesso = await gravarLoteTelemetriaSupabase(pontosBatch);
+        if (sucesso) {
+          const idsSincronizados = pontosPendentes.map(p => p.id);
+          await telemetriaQueue.deletarPontosSincronizados(idsSincronizados);
+          let restantes = 0;
+          try {
+            if (sqliteStorage.isAvailable()) {
+              restantes = await sqliteStorage.contarPontosPendentes();
+            }
+          } catch {}
+          console.info(`[Frotas360_Sync] Lote sincronizado | enviados=${pontosPendentes.length} | restantes=${restantes}`);
+        } else {
+          let pendentesTotal = pontosPendentes.length;
+          try {
+            if (sqliteStorage.isAvailable()) {
+              pendentesTotal = await sqliteStorage.contarPontosPendentes();
+            }
+          } catch {}
+          console.warn(`[Frotas360_Sync] Offline - pontos retidos na fila local | pendentes=${pendentesTotal}`);
+        }
+      }
+    } catch (err) {
+      let pendentesTotal = 0;
+      try {
+        if (sqliteStorage.isAvailable()) {
+          pendentesTotal = await sqliteStorage.contarPontosPendentes();
+        }
+      } catch {}
+      console.warn(`[Frotas360_Sync] Offline - pontos retidos na fila local | pendentes=${pendentesTotal}`);
+    } finally {
+      sincronizandoFilaRef.current = false;
+    }
+  };
+
+  const carregarRelogioDiagnostico = async () => {
+    try {
+      setCarregandoDiagnosticos(true);
+      const registros = await sqliteStorage.obterUltimosDiagnosticos(60);
+      setListaDiagnosticos(registros || []);
+    } catch (e) {
+      console.warn('[Diagnostico] Erro ao carregar logs:', e);
+      setListaDiagnosticos([]);
+    } finally {
+      setCarregandoDiagnosticos(false);
+    }
+  };
+
+  // 1. Escuta do evento nativo beforeinstallprompt
+  useEffect(() => {
+    const handleBeforeInstall = (e: any) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+    };
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    return () => window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+  }, []);
+
+  // 2. Subscrição a GPS e OBD2 Bluetooth
+  useEffect(() => {
+    const unsubGps = gpsTrackerService.subscribe((state) => {
+      setTrackerState(state);
+      if (state.lastPoint && typeof state.lastPoint.velocidade === 'number') {
+        const vel = state.lastPoint.velocidade >= 3.5 ? state.lastPoint.velocidade : 0;
+        setVelocidade(vel);
+        if (vel >= 3.5 && vel <= 160 && vel > picoVelocidadeRef.current) {
+          picoVelocidadeRef.current = vel;
+        }
+      }
+      if (state.lastPoint?.km_l && state.lastPoint.km_l > 0) {
+        amostrasConsumoRef.current.push(state.lastPoint.km_l);
+      }
+      if (state.lastPoint?.temperatura_motor && state.lastPoint.temperatura_motor > 0) {
+        const t = state.lastPoint.temperatura_motor;
+        if (picoTempRef.current === null || t > picoTempRef.current) {
+          picoTempRef.current = t;
+        }
+      }
+      if (state.lastPoint?.rpm && state.lastPoint.rpm > 0) {
+        const r = state.lastPoint.rpm;
+        if (picoRpmRef.current === null || r > picoRpmRef.current) {
+          picoRpmRef.current = r;
+        }
+      }
+    });
+    const unsubObd = obdBluetoothService.subscribe((telemetria) => {
+      setObdData(telemetria);
+      if (telemetria.velocidade > 0) {
+        setVelocidade(telemetria.velocidade);
+        if (telemetria.velocidade > picoVelocidadeRef.current) {
+          picoVelocidadeRef.current = telemetria.velocidade;
+        }
+      }
+      if (telemetria.temperaturaMotor > 0) {
+        const t = telemetria.temperaturaMotor;
+        if (picoTempRef.current === null || t > picoTempRef.current) {
+          picoTempRef.current = t;
+        }
+      }
+      if (telemetria.rpm > 0) {
+        const r = telemetria.rpm;
+        if (picoRpmRef.current === null || r > picoRpmRef.current) {
+          picoRpmRef.current = r;
+        }
+      }
+      if (telemetria.tensaoBateria > 0) {
+        const v = telemetria.tensaoBateria;
+        if (minTensaoRef.current === null || v < minTensaoRef.current) {
+          minTensaoRef.current = v;
+        }
+      }
+      if (telemetria.velocidade > 5 && telemetria.maf > 0) {
+        // Cálculo estequiométrico aproximado de consumo instantâneo km/l = (14.7 * 710 * V) / (3600 * MAF)
+        const kmL = Math.max(1, Math.min(35, (14.7 * 710 * telemetria.velocidade) / (3600 * telemetria.maf)));
+        amostrasConsumoRef.current.push(kmL);
+      }
+    });
+
+    // Inicialização da autoconexão por proximidade e loop autônomo com intervalo de 8 segundos
+    obdBluetoothService.iniciarRetryLoopAutonomo();
+
+    return () => {
+      unsubGps();
+      unsubObd();
+      // Não interrompe o retry loop durante corrida ativa caso ocorra troca de aba ou ciclo efêmero de UI
+      if (!localStorage.getItem('frotas360_sessao_ativa')) {
+        obdBluetoothService.pararRetryLoopAutonomo();
+      }
+    };
+  }, []);
+
+  // 3. Autenticação Direta sem Atrito (D1 Query via ?token=... ou localStorage 'condutor_auth')
+  useEffect(() => {
+    const inicializarCondutor = async () => {
+      try {
+        setCarregandoAuth(true);
+        setErroAuth(null);
+
+        const params = new URLSearchParams(window.location.search);
+        const urlToken = params.get('token');
+        const urlVeiculoId = params.get('veiculo_id') || params.get('veicId');
+
+        if (urlVeiculoId) {
+          sessionStorage.setItem('frotas360_pending_veiculo_id', urlVeiculoId);
+        }
+
+        let motAuth: Motorista | null = null;
+
+        // Recupera token da URL ou do storage
+        const tokenAtivo = urlToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_condutor_token') : null);
+
+        if (tokenAtivo) {
+          // Salva no storage persistente do APK/PWA
+          try {
+            localStorage.setItem('frotas360_condutor_token', tokenAtivo);
+          } catch (e) {}
+
+          // Consulta direta ao Cloudflare D1
+          motAuth = await d1Api.buscarMotoristaPorToken(tokenAtivo);
+          if (motAuth) {
+            // Guarda o registro completo no localStorage (chave condutor_auth)
+            localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(motAuth));
+            // Remove o token da URL para manter a navegação limpa
+            if (urlToken && typeof window !== 'undefined') {
+              window.history.replaceState({}, document.title, window.location.pathname);
+            }
+          } else {
+            // Se o token salvo for inválido ou foi revogado, remove do storage
+            localStorage.removeItem('frotas360_condutor_token');
+            setErroAuth(`Token "${tokenAtivo}" não foi localizado no Cloudflare D1 ou condutor inativo.`);
+          }
+        } else {
+          // Busca no localStorage pela chave condutor_auth (ou migração de chave legada)
+          const stored = localStorage.getItem(CONDUTOR_AUTH_KEY) || localStorage.getItem('frotas360_driver_session');
+          if (stored) {
+            try {
+              motAuth = JSON.parse(stored);
+              if (motAuth?.token_acesso) {
+                localStorage.setItem('frotas360_condutor_token', motAuth.token_acesso);
+              }
+            } catch (e) {}
+          }
+        }
+
+        if (motAuth) {
+          setMotorista(motAuth);
+
+          // Verifica se já possui sessão de viatura ativa
+          const sessao = await d1Api.getSessaoAtivaMotorista(motAuth.id);
+          if (sessao && sessao.status === 'ativo') {
+            setSessaoAtiva(sessao);
+            setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
+
+            const veics = await d1Api.getVeiculos(undefined, sessao.tenant_id);
+            const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
+            if (v) {
+              setVeiculoAtivo(v);
+              // Garante que o trackerService receba a sessao_id ativa se o motorista recarregar o PWA
+              gpsTrackerService.startTracking(v.id, {
+                motoristaId: motAuth.id,
+                motoristaNome: motAuth.nome,
+                sessaoId: sessao.id,
+                tipoFonte: v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
+                nomeBluetooth: v.nome_bluetooth || 'OBDII',
+                velocidadeMinima: v.velocidade_minima_rastreio || 2.0
+              }).catch(() => {});
+            }
+          }
+
+          // Pré-carrega veículos do tenant para contingência (Isolamento Estrito - Bloqueia busca sem tenant)
+          const tenantAlvo = motAuth.tenant_id || activeTenant?.id;
+          let todosVeics: any[] = [];
+          if (tenantAlvo) {
+            todosVeics = await d1Api.getVeiculos(undefined, tenantAlvo);
+          }
+          // Jamais busca globalmente caso não encontre viaturas vinculadas ao tenant
+          setVeiculosDisponiveis(todosVeics || []);
+
+          // ZERO-TOUCH NATIVO: Se não há sessão ativa, executa varredura de proximidade OBD2 imediatamente
+          if (!sessao || sessao.status !== 'ativo') {
+            console.log('[Zero-Touch] Executando varredura autônoma de viatura OBD2 pareada...');
+            executarAutoDetectZeroTouch(String(motAuth.id))
+              .then((match) => {
+                if (match && match.placa) {
+                  console.log(`[Zero-Touch] Viatura ${match.placa} encontrada via Bluetooth! Vinculando automaticamente...`);
+                  const viatAuto = (todosVeics || []).find((v: Veiculo) => v.placa.toUpperCase() === match.placa.toUpperCase());
+                  if (viatAuto) {
+                    audioFeedback.tocarInicioCorrida();
+                    assumirViaturaOperacional(viatAuto).catch((err) => {
+                      console.error('[Zero-Touch] Erro ao assumir viatura autônoma:', err);
+                    });
+                  }
+                }
+              })
+              .catch((err) => {
+                console.warn('[Zero-Touch] Varredura inicial sem match:', err);
+              });
+          }
+
+          // Se o motorista escaneou a viatura diretamente pela câmera do celular (URL com ?veiculo_id=...)
+          const pendingVeicId = urlVeiculoId || sessionStorage.getItem('frotas360_pending_veiculo_id');
+          if (pendingVeicId && (!sessao || sessao.status !== 'ativo')) {
+            sessionStorage.removeItem('frotas360_pending_veiculo_id');
+            const targetVeic = (todosVeics || []).find(v => String(v.id) === String(pendingVeicId));
+            if (targetVeic) {
+              setTimeout(() => {
+                assumirViaturaOperacional(targetVeic);
+              }, 400);
+            }
+          }
+        }
+      } catch (err: any) {
+        console.error('[CondutorPWA] Erro na autenticação inicial:', err);
+        setErroAuth('Falha ao conectar ao Cloudflare D1.');
+      } finally {
+        setCarregandoAuth(false);
+      }
+    };
+
+    audioFeedback.init();
+    inicializarCondutor();
+    descarregarFilaOffline();
+
+    // Inicia Foreground Service imediatamente no boot do APK para manter worker ativo em background
+    telemetriaService.ativarWakeLock().catch(() => {});
+
+    // Ativa loop de autoconexão por proximidade com OBD2 Bluetooth ao carregar o PWA/APK
+    setTimeout(() => {
+      obdBluetoothService.iniciarRetryLoopAutonomo();
+    }, 800);
+
+    // No ambiente web/PWA (não nativo), verifica versão para atualização silenciosa
+    if (typeof Capacitor !== 'undefined' && !Capacitor.isNativePlatform()) {
+      fetch('https://frotas360.vercel.app/version.json?nocache=' + Date.now())
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
+          if (data && data.build) {
+            const buildAtual = localStorage.getItem('frotas360_app_build');
+            if (buildAtual !== data.build) {
+              localStorage.setItem('frotas360_app_build', data.build);
+              if (!(sessaoAtiva && ultimaVelocidadeRef.current >= 2)) {
+                window.location.href = window.location.origin + window.location.pathname + '?v=' + data.build;
+              }
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  // 3.5 Gatilho Autônomo de Início (Zero-Touch Start)
+  useEffect(() => {
+    if (modoOperacaoCorridas === 'manual') return; // Se for estritamente manual, não auto-inicia
+    if (sessaoAtiva || iniciandoTurno || iniciandoAutonomoRef.current) return;
+    if (!motorista || veiculosDisponiveis.length === 0) return;
+
+    const obdAoVivo = obdBluetoothService.getTelemetria();
+    const obdConectado = obdBluetoothService.isConnectedDevice() || obdData.conectado || obdAoVivo.conectado;
+    const rpmAtual = Number(obdAoVivo.rpm || obdData.rpm || 0);
+    const tensaoAtual = Number(obdAoVivo.tensaoBateria || obdData.tensaoBateria || 0);
+    const velAtual = Number(velocidade || 0);
+
+    // Critério Zero-Touch: RPM de motor ligado (>400), alternador carregando (>= 13.2V) ou veículo em deslocamento (> 3.5 km/h)
+    const ignicaoLigada = (obdConectado && (rpmAtual > 400 || tensaoAtual >= 13.2)) || (velAtual >= 3.5);
+
+    if (ignicaoLigada) {
+      // Identifica a viatura (pelo vínculo cadastrado do motorista ou a primeira disponível do tenant)
+      const viaturaAlvo = veiculosDisponiveis.find((v: Veiculo) => v.motorista_id === motorista.id) || veiculosDisponiveis[0];
+
+      if (viaturaAlvo) {
+        iniciandoAutonomoRef.current = true;
+        console.log(`[Zero-Touch] Ignição detectada (RPM: ${rpmAtual}, Tensão: ${tensaoAtual}V, Vel: ${velAtual}km/h). Iniciando corrida para viatura ${viaturaAlvo.placa}...`);
+        
+        // Feedback auditivo e háptico: "Pode Ir"
+        audioFeedback.tocarInicioCorrida();
+
+        assumirViaturaOperacional(viaturaAlvo)
+          .catch(err => {
+            console.error('[Zero-Touch] Erro ao iniciar corrida autônoma:', err);
+          })
+          .finally(() => {
+            setTimeout(() => { iniciandoAutonomoRef.current = false; }, 3000);
+          });
+      }
+    }
+  }, [sessaoAtiva, motorista, veiculosDisponiveis, obdData.rpm, obdData.tensaoBateria, obdData.conectado, velocidade, modoOperacaoCorridas, iniciandoTurno]);
+
+  // 4. Contador de Tempo do Turno Ativo (ESTADO B) e Temporizador de Veículo Parado
+  useEffect(() => {
+    if (!sessaoAtiva || !sessaoAtiva.iniciado_em) return;
+
+    const interval = setInterval(() => {
+      const inicio = new Date(sessaoAtiva.iniciado_em).getTime();
+      const diffMs = Math.max(0, Date.now() - inicio);
+
+      const horas = Math.floor(diffMs / 3600000);
+      const minutos = Math.floor((diffMs % 3600000) / 60000);
+      const segundos = Math.floor((diffMs % 60000) / 1000);
+
+      const pad = (n: number) => n.toString().padStart(2, '0');
+      setDuracaoTurno(`${pad(horas)}:${pad(minutos)}:${pad(segundos)}`);
+
+      if (ultimaVelocidadeRef.current <= 2) {
+        setTempoParado(prev => prev + 1);
+      } else {
+        setTempoParado(0);
+      }
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [sessaoAtiva]);
+
+  // 4.1 Monitoramento de Ignição e Auto-Checkout em Segundo Plano (Zero-Touch)
+  // Regra de Corrida Única (1 ignição = 1 sessao_id): NÃO encerrar em paradas de semáforo com motor ligado.
+  // Só encerrar quando houver desligamento real e persistente comprovado por >= 25 segundos contínuos (RPM = 0 e Tensão baixa)
+  useEffect(() => {
+    let contadorIgnicaoDesligada = 0;
+
+    const verificarEstadoIgnicao = async () => {
+      // Estado de ignição fornecido pelo OBD2 / telemetria viva
+      const telemetriaAtual = obdData;
+      const ignicaoDesligada = telemetriaAtual?.ignicao === false || 
+        (telemetriaAtual?.rpm === 0 && (telemetriaAtual?.velocidade || 0) < 1.0 && (telemetriaAtual?.tensaoBateria || 0) < 13.0);
+
+      if (ignicaoDesligada) {
+        contadorIgnicaoDesligada++;
+
+        // Exige >= 25 segundos contínuos de corte de ignição real confirmado antes de encerrar o turno
+        if (contadorIgnicaoDesligada >= 25 && sessaoAtiva && !encerrandoRef.current) {
+          console.log('[Zero-Touch] Ignição desligada confirmada por 25s contínuos. Encerrando turno automaticamente...');
+          encerrandoRef.current = true;
+
+          try {
+            // 1. Limpeza visual imediata dos mostradores
+            setDistanciaTotal(0);
+            distanciaTotalRef.current = 0;
+            setVelocidade(0);
+            setObdData(prev => ({ ...prev, tensaoBateria: 0.0, rpm: 0, velocidade: 0, ignicao: false }));
+
+            // 2. Feedback sonoro e notificação persistente
+            audioFeedback.tocarFimCorrida();
+            gerenciarNotificacaoPersistente(false);
+            setToastNotificacao('Turno encerrado automaticamente por corte de ignição.');
+            setTimeout(() => setToastNotificacao(null), 4000);
+
+            // 3. Executa a rotina padrão de encerramento de turno e liberação do veículo
+            await handleEncerrarTurno(true, false);
+            console.log('[Zero-Touch] Turno e viatura encerrados e sincronizados com sucesso.');
+          } catch (error) {
+            console.error('[Zero-Touch] Erro ao encerrar turno automaticamente:', error);
+            encerrandoRef.current = false;
+          }
+        }
+      } else {
+        // Se a ignição estiver ligada (ou motor em rotação no semáforo), reseta o contador de segurança
+        contadorIgnicaoDesligada = 0;
+      }
+    };
+
+    const intervalo = setInterval(verificarEstadoIgnicao, 1000);
+    return () => clearInterval(intervalo);
+  }, [obdData?.ignicao, obdData?.rpm, obdData?.velocidade, obdData?.tensaoBateria, sessaoAtiva]);
+
+  // 5. Rastreamento e persistência contínua de telemetria no D1 e CCO via watchPosition durante o turno
+  useEffect(() => {
+    if (!sessaoAtiva || !veiculoAtivo || !motorista) {
+      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      setVelocidade(0);
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      console.warn('[CondutorPWA] Geolocalização não suportada no aparelho.');
+      return;
+    }
+
+    const velMinimaConfig = veiculoAtivo.velocidade_minima_rastreio 
+      || Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${veiculoAtivo.id}`) : null) 
+      || 2.0;
+
+    console.log('[CondutorPWA] Ativando watchPosition contínuo para a viatura:', veiculoAtivo.placa, 'Velocidade Mínima de Corte:', velMinimaConfig);
+
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        const { latitude, longitude, speed, heading } = pos.coords;
+        const precisaoGps = typeof pos.coords.accuracy === 'number' ? pos.coords.accuracy : 999;
+        const agora = Date.now();
+
+        // 0. Trava Estrita Anti-Teletransporte e Filtragem de Antena/Cache
+        const pontoValido = filtrarPontoValido(
+          { lat: latitude, lng: longitude, acuracia: precisaoGps },
+          ultimoPontoCalculoVelRef.current ? {
+            lat: ultimoPontoCalculoVelRef.current.lat,
+            lng: ultimoPontoCalculoVelRef.current.lng,
+            timestamp: ultimoPontoCalculoVelRef.current.time
+          } : null
+        );
+
+        if (!pontoValido) {
+          return;
+        }
+
+        // Filtro Anti-Salto no Retorno de Segundo Plano:
+        // Ao voltar do estado suspenso (tela desbloqueada/foco), descarta o primeiro ponto caso desvie > 30m da última posição confirmada
+        if (descartePrimeiroGpsAposRetornoRef.current) {
+          descartePrimeiroGpsAposRetornoRef.current = false;
+          if (ultimaPosicaoGravadaRef.current) {
+            const desvioM = calcularDistanciaMetros(
+              ultimaPosicaoGravadaRef.current.lat,
+              ultimaPosicaoGravadaRef.current.lng,
+              latitude,
+              longitude
+            );
+            if (desvioM > 30) {
+              console.warn(`[CondutorPWA] Primeiro ponto após retorno de segundo plano descartado (salto de ${desvioM.toFixed(1)}m > 30m).`);
+              return;
+            }
+          }
+        }
+
+        // 1. Leitura bruta de velocidade do GPS e do OBD2 com Deadband (3.5 km/h) e Spike Filter (160 km/h)
+        const velGpsBruta = (speed !== null && !isNaN(speed) && speed >= 0) ? +(speed * 3.6).toFixed(1) : 0;
+        const obdLive = obdBluetoothService.getTelemetria();
+        const velObd = (obdLive.status === 'conectado_bluetooth' && obdLive.velocidade > 0) ? obdLive.velocidade : 0;
+
+        // 2. Filtro contra Picos Absurdos de Velocidade (Spike Filter de Antena GPS)
+        if (ultimoPontoCalculoVelRef.current) {
+          const ultLat = ultimoPontoCalculoVelRef.current.lat;
+          const ultLng = ultimoPontoCalculoVelRef.current.lng;
+          const ultTimestamp = ultimoPontoCalculoVelRef.current.time;
+          const distM = calcularDistanciaMetros(ultLat, ultLng, latitude, longitude);
+          const dtSeg = (agora - ultTimestamp) / 1000;
+
+          if (dtSeg > 0 && dtSeg < 3) {
+            const velCalculada = (distM / dtSeg) * 3.6;
+            const deltaVelPorSeg = Math.abs(velGpsBruta - ultimaVelocidadeRef.current) / Math.max(0.5, dtSeg);
+            if (velGpsBruta > 130 || velCalculada > 130 || (velObd === 0 && deltaVelPorSeg > 35)) {
+              console.warn('[CondutorPWA] Spike de GPS descartado (ruído de antena):', { velGpsBruta, velCalculada: Math.round(velCalculada), distM: Math.round(distM), dtSeg });
+              return;
+            }
+          }
+          ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
+        } else {
+          ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
+        }
+
+        // 3. Velocidade Mínima de Corte (Deadband < 4.0 km/h) e Prioridade OBD2 (BUILD-151/152):
+        let velKmH = 0;
+        if (velObd > 0) {
+          velKmH = Math.round(velObd);
+        } else if (velGpsBruta < 4) {
+          velKmH = 0;
+        } else {
+          velKmH = Math.round(velGpsBruta);
+        }
+
+        if (velKmH >= 4 && velKmH <= 160 && velKmH > picoVelocidadeRef.current) {
+          picoVelocidadeRef.current = velKmH;
+        }
+
+        ultimaVelocidadeRef.current = velKmH;
+
+        // Atualização imediata do velocímetro na interface (60 FPS isolado de IO)
+        setVelocidade(velKmH);
+
+        // Calcula deslocamento em relação ao último ponto gravado no traçado
+        let distanciaMetros = 0;
+        if (ultimaPosicaoGravadaRef.current) {
+          distanciaMetros = calcularDistanciaMetros(
+            ultimaPosicaoGravadaRef.current.lat,
+            ultimaPosicaoGravadaRef.current.lng,
+            latitude,
+            longitude
+          );
+        } else {
+          distanciaMetros = 999; // Primeiro ponto do turno (origem)
+        }
+
+        const emMovimentoReal = velKmH >= 2.0 && distanciaMetros >= 5;
+        const statusOperacional = velKmH >= 2.0 ? 'em_transito' : 'parado_ligado';
+
+        // Atualiza a viatura ativa na memória da tela
+        setVeiculoAtivo(prev => prev ? {
+          ...prev,
+          ultima_latitude: emMovimentoReal ? latitude : prev.ultima_latitude,
+          ultima_longitude: emMovimentoReal ? longitude : prev.ultima_longitude,
+          ultima_velocidade: velKmH,
+          ultimo_rumo: emMovimentoReal ? (heading || 0) : prev.ultimo_rumo,
+          status_operacional: statusOperacional,
+          ultima_atualizacao: 'Agora'
+        } : null);
+
+        // 4. Acúmulo de distância percorrida na corrida atual com Trava Estrita de Odômetro Parado
+        if (velKmH >= 2.0) {
+          if (ultimaPosicaoOdometroRef.current) {
+            const distMetrosOdo = calcularDistanciaMetros(
+              ultimaPosicaoOdometroRef.current.lat,
+              ultimaPosicaoOdometroRef.current.lng,
+              latitude,
+              longitude
+            );
+
+            // Rejeição estrita de pontos GPS com baixa precisão (> 25m) para odometria pura
+            if (distMetrosOdo >= 5 && distMetrosOdo <= 300 && precisaoGps <= 25) {
+              distanciaGpsMetrosRef.current += Math.round(distMetrosOdo);
+
+              // Odometria OBD2 integrada da ECU (Modalidade B)
+              const obdAcum = obdBluetoothService.getDistanciaAcumuladaMetros();
+              if (obdAcum > 0) {
+                distanciaObdMetrosRef.current = obdAcum;
+              }
+
+              // Modalidade do veículo: decide distância final a exibir
+              const tipoFonteAtual = veiculoAtivo.tipo_fonte_rastreamento || 'celular';
+              let distFinalM = distanciaGpsMetrosRef.current;
+              if (tipoFonteAtual === 'obd_bluetooth' && distanciaObdMetrosRef.current > 0) {
+                distFinalM = distanciaObdMetrosRef.current;
+              } else if (tipoFonteAtual === 'hibrido') {
+                distFinalM = distanciaObdMetrosRef.current > 0 ? distanciaObdMetrosRef.current : distanciaGpsMetrosRef.current;
+              }
+
+              const novaDistKm = +(distFinalM / 1000).toFixed(2);
+              distanciaTotalRef.current = novaDistKm;
+              setDistanciaTotal(novaDistKm);
+              ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
+            } else if (distMetrosOdo >= 5 && distMetrosOdo <= 300 && precisaoGps <= 50) {
+              // Permite avanço em condições intermediárias caso já tenha GPS consolidado
+              distanciaGpsMetrosRef.current += Math.round(distMetrosOdo);
+              const obdAcum = obdBluetoothService.getDistanciaAcumuladaMetros();
+              if (obdAcum > 0) distanciaObdMetrosRef.current = obdAcum;
+              const tipoFonteAtual = veiculoAtivo.tipo_fonte_rastreamento || 'celular';
+              const distFinalM = (tipoFonteAtual === 'obd_bluetooth' && distanciaObdMetrosRef.current > 0)
+                ? distanciaObdMetrosRef.current
+                : distanciaGpsMetrosRef.current;
+              const novaDistKm = +(distFinalM / 1000).toFixed(2);
+              distanciaTotalRef.current = novaDistKm;
+              setDistanciaTotal(novaDistKm);
+              ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
+            }
+          } else if (precisaoGps <= 25) {
+            ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
+          }
+        }
+
+        // NÃO registra novo ponto no traçado local se estiver parado ou deslocamento < 15 metros
+        if (emMovimentoReal && precisaoGps <= 50) {
+          setCoordenadasTrajeto(prev => [...prev, [latitude, longitude]]);
+        }
+
+        // 5. Gravação de Trajeto vs Parada Real:
+        // Só insere novo ponto em historico_posicoes no ponto inicial ou se houve movimento real (vel >= 3.0 km/h e dist >= 10m)
+        const isPrimeiroPonto = !ultimaPosicaoGravadaRef.current;
+        const deveGravarHistorico = isPrimeiroPonto || (emMovimentoReal && precisaoGps <= 50);
+
+        const tempoDesdeUltimoEnvio = agora - (ultimoEnvioD1TimeRef.current || 0);
+        const deveEnviarD1 = deveGravarHistorico || (tempoDesdeUltimoEnvio >= 4000);
+
+        if (deveEnviarD1) {
+          ultimoEnvioD1TimeRef.current = agora;
+          if (deveGravarHistorico) {
+            ultimaGravacaoHistoricoTimeRef.current = agora;
+            ultimaPosicaoGravadaRef.current = { lat: latitude, lng: longitude };
+            ultimoHeadingGravadoRef.current = heading || 0;
+          }
+
+          const latEnvio = deveGravarHistorico ? latitude : (ultimaPosicaoGravadaRef.current?.lat ?? latitude);
+          const lngEnvio = deveGravarHistorico ? longitude : (ultimaPosicaoGravadaRef.current?.lng ?? longitude);
+
+          // Executa I/O com BUFFER OFFLINE OBRIGATÓRIO (IndexedDB):
+          Promise.resolve().then(async () => {
+            const pontoFilaId = `${veiculoAtivo.id}-${sessaoAtiva.id}-${agora}-${Math.random().toString(36).substr(2, 5)}`;
+            let pontoOfflineCriado: PontoOfflineFila | null = null;
+            const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
+            const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
+            const tenantIdFinal = sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id || 'tenant-pmcv';
+
+            // 0. Cálculo contínuo de Haversine em metros e anti-drift
+            let deltaMetrosCalculado = 0;
+            if (ultimaCoordenadaHaversineRef.current) {
+              const hDist = calcularHaversineMetros(
+                ultimaCoordenadaHaversineRef.current.lat,
+                ultimaCoordenadaHaversineRef.current.lng,
+                latEnvio,
+                lngEnvio
+              );
+              // Filtro de ruído anti-drift: se a distância for inferior a 2 metros e a velocidade for 0, atribui 0.00
+              if (hDist < 2 && velKmH === 0) {
+                deltaMetrosCalculado = 0.00;
+              } else {
+                deltaMetrosCalculado = hDist;
+                ultimaCoordenadaHaversineRef.current = { lat: latEnvio, lng: lngEnvio };
+              }
+            } else {
+              deltaMetrosCalculado = 0.00;
+              ultimaCoordenadaHaversineRef.current = { lat: latEnvio, lng: lngEnvio };
+            }
+
+            const odoBase = Number(veiculoAtivo.odometro_km) || 0;
+            const odoAtual = +(odoBase + distanciaTotalRef.current).toFixed(2);
+            const precisaoGpsSegura = Math.round((precisaoGps || 5) * 10) / 10;
+
+            if (deveGravarHistorico) {
+              const novoPontoOffline: PontoOfflineFila = {
+                id: pontoFilaId,
+                veiculo_id: veiculoAtivo.id,
+                tenant_id: tenantIdFinal,
+                motorista_id: motorista.id,
+                motorista_nome: motorista.nome,
+                sessao_id: sessaoAtiva.id,
+                device_uuid: dispIdFinal,
+                latitude: latEnvio,
+                longitude: lngEnvio,
+                velocidade: velKmH,
+                rumo: heading || 0,
+                precisao: precisaoGpsSegura,
+                precisao_gps: precisaoGpsSegura,
+                distancia_percorrida_m: deltaMetrosCalculado,
+                odometro_km: odoAtual,
+                ignicao: 1,
+                rpm: obdLive.rpm > 0 ? obdLive.rpm : undefined,
+                temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
+                tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
+                capturado_em: new Date(agora).toISOString(),
+                fonte_dado: obdLive.status === 'conectado_bluetooth' ? 'obd_bluetooth' : 'celular',
+                sync_status: 'pendente',
+                tentativas: 0
+              };
+              pontoOfflineCriado = novoPontoOffline;
+              // Persistência segura prévia no IndexedDB e no SQLite local antes de qualquer chamada de rede
+              await telemetriaQueue.enfileirarPonto(novoPontoOffline);
+
+              // Gravação assíncrona blindada no SQLite local (pontos_trajeto)
+              if (sessaoAtiva?.id) {
+                sqliteStorage.salvarPontoOfflineSeguro({
+                  sessaoId: String(sessaoAtiva.id),
+                  lat: latEnvio,
+                  lng: lngEnvio,
+                  timestamp: agora
+                }).catch(() => {});
+              }
+            }
+
+            try {
+              // 1. Acúmulo de consumo real de combustível em litros segundo a segundo
+              const conexaoObdAtiva = obdLive.status === 'conectado_bluetooth' && obdLive.rpm > 0;
+              const intervaloSegundos = Math.max(0.5, Math.min(10, (agora - (ultimoConsumoTimestampRef.current || agora)) / 1000));
+              ultimoConsumoTimestampRef.current = agora;
+
+              if (conexaoObdAtiva) {
+                // Cálculo de consumo com base no MAF/L_h ou km/L instantâneo
+                const metricasEcu = telemetriaService.calcularMetricas({
+                  velocidade_kmh: velKmH,
+                  rpm: obdLive.rpm,
+                  temperatura_motor: obdLive.temperaturaMotor,
+                  tensao_bateria_v: obdLive.tensaoBateria,
+                  nivel_combustivel_pct: obdLive.nivelCombustivel,
+                  ignicao: 1,
+                  tipo_combustivel: veiculoAtivo.tipo_combustivel
+                });
+
+                if (metricasEcu.consumo_lh > 0) {
+                  const deltaLitros = (metricasEcu.consumo_lh / 3600) * intervaloSegundos;
+                  litrosConsumidosSessaoRef.current += deltaLitros;
+                } else if (metricasEcu.km_l > 0 && velKmH > 0) {
+                  const deltaLitros = (velKmH / metricasEcu.km_l) * (intervaloSegundos / 3600);
+                  litrosConsumidosSessaoRef.current += deltaLitros;
+                }
+              }
+
+              const consumoInstantaneo = (obdLive.maf && obdLive.maf > 0 && velKmH > 0)
+                ? Number((velKmH / ((obdLive.maf * 3600) / 10512)).toFixed(1))
+                : (velKmH >= 3.5 ? 12.0 : 0);
+              const litrosConsumidosSessao = litrosConsumidosSessaoRef.current;
+              const mediaRealSessaoKml = (distanciaTotalRef.current > 0 && litrosConsumidosSessao > 0)
+                ? Number((distanciaTotalRef.current / litrosConsumidosSessao).toFixed(1))
+                : null;
+
+              const dadosExtrasPayload = {
+                nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
+                consumo_instantaneo_kml: Number(consumoInstantaneo.toFixed(1)),
+                litros_consumidos_sessao: Number(litrosConsumidosSessao.toFixed(3)),
+                media_real_sessao_kml: mediaRealSessaoKml,
+                origem_consumo: conexaoObdAtiva ? 'obd2_ecu' : 'estimativa_gps'
+              };
+
+              if (deveGravarHistorico || isPrimeiroPonto) {
+                // Buffer assíncrono para batch insert de alto desempenho no Supabase (BUILD-220)
+                bufferPontosSupabaseRef.current.push({
+                  sessaoId: sessaoAtiva.id,
+                  veiculoId: veiculoAtivo.id,
+                  tenantId: tenantIdFinal,
+                  latitude: latEnvio,
+                  longitude: lngEnvio,
+                  velocidade: velKmH,
+                  rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
+                  ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
+                  distanciaPercorridaM: deltaMetrosCalculado,
+                  odometroKm: odoAtual,
+                  precisaoGps: precisaoGpsSegura,
+                  tensaoBateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
+                  temperaturaMotor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
+                  rumo: heading || 0,
+                  capturadoEm: new Date(agora).toISOString()
+                });
+
+                // Se o buffer atingir 3 pontos (ou for o primeiro ponto), dispara envio em lote imediatamente para resposta ultrarrápida no CCO
+                if (bufferPontosSupabaseRef.current.length >= 3 || isPrimeiroPonto) {
+                  descarregarBufferSupabase().catch(() => {});
+                }
+              }
+
+              const resEnvio = await d1Api.enviarTelemetriaPosicao({
+                veiculo_id: veiculoAtivo.id,
+                tenant_id: tenantIdFinal,
+                dispositivo_id: dispIdFinal,
+                device_uuid: deviceIdSessao,
+                motorista_id: motorista.id,
+                sessao_id: sessaoAtiva.id,
+                latitude: latEnvio,
+                longitude: lngEnvio,
+                velocidade: velKmH,
+                rumo: heading || 0,
+                ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
+                rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
+                temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
+                tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
+                nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
+                odometro_km: odoAtual,
+                precisao_gps: precisaoGpsSegura,
+                distancia_percorrida_m: deltaMetrosCalculado,
+                dados_extras_json: dadosExtrasPayload,
+                status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
+                // Deduplicação cirúrgica: histórico já é gravado via bufferPontosSupabaseRef em lotes.
+                // enviarTelemetriaPosicao mantém apenas a atualização instantânea do snapshot da viatura no CCO.
+                gravar_historico: false
+              });
+
+              if (resEnvio) {
+                if (pontoOfflineCriado) {
+                  // Sucesso na escrita D1: remove da fila offline
+                  await telemetriaQueue.deletarPontosSincronizados([pontoFilaId]);
+                }
+                // Assim que o D1 confirmar a gravação com sucesso, despeja todos os pontos pendentes da fila
+                descarregarFilaOffline();
+              }
+            } catch (err) {
+              // Conexão oscilou ou 4G caiu: o ponto PERMANECE SEGURO no IndexedDB para sincronização posterior
+              console.warn('[CondutorPWA] Rede instável: ponto retido no IndexedDB para sincronização posterior:', err);
+            }
+          });
+        }
+      },
+      (err) => console.error('Erro de GPS no telemóvel:', err),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+
+    watchIdRef.current = watchId;
+
+    // Batimento cardíaco contínuo (a cada 4 segundos) para garantir envio ao D1 mesmo com veículo parado
+    const heartbeatTimer = setInterval(() => {
+      const agora = Date.now();
+      const tempoDesdeUltimoEnvio = agora - (ultimoEnvioD1TimeRef.current || 0);
+      if (tempoDesdeUltimoEnvio < 4000) return;
+
+      ultimoEnvioD1TimeRef.current = agora;
+      const obdLive = obdBluetoothService.getTelemetria();
+      const velObd = (obdLive.status === 'conectado_bluetooth' && obdLive.velocidade > 0) ? obdLive.velocidade : 0;
+      const velKmH = velObd >= 3.5 ? Math.round(velObd) : (ultimaVelocidadeRef.current >= 3.5 ? ultimaVelocidadeRef.current : 0);
+
+      // Transmite se houver sessão ativa e veículo em deslocamento ou com motor ligado em marcha lenta (RPM > 0)
+      const deveTransmitir = sessaoAtiva && (velKmH >= 1 || (obdLive.rpm && obdLive.rpm > 0) || (obdData.rpm && obdData.rpm > 0));
+      if (!deveTransmitir) return;
+
+      const latEnvio = ultimaPosicaoGravadaRef.current?.lat
+        ?? ultimoPontoCalculoVelRef.current?.lat
+        ?? null;
+      const lngEnvio = ultimaPosicaoGravadaRef.current?.lng
+        ?? ultimoPontoCalculoVelRef.current?.lng
+        ?? null;
+
+      if (latEnvio === null || lngEnvio === null) {
+        return;
+      }
+
+      const isPrimeiroPonto = !ultimaPosicaoGravadaRef.current;
+      if (isPrimeiroPonto) {
+        ultimaPosicaoGravadaRef.current = { lat: latEnvio, lng: lngEnvio };
+      }
+
+      const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
+      const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
+      const tenantIdFinal = sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id || 'tenant-pmcv';
+
+      const odoBaseHb = Number(veiculoAtivo.odometro_km) || 0;
+      const odoAtualHb = +(odoBaseHb + distanciaTotalRef.current).toFixed(2);
+
+      const conexaoObdAtivaHb = obdLive.status === 'conectado_bluetooth' && obdLive.rpm > 0;
+      const consumoInstantaneoHb = (obdLive.maf && obdLive.maf > 0 && velKmH > 0)
+        ? Number((velKmH / ((obdLive.maf * 3600) / 10512)).toFixed(1))
+        : (velKmH >= 3.5 ? 12.0 : 0);
+      const litrosConsumidosHb = litrosConsumidosSessaoRef.current;
+      const mediaRealHb = (distanciaTotalRef.current > 0 && litrosConsumidosHb > 0)
+        ? Number((distanciaTotalRef.current / litrosConsumidosHb).toFixed(1))
+        : null;
+
+      gravarPontoTelemetriaSupabase({
+        sessaoId: sessaoAtiva.id,
+        veiculoId: veiculoAtivo.id,
+        tenantId: tenantIdFinal,
+        latitude: latEnvio,
+        longitude: lngEnvio,
+        velocidade: velKmH,
+        rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
+        ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
+        distanciaPercorridaM: 0,
+        odometroKm: odoAtualHb,
+        precisaoGps: 5.0,
+        tensaoBateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
+        temperaturaMotor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
+        rumo: ultimoHeadingGravadoRef.current || 0
+      }).catch(e => console.warn('[CondutorPWA] Falha no heartbeat Supabase:', e));
+
+      d1Api.enviarTelemetriaPosicao({
+        veiculo_id: veiculoAtivo.id,
+        tenant_id: tenantIdFinal,
+        dispositivo_id: dispIdFinal,
+        device_uuid: deviceIdSessao,
+        motorista_id: motorista.id,
+        sessao_id: sessaoAtiva.id,
+        latitude: latEnvio,
+        longitude: lngEnvio,
+        velocidade: velKmH,
+        rumo: ultimoHeadingGravadoRef.current || 0,
+        ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
+        rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
+        temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
+        tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
+        nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
+        odometro_km: odoAtualHb,
+        precisao_gps: 5.0,
+        distancia_percorrida_m: 0.00,
+        dados_extras_json: {
+          nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
+          consumo_instantaneo_kml: Number(consumoInstantaneoHb.toFixed(1)),
+          litros_consumidos_sessao: Number(litrosConsumidosHb.toFixed(3)),
+          media_real_sessao_kml: mediaRealHb,
+          origem_consumo: conexaoObdAtivaHb ? 'obd2_ecu' : 'estimativa_gps'
+        },
+        status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
+        gravar_historico: isPrimeiroPonto
+      }).then((ok) => {
+        if (ok) {
+          descarregarFilaOffline();
+        }
+      }).catch(() => {});
+    }, 1500);
+
+    // Timer periódico de 6 segundos para descarregar o buffer de telemetria em batch no Supabase e fila offline
+    const batchTimer = setInterval(() => {
+      descarregarBufferSupabase().catch(() => {});
+      descarregarFilaOffline().catch(() => {});
+    }, 6000);
+
+    return () => {
+      clearInterval(heartbeatTimer);
+      clearInterval(batchTimer);
+      descarregarBufferSupabase().catch(() => {});
+      if (watchId !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchId);
+      }
+      watchIdRef.current = null;
+    };
+  }, [sessaoAtiva?.id, veiculoAtivo?.id, motorista?.id]);
+
+  // 6. Prevenção de Tela Apagada e Reativação de GPS para iPhone (iOS Safari)
+  useEffect(() => {
+    if (!sessaoAtiva) {
+      liberarWakeLock(true);
+      return;
+    }
+
+    // Ativa Screen WakeLock se houver sessão ativa
+    solicitarWakeLock();
+
+    const handleVisibilityChange = async () => {
+      if (document.visibilityState === 'visible' && typeof Capacitor !== 'undefined' && !Capacitor.isNativePlatform()) {
+        fetch('https://frotas360.vercel.app/version.json?nocache=' + Date.now())
+          .then(res => (res.ok ? res.json() : null))
+          .then(data => {
+            if (data && data.build) {
+              const buildAtual = localStorage.getItem('frotas360_app_build');
+              if (buildAtual !== data.build) {
+                localStorage.setItem('frotas360_app_build', data.build);
+                if (!(sessaoAtiva && ultimaVelocidadeRef.current >= 2)) {
+                  window.location.href = window.location.origin + window.location.pathname + '?v=' + data.build;
+                }
+              }
+            }
+          })
+          .catch(() => {});
+      }
+
+      if (document.visibilityState === 'visible' && sessaoAtiva) {
+        // Marca flag para descartar primeiro GPS ruidoso após retorno de segundo plano se desviar > 30m
+        descartePrimeiroGpsAposRetornoRef.current = true;
+
+        // Reativa o WakeLock se o sistema operacional tiver suspendido ao alternar abas ou bloquear tela
+        solicitarWakeLock();
+        if ('wakeLock' in navigator) {
+          try {
+            await (navigator as any).wakeLock.request('screen');
+          } catch (e) {}
+        }
+        // Força uma leitura imediata de posição para acordar o sensor GPS do iPhone/Android
+        if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+          navigator.geolocation.getCurrentPosition(() => {}, () => {}, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+        }
+        // Descarrega quaisquer pontos acumulados na fila offline durante o período em segundo plano
+        descarregarFilaOffline();
+      }
+    };
+
+    const handleOnline = () => {
+      console.log('[CondutorPWA] Conexão restabelecida: descarregando fila offline...');
+      descarregarFilaOffline();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
+
+    // Loop de sincronização e watchdog de alta reatividade (1.5s) para resposta rápida de ignição
+    const syncInterval = setInterval(() => {
+      if (sessaoAtiva) {
+        descarregarFilaOffline();
+
+        // 3. Automação Zero Toque, Modo de Operação (Modo A vs Modo B) e Watchdog de Encerramento Automático
+        const configAtual = parametrizacaoRef.current;
+        const modoEncerramento = (configAtual?.modo_encerramento_viagem as 'MODO_A_PARADAS' | 'MODO_B_IMEDIATO') || 'MODO_B_IMEDIATO';
+        const rawTol = configAtual?.tolerancia_motor_desligado_minutos ?? configAtual?.tempo_tolerancia_desligado_minutos;
+
+        // Se for exatamente 0 ou string "0", assume 0 estrito
+        const tempoToleranciaMinutos = (rawTol !== undefined && rawTol !== null && !isNaN(Number(rawTol)))
+          ? Number(rawTol)
+          : (modoEncerramento === 'MODO_A_PARADAS' ? 10 : 0);
+
+        // Leitura em tempo real direta do serviço (evita valores congelados no React State)
+        const telemetriaAoVivo = obdBluetoothService.getTelemetria();
+        const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
+        const emSegundoPlano = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+
+        // RPM e Velocidade estritos do ELM327 / GPS
+        // Em segundo plano, tolera até 15s de silêncio transitório do Bluetooth
+        // Limiar de tolerância de ausência de resposta OBD2: ampliado para 25 segundos
+        // Garante que paradas temporárias de trânsito ou trocas de antena de rádio não quebrem a corrida ativa
+        const limiteSemRespostaMs = emSegundoPlano ? 25000 : 15000;
+        const rpmReal = tempoSemRespostaObdMs > limiteSemRespostaMs ? 0 : Number(telemetriaAoVivo.rpm || obdData.rpm || 0);
+
+        // Velocidade atual do veículo (combinação OBD2 e GPS para zero falso positivo)
+        const velObd = Number(telemetriaAoVivo.velocidade || obdData.velocidade || 0);
+        const velGps = Number(velocidade || 0);
+        const velAtualNum = Math.max(velObd, velGps);
+
+        // Critério estrito de parada absoluta: velocidade residual < 1.0 km/h (despreza ruído de GPS)
+        const veiculoParadoEstrito = velAtualNum < 1.0;
+
+        // Status de conectividade OBD
+        const obdDesconectado = !obdBluetoothService.isConnectedDevice() && telemetriaAoVivo.status !== 'conectado_bluetooth';
+        const motorComprovadamenteLigado = rpmReal >= 300;
+
+        // DISTINÇÃO CRÍTICA: Perda de conexão / zona de sombra vs Motor Efetivamente Desligado
+        // A perda de conectividade com a internet/Supabase (navigator.onLine === false ou zona cega)
+        // NUNCA deve acionar o encerramento da corrida. O app continua acumulando pontos no SQLite/IndexedDB.
+        const estaSemConexaoInternet = typeof navigator !== 'undefined' && !navigator.onLine;
+
+        // Se o veículo estiver em deslocamento (>= 2.0 km/h) ou com RPM > 0, o motor NUNCA é considerado desligado,
+        // garantindo que métricas de odômetro e consumo continuem acumulando perfeitamente.
+        const emDeslocamentoReal = velAtualNum >= 2.0;
+
+        // Watchdog estrito baseado UNICAMENTE em RPM = 0 e Velocidade = 0:
+        // Executa o processador dedicado watchdogIgny com sensibilidade de 17 ciclos (~25s) para confirmação robusta
+        if (sessaoAtiva?.id) {
+          processarWatchdogIgnicao(
+            rpmReal,
+            velAtualNum,
+            sessaoAtiva.id,
+            undefined,
+            veiculoAtivo?.id
+          ).then(res => {
+            if (res.sessaoEncerrada && !encerrandoRef.current) {
+              encerrandoRef.current = true;
+              processarEncerramentoAutomaticoTurno(String(sessaoAtiva.id));
+
+              // Limpeza visual imediata no disparo do evento por RPM 0
+              setDistanciaTotal(0);
+              distanciaTotalRef.current = 0;
+              setVelocidade(0);
+              setObdData(prev => ({ ...prev, tensaoBateria: 0.0, rpm: 0, velocidade: 0 }));
+
+              audioFeedback.tocarFimCorrida();
+              gerenciarNotificacaoPersistente(false);
+              setToastNotificacao('Corrida encerrada automaticamente por desligamento do motor.');
+              handleEncerrarTurno(true, false).catch((err) => {
+                console.error('[WatchdogIgny] Erro no pós-encerramento:', err);
+                encerrandoRef.current = false;
+              });
+            }
+          }).catch(() => {});
+        }
+
+        // Exige ciclos consecutivos com RPM zero e parado antes de disparar o timer de corte
+        if (rpmReal === 0 && veiculoParadoEstrito) {
+          ciclosRpmZeroConsecutivosRef.current += 1;
+        } else {
+          ciclosRpmZeroConsecutivosRef.current = 0;
+        }
+
+        // Ciclos consecutivos confirmam pré-condição de motor em repouso (>= 10 ciclos de 1.5s = 15s)
+        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 10;
+
+        // O motor só é considerado desligado se o corte foi confirmado com RPM=0 e Vel=0 por tempo persistente,
+        // ou se houve desconexão total com veículo parado por mais de 25 segundos contínuos.
+        const motorDesligado = !emDeslocamentoReal && veiculoParadoEstrito && !motorComprovadamenteLigado && (
+          (corteIgnicaoConfirmado && rpmReal === 0) ||
+          (obdDesconectado && tempoSemRespostaObdMs >= 25000)
+        );
+
+        // Se estiver offline/sem internet mas com sessão ativa, garante que o timer de corte NÃO dispare se houver motor ligado
+        if (estaSemConexaoInternet && (emDeslocamentoReal || motorComprovadamenteLigado)) {
+          inicioCorteIgnicaoRef.current = null;
+        }
+
+        // Se estiver em segundo plano e com comunicação recente, não interrompe a sessão
+        if (emSegundoPlano && tempoSemRespostaObdMs < 12000) {
+          inicioCorteIgnicaoRef.current = null;
+        }
+
+        // =========================================================================
+        // MÁQUINA DE ESTADOS: MODO B (CORTE POR IGNIÇÃO 10-15s) vs MODO A (PARADAS UNIFICADAS)
+        // =========================================================================
+        if (sessaoAtiva && motorDesligado) {
+          if (modoEncerramento === 'MODO_B_IMEDIATO' || tempoToleranciaMinutos === 0) {
+            // =====================================================================
+            // MODO B: Corte por Ignição desligada (persistente por pelo menos 25 segundos)
+            // =====================================================================
+            if (!inicioCorteIgnicaoRef.current) {
+              inicioCorteIgnicaoRef.current = Date.now();
+              console.log('[Modo B - Watchdog] Corte de ignição detectado (RPM=0). Iniciando janela de confirmação de 25 segundos...');
+            } else {
+              const decorridoCorteMs = Date.now() - inicioCorteIgnicaoRef.current;
+              if (decorridoCorteMs >= 25000 && !encerrandoRef.current) {
+                console.log(`[Modo B - Corte Confirmado] Motor permaneceu desligado por ${(decorridoCorteMs / 1000).toFixed(1)}s (>= 25s). Encerrando turno e liberando viatura...`);
+                encerrandoRef.current = true;
+
+                // Limpeza visual imediata no disparo do evento por RPM 0
+                setDistanciaTotal(0);
+                distanciaTotalRef.current = 0;
+                setVelocidade(0);
+                setObdData(prev => ({ ...prev, tensaoBateria: 0.0, rpm: 0, velocidade: 0 }));
+
+                audioFeedback.tocarFimCorrida();
+                gerenciarNotificacaoPersistente(false);
+                setToastNotificacao('Corrida encerrada automaticamente por desligamento do veículo.');
+                handleEncerrarTurno(true, false).catch((err) => {
+                  console.error('[Modo B] Falha ao encerrar turno:', err);
+                  encerrandoRef.current = false;
+                  inicioCorteIgnicaoRef.current = null;
+                });
+                return;
+              }
+            }
+          } else {
+            // =====================================================================
+            // MODO A: Rota Unificada (Agrupa paradas rápidas no mesmo Dossiê)
+            // =====================================================================
+            inicioCorteIgnicaoRef.current = null;
+            if (!inicioRepousoRef.current) {
+              inicioRepousoRef.current = Date.now();
+              console.log(`[Modo A - Parada Temporária] Motor desligado confirmado. Tolerância iniciada: ${tempoToleranciaMinutos} minutos.`);
+              emParadaTemporariaModoARef.current = true;
+
+              // Atualiza status do veículo como 'parado_ligado' mantendo em_viagem e condutor vinculado
+              if (veiculoAtivo) {
+                setVeiculoAtivo(prev => prev ? {
+                  ...prev,
+                  status_operacional: 'parado_ligado',
+                  ultima_ignicao: 0,
+                  ultimo_rpm: 0
+                } : null);
+
+                d1Api.atualizarStatusVeiculo(veiculoAtivo.id, {
+                  status_operacional: 'parado_ligado',
+                  ultima_ignicao: 0,
+                  ultimo_rpm: 0,
+                  ultima_atualizacao: new Date().toISOString()
+                }).catch(() => {});
+              }
+            }
+
+            const minutosRepouso = (Date.now() - inicioRepousoRef.current) / 60000;
+            if (minutosRepouso >= tempoToleranciaMinutos && !encerrandoRef.current) {
+              console.log(`[Modo A - Tolerância Expirada] Tempo de parada (${tempoToleranciaMinutos} min) esgotado sem religamento. Encerrando sessão...`);
+              encerrandoRef.current = true;
+              emParadaTemporariaModoARef.current = false;
+
+              // Limpeza visual imediata no disparo do evento por RPM 0
+              setDistanciaTotal(0);
+              distanciaTotalRef.current = 0;
+              setVelocidade(0);
+              setObdData(prev => ({ ...prev, tensaoBateria: 0.0, rpm: 0, velocidade: 0 }));
+
+              audioFeedback.tocarFimCorrida();
+              gerenciarNotificacaoPersistente(false);
+              setToastNotificacao('Corrida e Turno encerrados automaticamente por tempo limite de parada (Modo A).');
+              handleEncerrarTurno(true, false).catch((err) => {
+                console.error('[Modo A] Falha ao encerrar turno após tolerância:', err);
+                encerrandoRef.current = false;
+              });
+              return;
+            }
+          }
+        } else if (sessaoAtiva && !motorDesligado) {
+          // Motor ligado / religado: cancela temporizadores de parada
+          inicioCorteIgnicaoRef.current = null;
+          if (inicioRepousoRef.current || emParadaTemporariaModoARef.current) {
+            console.log('[Modo A - Retomada] Motor religado! Retomando sessão unificada corrente.');
+            inicioRepousoRef.current = null;
+            emParadaTemporariaModoARef.current = false;
+          }
+        }
+
+        // =========================================================================
+        // GATILHO DE SEGURANÇA: Inatividade Absoluta Estacionado (30 minutos a 0 km/h)
+        // =========================================================================
+        const pontoAtualRef = ultimaPosicaoGravadaRef.current;
+        if (velAtualNum < 0.5) {
+          let semDeslocamento = true;
+          if (ultimaPosicaoWatchdogRef.current && pontoAtualRef) {
+            const deslocamentoM = calcularDistanciaMetros(
+              ultimaPosicaoWatchdogRef.current.lat,
+              ultimaPosicaoWatchdogRef.current.lng,
+              pontoAtualRef.lat,
+              pontoAtualRef.lng
+            );
+            if (deslocamentoM > 20) {
+              semDeslocamento = false;
+              ultimaPosicaoWatchdogRef.current = { lat: pontoAtualRef.lat, lng: pontoAtualRef.lng };
+              inicioInatividadeParadoRef.current = Date.now();
+            }
+          } else if (pontoAtualRef) {
+            ultimaPosicaoWatchdogRef.current = { lat: pontoAtualRef.lat, lng: pontoAtualRef.lng };
+          }
+
+          if (semDeslocamento) {
+            if (!inicioInatividadeParadoRef.current) {
+              inicioInatividadeParadoRef.current = Date.now();
+            }
+            const segInatividade = (Date.now() - inicioInatividadeParadoRef.current) / 1000;
+            // Tolerância máxima de segurança de inatividade: 30 minutos (1800s) para não fechar paradas legítimas
+            if (segInatividade >= 1800 && !encerrandoRef.current) {
+              console.log('[Watchdog Inatividade] Veículo estático por mais de 30 minutos contínuos. Encerrando sessão...');
+              encerrandoRef.current = true;
+              audioFeedback.tocarFimCorrida();
+              gerenciarNotificacaoPersistente(false);
+              handleEncerrarTurno(true, false).catch((err) => {
+                console.error('[Watchdog Inatividade] Falha ao auto-encerrar:', err);
+                encerrandoRef.current = false;
+              });
+              return;
+            }
+          }
+        } else {
+          inicioInatividadeParadoRef.current = null;
+          if (pontoAtualRef) {
+            ultimaPosicaoWatchdogRef.current = { lat: pontoAtualRef.lat, lng: pontoAtualRef.lng };
+          }
+        }
+      }
+    }, 1500);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
+      clearInterval(syncInterval);
+      // ATENÇÃO: NÃO chamar liberarWakeLock() aqui! Esse cleanup de useEffect dispara em qualquer
+      // re-render de estado, pausa temporária ou mudança de visibilidade de tela (SCREEN_OFF),
+      // o que enviava STOP_SERVICE prematuro e derrubava o TrackingForegroundService com a tela bloqueada.
+    };
+  // Manter dependências essenciais estáveis
+  }, [sessaoAtiva?.id, tempoLimiteParadaMinutos]);
+
+  // Limpeza de scanner ao desmontar
+  useEffect(() => {
+    return () => {
+      if (html5QrCodeRef.current && html5QrCodeRef.current.isScanning) {
+        html5QrCodeRef.current.stop().then(() => html5QrCodeRef.current?.clear()).catch(() => {});
+      }
+    };
+  }, []);
+
+  // Handler de disparo do prompt nativo de instalação PWA
+  const handleInstalarPwa = async () => {
+    if (deferredPrompt) {
+      try {
+        deferredPrompt.prompt();
+        const { outcome } = await deferredPrompt.userChoice;
+        if (outcome === 'accepted') {
+          setDeferredPrompt(null);
+        }
+        return;
+      } catch (e) {
+        console.warn('Falha no prompt nativo:', e);
+      }
+    }
+    setModalInstrucoesInstalacao(true);
+  };
+
+  // Handler de Logout / Trocar Crachá
+  const handleLogout = () => {
+    if (sessaoAtiva && sessaoAtiva.status === 'ativo') {
+      alert('Você possui uma sessão ativa com viatura. É necessário encerrar o turno antes de sair.');
+      return;
+    }
+    localStorage.removeItem(CONDUTOR_AUTH_KEY);
+    localStorage.removeItem('frotas360_driver_session');
+    gpsTrackerService.stopTracking();
+    setMotorista(null);
+    setSessaoAtiva(null);
+    setVeiculoAtivo(null);
+  };
+
+  // Câmera Scanner QR Code exclusivo para Crachá do Motorista
+  const abrirScanner = () => {
+    setCameraAberta(true);
+    setErroScanner(null);
+
+    setTimeout(async () => {
+      try {
+        const qrContainer = document.getElementById('qr-reader-container');
+        if (!qrContainer) return;
+
+        const scanner = new Html5Qrcode('qr-reader-container');
+        html5QrCodeRef.current = scanner;
+
+        await scanner.start(
+          { facingMode: 'environment' },
+          {
+            fps: 10,
+            qrbox: { width: 260, height: 260 }
+          },
+          (decodedText) => {
+            handleQrCodeLido(decodedText);
+          },
+          () => {}
+        );
+      } catch (err: any) {
+        console.warn('Erro ao inicializar câmera:', err);
+        setErroScanner('Acesso à câmera negado ou não suportado no navegador.');
+      }
+    }, 250);
+  };
+
+  const fecharScanner = async () => {
+    if (html5QrCodeRef.current && html5QrCodeRef.current.isScanning) {
+      try {
+        await html5QrCodeRef.current.stop();
+        html5QrCodeRef.current.clear();
+      } catch (e) {}
+    }
+    setCameraAberta(false);
+    setErroScanner(null);
+  };
+
+  // Processamento do QR Code lido (Exclusivo para Crachá / Token do Condutor)
+  const handleQrCodeLido = async (conteudoLido: string) => {
+    await fecharScanner();
+    const textoLimpo = (conteudoLido || '').trim();
+
+    try {
+      const tokenExtraido = extrairIdentificadorQrCode(textoLimpo) || extrairTokenCracha(textoLimpo);
+      console.log('[PainelCondutorNativo] Token extraído do crachá:', tokenExtraido);
+
+      if (tokenExtraido) {
+        setCarregandoAuth(true);
+        try {
+          const mot = await d1Api.buscarMotoristaPorToken(tokenExtraido);
+          if (mot) {
+            localStorage.setItem('frotas360_condutor_token', tokenExtraido);
+            localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(mot));
+            window.history.replaceState({}, document.title, window.location.pathname);
+            setMotorista(mot);
+
+            const sessao = await d1Api.getSessaoAtivaMotorista(mot.id);
+            if (sessao && sessao.status === 'ativo') {
+              setSessaoAtiva(sessao);
+              setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
+              const veics = await d1Api.getVeiculos(undefined, sessao.tenant_id);
+              const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
+              if (v) setVeiculoAtivo(v);
+            }
+            return;
+          } else {
+            alert(`Token "${tokenExtraido}" não foi localizado ou motorista inativo.`);
+          }
+        } catch (e) {
+          console.error('[PainelCondutorNativo] Erro ao buscar motorista por token:', e);
+          alert('Erro ao validar token do motorista.');
+        } finally {
+          setCarregandoAuth(false);
+        }
+      } else {
+        alert('Código de crachá inválido.');
+      }
+    } catch (err) {
+      console.error('Erro ao processar QR Code do crachá:', err);
+    }
+  };
+
+  // VINCULAÇÃO E INÍCIO DO TURNO (ESTADO A -> ESTADO B) COM REGRAS DE NÃO DUPLICIDADE
+  const assumirViaturaOperacional = async (veiculo: Veiculo) => {
+    if (!motorista) return;
+
+    // REGRA DE NÃO DUPLICIDADE 1: Se o condutor tentar assumir outro carro sem fechar a sessão ativa
+    if (sessaoAtiva && sessaoAtiva.status === 'ativo') {
+      alert(`Você já possui um turno ativo com a viatura ${veiculoAtivo?.placa || ''}. Encerre o turno atual antes de assumir outro veículo.`);
+      return;
+    }
+
+    // REGRA DE NÃO DUPLICIDADE 2: Se a viatura lida já estiver com sessão ativa de outro condutor
+    try {
+      const sessaoExistente = await d1Api.getSessaoAtivaVeiculo(veiculo.id);
+      if (sessaoExistente && sessaoExistente.status === 'ativo' && String(sessaoExistente.motorista_id) !== String(motorista.id)) {
+        const horaInicio = sessaoExistente.iniciado_em
+          ? new Date(sessaoExistente.iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+          : 'horário recente';
+        const nomeCondutor = veiculo.motorista_ativo_nome || (sessaoExistente as any).motorista_nome || 'Outro Condutor';
+        const orgao = veiculo.departamento?.nome || veiculo.departamento?.sigla || activeTenant?.nome_fantasia || 'Órgão Operacional';
+
+        setModalAvisoOcupado({
+          veiculo,
+          motoristaNome: nomeCondutor,
+          orgao,
+          horaInicio
+        });
+        return;
+      }
+    } catch (checkErr: any) {
+      if (checkErr?.message && checkErr.message.includes('já está em trânsito com')) {
+        setModalAvisoOcupado({
+          veiculo,
+          motoristaNome: veiculo.motorista_ativo_nome || 'Condutor Designado',
+          orgao: veiculo.departamento?.sigla || 'Órgão Operacional',
+          horaInicio: 'horário recente'
+        });
+        return;
+      }
+      console.warn('Aviso ao verificar duplicidade de viatura:', checkErr);
+    }
+
+    try {
+      setIniciandoTurno(true);
+
+      // 1. Obtém coordenadas GPS do dispositivo com tolerância e fallback robusto
+      let lat: number;
+      let lng: number;
+      let velKmH = 0;
+      let heading = 0;
+
+      try {
+        const capturarPosicao = (timeoutMs: number, maxAgeMs: number, highAcc: boolean) => {
+          return new Promise<GeolocationPosition>((resolve, reject) => {
+            if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+              navigator.geolocation.getCurrentPosition(resolve, reject, {
+                enableHighAccuracy: highAcc,
+                timeout: timeoutMs,
+                maximumAge: maxAgeMs
+              });
+            } else {
+              reject(new Error('Geolocalização não é suportada neste aparelho.'));
+            }
+          });
+        };
+
+        let pos: GeolocationPosition;
+        try {
+          // Tentativa primária: alta precisão com timeout confortável de 15 segundos
+          pos = await capturarPosicao(15000, 5000, true);
+        } catch (primeiroErro) {
+          console.warn('[CondutorPWA] Primeira tentativa de GPS timeout/erro. Tentando fallback com cache aceitável:', primeiroErro);
+          // Tentativa secundária: aceita cache recente de até 30s ou precisão padrão para não travar abertura do turno
+          pos = await capturarPosicao(10000, 30000, false);
+        }
+
+        lat = pos.coords.latitude;
+        lng = pos.coords.longitude;
+        velKmH = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0;
+        heading = pos.coords.heading || 0;
+      } catch (gpsErr: any) {
+        // Se houver última coordenada conhecida no veículo, usa como contingência para não bloquear o condutor
+        if (veiculo.ultima_latitude && veiculo.ultima_longitude) {
+          console.warn('[CondutorPWA] GPS momentaneamente inacessível. Usando última coordenada registrada do veículo para não travar turno.');
+          lat = Number(veiculo.ultima_latitude);
+          lng = Number(veiculo.ultima_longitude);
+        } else {
+          console.error('[CondutorPWA] Falha ao capturar satélite GPS real:', gpsErr);
+          throw new Error('Acesso ao GPS é obrigatório para iniciar o turno. Por favor, ative a localização do dispositivo e autorize o acesso.');
+        }
+      }
+
+      // 2. Geocodificação reversa real consultando Nominatim com as coordenadas reais
+      const enderecoOrigem = await obterEnderecoReverso(lat, lng);
+      setOrigemTexto(enderecoOrigem);
+
+      // 3. Regista a sessão na tabela sessoes_viatura com ID único diretamente no Supabase
+      const sessaoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
+      const novaSessao: SessaoViatura = {
+        id: sessaoId,
+        tenant_id: motorista.tenant_id,
+        veiculo_id: veiculo.id,
+        motorista_id: motorista.id,
+        iniciado_em: new Date().toISOString(),
+        status: 'ativo',
+        origem_rastreamento: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
+        origem_nome: enderecoOrigem,
+        origem_lat: lat,
+        origem_lng: lng,
+        km_inicial: veiculo.odometro_km || 0,
+        device_uuid: gpsTrackerService.getState().deviceUuid || 'app-apk-nativo',
+        criado_em: new Date().toISOString()
+      };
+
+      try {
+        await iniciarSessaoSupabase({
+          veiculoId: veiculo.id,
+          motoristaId: motorista.id,
+          tenantId: motorista.tenant_id || veiculo.tenant_id,
+          hodometroInicial: veiculo.odometro_km || 0,
+          deviceUuid: novaSessao.device_uuid || undefined,
+          origemNome: enderecoOrigem,
+          origemLat: lat,
+          origemLng: lng
+        });
+      } catch (errInit) {
+        console.warn('[CondutorPWA] Falha ao iniciar sessão nativa no Supabase:', errInit);
+      }
+
+      await d1Api.iniciarSessaoViatura(novaSessao);
+      await d1Api.assumirViatura(veiculo.id, motorista.id, motorista.nome, novaSessao.device_uuid || 'app-apk-nativo');
+
+      // 3.1 Blindagem: Persistência local no motor SQLite nativo
+      if (sqliteStorage.isAvailable()) {
+        try {
+          await sqliteStorage.salvarSessaoLocal({
+            id: String(novaSessao.id),
+            veiculo_id: novaSessao.veiculo_id,
+            motorista_id: novaSessao.motorista_id,
+            tenant_id: novaSessao.tenant_id,
+            iniciada_em: novaSessao.iniciado_em,
+            odometro_inicial: novaSessao.km_inicial
+          });
+          console.log('[CondutorPWA] Sessão blindada localmente no SQLite nativo:', novaSessao.id);
+        } catch (sqlErr) {
+          console.warn('[CondutorPWA] Erro não-bloqueante ao gravar sessão no SQLite:', sqlErr);
+        }
+      }
+
+      // Sincronização imediata na tabela 'veiculos'
+      await d1Api.atualizarStatusVeiculo(veiculo.id, {
+        status_operacional: 'em_transito',
+        motorista_id: motorista.id,
+        ultima_ignicao: 1,
+        ultima_latitude: lat,
+        ultima_longitude: lng,
+        ultima_velocidade: 0,
+        ultima_atualizacao: new Date().toISOString()
+      });
+
+      const velMinimaVeiculo = veiculo.velocidade_minima_rastreio 
+        || Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${veiculo.id}`) : null) 
+        || 2.0;
+
+      // Reset atômico de variáveis locais de corrida para iniciar limpa do zero
+      obdBluetoothService.resetOdometria();
+      distanciaGpsMetrosRef.current = 0;
+      distanciaObdMetrosRef.current = 0;
+      setDistanciaTotal(0);
+      distanciaTotalRef.current = 0;
+      litrosConsumidosSessaoRef.current = 0;
+      ultimoConsumoTimestampRef.current = Date.now();
+      setTempoParado(0);
+      setDuracaoTurno('00:00:00');
+      setCoordenadasTrajeto([[lat, lng]]);
+      setVelocidade(velKmH);
+
+      picoTempRef.current = null;
+      picoRpmRef.current = null;
+      minTensaoRef.current = null;
+      amostrasConsumoRef.current = [];
+      picoVelocidadeRef.current = velKmH || 0;
+
+      ultimaPosicaoGravadaRef.current = { lat, lng };
+      ultimaPosicaoOdometroRef.current = { lat, lng };
+      ultimaGravacaoHistoricoTimeRef.current = Date.now();
+      ultimoEnvioD1TimeRef.current = Date.now();
+      ultimoHeadingGravadoRef.current = heading || 0;
+      ultimoPontoCalculoVelRef.current = { lat, lng, time: Date.now() };
+      ultimaVelocidadeRef.current = velKmH;
+
+      // Atualiza telemetria inicial e grava o ponto de partida da sessão no historico_posicoes
+      const odoInicial = Number(veiculo.odometro_km) || 0;
+      await gravarPontoTelemetriaSupabase({
+        sessaoId: novaSessao.id,
+        veiculoId: veiculo.id,
+        tenantId: veiculo.tenant_id || motorista.tenant_id,
+        latitude: lat,
+        longitude: lng,
+        velocidade: velKmH,
+        rumo: heading || 0,
+        ignicao: 1,
+        distanciaPercorridaM: 0,
+        odometroKm: odoInicial
+      }).catch(e => console.warn('[CondutorPWA] Falha ao gravar ponto inicial no Supabase:', e));
+
+      await d1Api.enviarTelemetriaPosicao({
+        veiculo_id: veiculo.id,
+        dispositivo_id: String(veiculo.dispositivo_id || novaSessao.device_uuid || 'app-apk-nativo'),
+        device_uuid: String(novaSessao.device_uuid || 'app-apk-nativo'),
+        tenant_id: veiculo.tenant_id || motorista.tenant_id,
+        motorista_id: motorista.id,
+        sessao_id: novaSessao.id,
+        latitude: lat,
+        longitude: lng,
+        velocidade: velKmH,
+        rumo: heading || 0,
+        ignicao: 1,
+        odometro_km: odoInicial,
+        status_operacional: 'parado_ligado',
+        gravar_historico: true
+      });
+
+      setSessaoAtiva(novaSessao);
+      setVeiculoAtivo({
+        ...veiculo,
+        ultima_latitude: lat,
+        ultima_longitude: lng,
+        ultima_velocidade: velKmH,
+        ultimo_rumo: heading,
+        status_operacional: velKmH >= velMinimaVeiculo ? 'em_transito' : 'parado_ligado'
+      });
+
+      // 4. Inicia Rastreamento GPS contínuo por satélite do telemóvel e telemetria
+      await gpsTrackerService.startTracking(veiculo.id, {
+        motoristaId: motorista.id,
+        motoristaNome: motorista.nome,
+        sessaoId: novaSessao.id,
+        deviceUuid: novaSessao.device_uuid || 'app-apk-nativo',
+        tipoFonte: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
+        nomeBluetooth: veiculo.nome_bluetooth || 'OBDII',
+        velocidadeMinima: velMinimaVeiculo
+      });
+
+      // Ativa Keep-Screen-On e TrackingForegroundService nativo imediatamente com o contexto da viatura
+      await telemetriaService.ativarWakeLock({
+        veiculoId: veiculo.id,
+        sessaoId: novaSessao.id,
+        tenantId: veiculo.tenant_id || motorista.tenant_id
+      });
+      await solicitarWakeLock();
+      gerenciarNotificacaoPersistente(true, veiculo.placa);
+
+      setSelecaoManualAberta(false);
+
+      // Se a viatura utilizar OBD2 Bluetooth, prioriza reconexão silenciosa e autônoma sem diálogo
+      if (veiculo.tipo_fonte_rastreamento === 'obd_bluetooth') {
+        try {
+          const reconectado = await obdBluetoothService.tentarReconexaoSilenciosa();
+          if (!reconectado) {
+            // Se ainda não houver autorização prévia pelo admin, tenta conexão com gesture do clique
+            await obdBluetoothService.conectar();
+          }
+        } catch (err: any) {
+          if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
+            console.warn('[OBD Bluetooth] Erro:', err);
+          }
+        }
+      }
+    } catch (err: any) {
+      console.error('[CondutorPWA] Erro ao assumir viatura:', err);
+      if (err?.message && err.message.includes('já está em trânsito com')) {
+        setModalAvisoOcupado({
+          veiculo,
+          motoristaNome: veiculo.motorista_ativo_nome || 'Condutor Designado',
+          orgao: veiculo.departamento?.sigla || activeTenant?.nome_fantasia || 'Órgão Operacional',
+          horaInicio: 'horário recente'
+        });
+      } else {
+        alert(`Falha ao iniciar turno: ${err?.message || err}`);
+      }
+    } finally {
+      setIniciandoTurno(false);
+    }
+  };
+
+  // ENCERRAMENTO DO TURNO (ESTADO B -> ESTADO A)
+  const handleEncerrarTurno = async (silencioso: boolean = false, deslogarCondutor: boolean = false) => {
+    if (!veiculoAtivo) return;
+
+    const sessaoIdAtual = sessaoAtiva?.id || null;
+    const veiculoIdAtual = veiculoAtivo.id;
+    const motoristaIdAtual = motorista?.id;
+
+    // Snapshot das distâncias acumuladas no turno antes do reset atômico
+    const distTotalSnapshotKm = +(distanciaTotalRef.current || distanciaTotal).toFixed(2);
+    const distGpsSnapshotM = Math.round(distanciaGpsMetrosRef.current || (distTotalSnapshotKm * 1000));
+    const distObdSnapshotM = Math.round(obdBluetoothService.getDistanciaAcumuladaMetros() || distanciaObdMetrosRef.current || 0);
+
+    // Regra "Dorme Tudo": Reseta imediatamente contadores visuais na interface
+    setVelocidade(0);
+    setDistanciaTotal(0);
+    distanciaTotalRef.current = 0;
+    distanciaGpsMetrosRef.current = 0;
+    distanciaObdMetrosRef.current = 0;
+    setTempoParado(0);
+    setDuracaoTurno('00:00:00');
+    setCoordenadasTrajeto([]);
+    setObdData({
+      rpm: 0,
+      velocidade: 0,
+      temperaturaMotor: 0,
+      tensaoBateria: 0.0,
+      maf: 0,
+      nivelCombustivel: 0,
+      distanciaAcumuladaMetros: 0,
+      status: 'desconectado',
+      conectado: false,
+      dispositivoNome: null,
+      atualizadoEm: new Date().toISOString()
+    });
+
+    try {
+      setEncerrando(true);
+
+      // 1. Obtém a coordenada real de Destino com GPS
+      let latFinal = veiculoAtivo.ultima_latitude || 0;
+      let lngFinal = veiculoAtivo.ultima_longitude || 0;
+      try {
+        const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+          if (navigator.geolocation) {
+            navigator.geolocation.getCurrentPosition(resolve, reject, {
+              enableHighAccuracy: true,
+              timeout: 1500, // Timeout curto (1.5s) para encerramento veloz
+              maximumAge: 10000
+            });
+          } else {
+            reject(new Error('GPS indisponível'));
+          }
+        });
+        latFinal = pos.coords.latitude;
+        lngFinal = pos.coords.longitude;
+      } catch (e) {
+        console.warn('[CondutorPWA] Mantendo última posição GPS conhecida:', e);
+      }
+
+      // 2. Gravar Obrigatoriamente a Coordenada Final ao Encerrar Turno / Liberar Carro
+      // Envie imediatamente o pacote de liberação com sessao_id vinculado:
+      const odoFinalLiberacao = +((Number(veiculoAtivo.odometro_km) || 0) + distTotalSnapshotKm).toFixed(2);
+      try {
+        await gravarPontoTelemetriaSupabase({
+          sessaoId: sessaoIdAtual,
+          veiculoId: veiculoAtivo.id,
+          tenantId: veiculoAtivo.tenant_id || motorista?.tenant_id,
+          latitude: latFinal,
+          longitude: lngFinal,
+          velocidade: 0,
+          rumo: 0,
+          ignicao: 0,
+          odometroKm: odoFinalLiberacao,
+          distanciaPercorridaM: 0
+        });
+
+        await d1Api.enviarTelemetriaPosicao({
+          veiculo_id: veiculoAtivo.id,
+          tenant_id: veiculoAtivo.tenant_id || motorista?.tenant_id,
+          motorista_id: motoristaIdAtual,
+          sessao_id: sessaoIdAtual,
+          latitude: latFinal,
+          longitude: lngFinal,
+          velocidade: 0,
+          rumo: 0,
+          ignicao: 0,
+          odometro_km: odoFinalLiberacao,
+          status_operacional: 'disponivel',
+          gravar_historico: true
+        });
+      } catch (e) {
+        console.warn('[CondutorPWA] Falha ao enviar ponto final de telemetria:', e);
+      }
+
+      // 3. Geocodificação reversa do Destino (com timeout rápido para não reter encerramento imediato)
+      let enderecoDestino = 'Destino Registrado';
+      try {
+        enderecoDestino = await Promise.race([
+          obterEnderecoReverso(latFinal, lngFinal),
+          new Promise<string>((_, reject) => setTimeout(() => reject(new Error('Timeout reverso')), 1200))
+        ]);
+      } catch (e) {
+        enderecoDestino = `Lat: ${latFinal.toFixed(4)}, Lng: ${lngFinal.toFixed(4)}`;
+      }
+
+      // 4. Atualiza sessoes_viatura (finalizado_em: datetime('now'), status: 'finalizado')
+      const inicioTime = sessaoAtiva?.iniciado_em ? new Date(sessaoAtiva.iniciado_em).getTime() : Date.now();
+      const duracaoMinutos = Math.max(1, Math.round((Date.now() - inicioTime) / 60000));
+      const kmPercorrido = distTotalSnapshotKm;
+      const kmFinal = +((veiculoAtivo.odometro_km || 0) + kmPercorrido).toFixed(2);
+
+      // Ajusta os pontos de GPS na malha viária real (Snap to Roads) para o asfalto das vias
+      let trajetoParaGravar: [number, number][] = coordenadasTrajeto;
+      if (coordenadasTrajeto.length >= 2) {
+        try {
+          const pontosCoord: Coordenada[] = coordenadasTrajeto.map(([lat, lng]) => ({ lat, lng }));
+          const pontosCasados = await SnapToRoadService.ajustarNaMalhaViaria(pontosCoord);
+          if (pontosCasados && pontosCasados.length >= 2) {
+            trajetoParaGravar = pontosCasados.map(p => [p.lat, p.lng]);
+          }
+        } catch (snapErr) {
+          console.warn('[CondutorPWA] Snap to road fallback para coordenadas originais:', snapErr);
+        }
+      }
+
+      // Codifica a polilinha comprimida da rota percorrida e cravada nas vias
+      const trajetoPolilinha = trajetoParaGravar.length > 0 ? encodePolyline(trajetoParaGravar) : null;
+
+      // Consolidação das métricas reais acumuladas durante o percurso
+      const consumoMedio = amostrasConsumoRef.current.length > 0
+        ? +(amostrasConsumoRef.current.reduce((a, b) => a + b, 0) / amostrasConsumoRef.current.length).toFixed(1)
+        : (trackerState.lastPoint?.km_l || 0);
+
+      const velMax = picoVelocidadeRef.current >= 3.5
+        ? Math.round(picoVelocidadeRef.current)
+        : 0;
+
+      const tempMax = picoTempRef.current ?? (trackerState.lastPoint?.temperatura_motor || 88);
+      const rpmMax = picoRpmRef.current ?? (trackerState.lastPoint?.rpm || 2500);
+      const tensaoMin = minTensaoRef.current ?? 12.6;
+
+      // Fusão e consolidação das distâncias por modalidade de hardware
+      const distGpsM = distGpsSnapshotM;
+      const distObdM = distObdSnapshotM;
+
+      const tipoFonte = veiculoAtivo.tipo_fonte_rastreamento || 'celular';
+      let qualidadeMedicao: 'OBD2_4G_NATIVO' | 'OBD2_BLUETOOTH' | 'FUSAO_HIBRIDA' | 'GPS_PURO' = 'GPS_PURO';
+      let distFinalM = distGpsM;
+
+      if (tipoFonte === 'obd_4g') {
+        qualidadeMedicao = 'OBD2_4G_NATIVO';
+        distFinalM = distObdM > 0 ? distObdM : distGpsM;
+      } else if (tipoFonte === 'obd_bluetooth') {
+        if (distObdM > 0) {
+          qualidadeMedicao = 'OBD2_BLUETOOTH';
+          distFinalM = distObdM;
+        } else {
+          qualidadeMedicao = 'GPS_PURO';
+          distFinalM = distGpsM;
+        }
+      } else if (tipoFonte === 'hibrido') {
+        if (distObdM > 0 && distGpsM > 0) {
+          qualidadeMedicao = 'FUSAO_HIBRIDA';
+          distFinalM = distObdM;
+        } else if (distObdM > 0) {
+          qualidadeMedicao = 'OBD2_4G_NATIVO';
+          distFinalM = distObdM;
+        } else {
+          qualidadeMedicao = 'GPS_PURO';
+          distFinalM = distGpsM;
+        }
+      } else {
+        qualidadeMedicao = 'GPS_PURO';
+        distFinalM = distGpsM;
+      }
+
+      const kmConsolidado = Number((distFinalM / 1000).toFixed(2));
+      const kmFinalConsolidado = +((veiculoAtivo.odometro_km || 0) + kmConsolidado).toFixed(2);
+
+      const dadosFechamento: Partial<SessaoViatura> = {
+        finalizado_em: new Date().toISOString(),
+        status: 'finalizado',
+        destino_nome: enderecoDestino,
+        destino_lat: latFinal,
+        destino_lng: lngFinal,
+        km_final: kmFinalConsolidado,
+        distancia_km: kmConsolidado,
+        distancia_total_km: kmConsolidado,
+        distancia_gps_m: distGpsM,
+        distancia_obd_m: distObdM,
+        distancia_final_m: distFinalM,
+        qualidade_medicao: qualidadeMedicao,
+        duracao_minutos: duracaoMinutos,
+        consumo_medio_kml: consumoMedio,
+        velocidade_maxima: velMax,
+        temp_motor_max: tempMax,
+        rpm_maximo: rpmMax,
+        tensao_bateria_min: tensaoMin,
+        alerta_superaquecimento: tempMax >= 105 ? 1 : 0,
+        trajeto_polilinha: trajetoPolilinha,
+        expurgo_status: 'consolidado'
+      };
+
+      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
+      }
+      setVelocidade(0);
+
+      // Descarrega qualquer ponto pendente no buffer antes de fechar a sessão (BUILD-220)
+      try {
+        await descarregarBufferSupabase();
+      } catch (e) {}
+
+      // Encerramento Atômico e Síncrono da Sessão em Ambos os Bancos (Supabase e D1)
+      try {
+        await encerrarSessaoCompleta(
+          sessaoIdAtual,
+          veiculoIdAtual,
+          distFinalM,
+          dadosFechamento
+        );
+      } catch (e) {
+        console.warn('[CondutorPWA] Erro no encerramento atômico da sessão:', e);
+      }
+
+      // Encerramento seguro e marcação na persistência nativa SQLite
+      if (sqliteStorage.isAvailable() && sessaoIdAtual) {
+        try {
+          await sqliteStorage.encerrarSessaoLocal(
+            String(sessaoIdAtual), 
+            dadosFechamento.encerrado_em || undefined, 
+            dadosFechamento.km_final
+          );
+          // Se houver conexão ativa, marca como sincronizada
+          if (typeof navigator !== 'undefined' && navigator.onLine) {
+            await sqliteStorage.marcarSessaoSincronizada(String(sessaoIdAtual));
+          }
+          console.log('[CondutorPWA] Sessão local encerrada no SQLite nativo:', sessaoIdAtual);
+        } catch (sqlErr) {
+          console.warn('[CondutorPWA] Erro ao encerrar sessão no SQLite:', sqlErr);
+        }
+      }
+
+      // Dispara o encerramento da sessão e marca viatura como disponível e desligada no D1
+      try {
+        if (motoristaIdAtual) {
+          await d1Api.encerrarTurnoCondutor(veiculoIdAtual, motoristaIdAtual, dadosFechamento);
+        }
+        if (sessaoIdAtual) {
+          await d1Api.encerrarSessaoViatura(sessaoIdAtual, dadosFechamento);
+        }
+        await d1Api.finalizarTurno(veiculoIdAtual);
+      } catch (e) {
+        console.warn('[CondutorPWA] Aviso na finalização no D1:', e);
+      }
+
+      // Desconecta explicitamente o scanner OBD2 Bluetooth e zera os PIDs
+      try {
+        obdBluetoothService.desconectar();
+      } catch (e) {}
+
+      // Atualização estrita e imediata na tabela 'veiculos' do D1
+      try {
+        await d1Api.atualizarStatusVeiculo(veiculoAtivo.id, {
+          status_operacional: 'disponivel',
+          motorista_id: null,
+          ultima_ignicao: 0,
+          ultimo_rpm: 0,
+          ultima_velocidade: 0,
+          ultima_atualizacao: new Date().toISOString()
+        });
+      } catch (e) {}
+
+      gpsTrackerService.stopTracking();
+      // Descarrega todos os pontos pendentes da fila antes de encerrar
+      try {
+        await descarregarFilaOffline();
+      } catch (e) {}
+      await telemetriaQueue.limparTodaFila();
+
+      // Rotina de expurgo desativada: mantém os registros em historico_posicoes intactos
+      // Encerra explicitamente o serviço de primeiro plano nativo (STOP_SERVICE) apenas aqui no encerramento real da corrida
+      await liberarWakeLock(true);
+      gerenciarNotificacaoPersistente(false);
+
+      // Limpeza imediata e atômica dos estados do React para feedback visual sem delay
+      setSessaoAtiva(null);
+      setVeiculoAtivo(null);
+      setModalConfirmarEncerramento(false);
+      encerrandoRef.current = false;
+      inicioCorteIgnicaoRef.current = null;
+      inicioRepousoRef.current = null;
+      emParadaTemporariaModoARef.current = false;
+
+      // Limpeza de chaves de persistência de sessão e turno
+      localStorage.removeItem('frotas360_sessao_ativa');
+      localStorage.removeItem('frotas360_turno_ativo');
+      sessionStorage.removeItem('frotas360_pending_veiculo_id');
+
+      // Reset atômico e limpeza total do PWA para repouso (zerando KM, velocidade e temporizador)
+      obdBluetoothService.resetOdometria();
+      distanciaGpsMetrosRef.current = 0;
+      distanciaObdMetrosRef.current = 0;
+      setVelocidade(0);
+      setDistanciaTotal(0);
+      distanciaTotalRef.current = 0;
+      setTempoParado(0);
+      setDuracaoTurno('00:00:00');
+      setCoordenadasTrajeto([]);
+      picoTempRef.current = null;
+      picoRpmRef.current = null;
+      minTensaoRef.current = null;
+      amostrasConsumoRef.current = [];
+      picoVelocidadeRef.current = 0;
+      ultimaPosicaoGravadaRef.current = null;
+      ultimaPosicaoOdometroRef.current = null;
+      ultimaGravacaoHistoricoTimeRef.current = 0;
+      ultimoEnvioD1TimeRef.current = 0;
+      ultimoHeadingGravadoRef.current = null;
+      ultimoPontoCalculoVelRef.current = null;
+      ultimaVelocidadeRef.current = 0;
+
+      // Reseta estado local de telemetria OBD para repouso
+      setObdData({
+        rpm: 0,
+        velocidade: 0,
+        temperaturaMotor: 0,
+        tensaoBateria: 0.0,
+        maf: 0,
+        nivelCombustivel: 0,
+        distanciaAcumuladaMetros: 0,
+        status: 'desconectado',
+        conectado: false,
+        dispositivoNome: null,
+        atualizadoEm: new Date().toISOString()
+      });
+
+      // Toca o som de finalização em encerramento com sucesso
+      audioFeedback.tocarFimCorrida();
+
+      // Atualiza a lista de viaturas disponíveis em background
+      if (motorista?.tenant_id) {
+        d1Api.getVeiculos(undefined, motorista.tenant_id).then(veics => {
+          if (veics) setVeiculosDisponiveis(veics);
+        }).catch(() => {});
+      }
+
+      // Feedback visual / Notificação
+      setToastNotificacao('Corrida e Turno encerrados com sucesso.');
+      setTimeout(() => setToastNotificacao(null), 4000);
+
+      if (deslogarCondutor) {
+        localStorage.removeItem(CONDUTOR_AUTH_KEY);
+        localStorage.removeItem('frotas360_driver_session');
+        localStorage.removeItem('frotas360_condutor_token');
+        setMotorista(null);
+      }
+    } catch (err: any) {
+      console.error('[CondutorPWA] Erro ao encerrar turno:', err);
+      // Mesmo em caso de erro residual de rede, reseta o estado da UI para não manter o condutor preso
+      setSessaoAtiva(null);
+      setVeiculoAtivo(null);
+      setModalConfirmarEncerramento(false);
+      encerrandoRef.current = false;
+      setToastNotificacao('Turno encerrado localmente.');
+      setTimeout(() => setToastNotificacao(null), 4000);
+    } finally {
+      setEncerrando(false);
+      setModalConfirmarEncerramento(false);
+    }
+  };
+
+  // Carregamento inicial de validação
+  if (carregandoAuth) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6">
+        <div className="w-12 h-12 border-3 border-emerald-500 border-t-transparent rounded-full animate-spin mb-4" />
+        <h2 className="text-base font-bold tracking-tight">Validando Acesso do Condutor...</h2>
+        <p className="text-xs text-slate-400 mt-1">Conectando ao Supabase Nativo...</p>
+      </div>
+    );
+  }
+
+  // TELA DE ACESSO DIRETO SEM ATRITO (Se não autenticado e sem token)
+  // ZERO textboxes manuais, ZERO botões fictícios (GCM/SAMU)
+  if (!motorista) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between max-w-md mx-auto relative border-x border-slate-900 shadow-2xl">
+        {/* Banner de download do APK para usuários web */}
+        {!Capacitor.isNativePlatform() && (
+          <div className="bg-gradient-to-r from-amber-600 via-orange-600 to-amber-700 p-2.5 px-4 text-center sticky top-0 z-40 shadow-lg border-b border-amber-500/30">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
+              <div className="text-left">
+                <p className="text-[11px] font-bold text-white leading-tight">
+                  Para conectar leitores OBD2 Bluetooth Clássicos (SPP/PIN 1234), utilize o Aplicativo Nativo.
+                </p>
+              </div>
+              <a
+                href="/download/frotas360.apk"
+                download="frotas360.apk"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white text-slate-950 hover:bg-slate-100 rounded-xl font-black text-xs uppercase tracking-wide shadow-md transition shrink-0 active:scale-95"
+              >
+                <Download className="w-3.5 h-3.5 text-amber-600" />
+                <span>Baixar e Instalar APK</span>
+              </a>
+            </div>
+          </div>
+        )}
+
+        <div className="p-6 flex flex-col justify-between flex-1">
+          <div className="pt-6 text-center space-y-4">
+            <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-black text-3xl flex items-center justify-center mx-auto shadow-2xl shadow-emerald-950/50 border border-emerald-400/30">
+              F360
+            </div>
+            <div>
+              <div className="flex items-center justify-center gap-2">
+                <h1 className="text-2xl font-black tracking-tight text-white uppercase">
+                  Frotas 360 - Cockpit do Condutor
+                </h1>
+                {Capacitor.isNativePlatform() && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold text-[10px]">
+                    🤖 APK Nativo
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                Aponte a câmera para o QR Code do seu Crachá para iniciar
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5 my-auto text-center">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto">
+              <UserCheck className="w-7 h-7" />
+            </div>
+
+            <div>
+              <h2 className="text-base font-bold text-white">Autenticação Direta do Condutor</h2>
+              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                Aponte a câmera para o <strong>QR Code do seu Crachá</strong> para entrar diretamente na operação.
+              </p>
+            </div>
+
+            {erroAuth && (
+              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs flex items-center gap-2 text-left">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+                <span>{erroAuth}</span>
+              </div>
+            )}
+
+            {/* Botão de Leitura de Crachá */}
+            <button
+              onClick={() => abrirScanner()}
+              className="w-full py-4 px-6 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-emerald-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
+            >
+              <Camera className="w-5 h-5" />
+              <span>📷 LER QR CODE DO MEU CRACHÁ</span>
+            </button>
+
+            {/* Inserir Token Manualmente */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const form = e.currentTarget;
+                const input = form.elements.namedItem('tokenInput') as HTMLInputElement;
+                if (input && input.value.trim()) {
+                  handleQrCodeLido(input.value.trim());
+                }
+              }}
+              className="pt-2 border-t border-slate-800/80 flex items-center gap-2"
+            >
+              <input
+                name="tokenInput"
+                type="text"
+                placeholder="Ou digite o Token do crachá..."
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 font-mono"
+              />
+              <button
+                type="submit"
+                className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-slate-700 rounded-xl text-xs font-bold transition shrink-0"
+              >
+                Entrar
+              </button>
+            </form>
+          </div>
+
+          <div className="text-center text-[11px] text-slate-500 pb-2 space-y-1">
+            <div>CCO Frotas 360 • Acesso Operacional via Cloudflare D1</div>
+            <div className="text-[11px] text-emerald-400 font-mono font-semibold tracking-wider">
+              Frotas 360 {getFullVersionString()}
+            </div>
+            {Capacitor.isNativePlatform() && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sessionStorage.setItem('frotas360_acesso_admin', '1');
+                    window.location.href = '/login';
+                  }}
+                  className="text-slate-500 hover:text-slate-300 underline text-[10px] cursor-pointer"
+                >
+                  Acesso Administrativo CCO (Gestores)
+                </button>
+              </div>
+            )}
+          </div>
+
+        {/* Modal de Câmera */}
+        {cameraAberta && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 p-4 animate-fade-in">
+            <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm overflow-hidden flex flex-col shadow-2xl">
+              <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Camera className="w-4 h-4 text-emerald-400" />
+                  <h3 className="text-sm font-bold text-white">Escanear Crachá do Condutor</h3>
+                </div>
+                <button
+                  onClick={fecharScanner}
+                  className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 flex flex-col items-center justify-center">
+                <div 
+                  id="qr-reader-container" 
+                  className="w-full aspect-square bg-slate-950 rounded-2xl overflow-hidden border-2 border-emerald-500/50 shadow-inner"
+                />
+                <p className="text-[11px] text-slate-400 mt-3 text-center">
+                  Posicione o QR Code do crachá dentro do quadrado
+                </p>
+
+                {erroScanner && (
+                  <div className="mt-3 p-2.5 bg-rose-500/15 border border-rose-500/30 rounded-xl text-rose-300 text-xs text-center">
+                    {erroScanner}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 border-t border-slate-800 bg-slate-950/80 text-center">
+                <button
+                  type="button"
+                  onClick={fecharScanner}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-xs font-bold rounded-xl text-white"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        </div>
+      </div>
+    );
+  }
+
+  // Nome da secretaria ou departamento para o cabeçalho
+  const depto = departamentos.find(d => String(d.id) === String(motorista.departamento_id));
+  const lotacaoTexto = motorista.departamento_nome || (depto ? depto.nome : null) || motorista.secretaria_nome || activeTenant?.nome_fantasia || activeTenant?.nome || 'Secretaria Operacional';
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between max-w-md mx-auto border-x border-slate-900 shadow-2xl relative">
+      {/* ============================================================== */}
+      {/* BANNER FIXO NO TOPO: AVISO E DOWNLOAD DO APK NATIVO (SE WEB)   */}
+      {/* ============================================================== */}
+      {!Capacitor.isNativePlatform() && (
+        <div className="bg-gradient-to-r from-amber-600 via-orange-600 to-amber-700 p-2.5 px-4 text-center sticky top-0 z-40 shadow-lg border-b border-amber-500/30">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
+            <div className="text-left">
+              <p className="text-[11px] font-bold text-white leading-tight">
+                Para conectar leitores OBD2 Bluetooth Clássicos (SPP/PIN 1234), utilize o Aplicativo Nativo.
+              </p>
+            </div>
+            <a
+              href="/download/frotas360.apk"
+              download="frotas360.apk"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white text-slate-950 hover:bg-slate-100 rounded-xl font-black text-xs uppercase tracking-wide shadow-md transition shrink-0 active:scale-95"
+            >
+              <Download className="w-3.5 h-3.5 text-amber-600" />
+              <span>Baixar e Instalar APK do Frotas 360</span>
+            </a>
+          </div>
+        </div>
+      )}
+
+      {/* CABEÇALHO: LOGO DA ENTIDADE, NOME DO CONDUTOR E SECRETARIA     */}
+      {/* ============================================================== */}
+      <header className="bg-slate-900/95 border-b border-slate-800/80 p-4 sticky top-0 z-30 backdrop-blur-md">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            {activeTenant?.logo_url ? (
+              <img 
+                src={activeTenant.logo_url} 
+                alt="Logo da Entidade" 
+                className="w-11 h-11 object-contain rounded-xl bg-slate-950 border border-slate-700 p-1"
+              />
+            ) : (
+              <div className="w-11 h-11 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 text-white font-black text-lg flex items-center justify-center shadow-md">
+                F360
+              </div>
+            )}
+            <div>
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-sm font-black text-white tracking-tight">{motorista.nome}</h1>
+                <span className="px-1.5 py-0.5 bg-emerald-500/15 text-emerald-400 text-[10px] font-bold rounded border border-emerald-500/30">
+                  CNH {motorista.cnh_categoria || 'B'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5">
+                <Building2 className="w-3 h-3 text-slate-500 shrink-0" />
+                <span className="truncate max-w-[210px]">{lotacaoTexto}</span>
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={handleLogout}
+            title="Sair / Trocar de Crachá"
+            className="p-2 text-slate-400 hover:text-rose-400 rounded-xl hover:bg-slate-800 transition cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Barra de conectividade e status */}
+        <div className="mt-3 pt-2.5 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
+          <div className="flex items-center gap-2">
+            <span className="flex items-center gap-1 text-slate-400">
+              {trackerState.isOnline ? (
+                <Wifi className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <WifiOff className="w-3.5 h-3.5 text-amber-400" />
+              )}
+              <span>
+                {!trackerState.isOnline
+                  ? 'Offline'
+                  : 'Online Supabase'}
+              </span>
+            </span>
+
+            {/* Atalho Rápido para o Relógio de Diagnóstico (🩺) */}
+            <button
+              type="button"
+              onClick={() => {
+                carregarRelogioDiagnostico();
+                setModalDiagnosticosAberto(true);
+              }}
+              className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 active:scale-95 transition text-[10px] font-mono font-bold cursor-pointer"
+              title="Abrir 'Relógio' de Diagnóstico Nativo (🩺)"
+            >
+              <span>🩺</span>
+              <span>Diagnóstico</span>
+            </button>
+
+            {/* Indicador de Ambiente Nativo APK (SPP) vs Web PWA (BLE) */}
+            {Capacitor.isNativePlatform() ? (
+              <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-bold text-[10px]">
+                🤖 App Nativo - OBD2 Serial Ativo
+              </span>
+            ) : (
+              <a
+                href="/download/frotas360.apk"
+                download="frotas360.apk"
+                className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-semibold text-[10px] hover:bg-amber-500/25 transition"
+                title="Para scanners SPP (como ELM327 azul), clique para baixar o APK nativo"
+              >
+                🌐 Web PWA (BLE) • Baixar APK
+              </a>
+            )}
+
+            {(trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth') && (
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await obdBluetoothService.conectar();
+                  } catch (err: any) {
+                    if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
+                      console.warn('[OBD Bluetooth] Erro:', err);
+                    }
+                  }
+                }}
+                className={`flex items-center gap-1 px-2 py-0.5 rounded-full border transition-all cursor-pointer ${
+                  (trackerState.bluetoothConnected || obdData.status === 'conectado_bluetooth')
+                    ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30 hover:bg-rose-500/25 active:scale-95'
+                }`}
+                title={(trackerState.bluetoothConnected || obdData.status === 'conectado_bluetooth') ? 'OBD2 Conectado' : 'Clique para parear e conectar leitor OBD2'}
+              >
+                {(trackerState.bluetoothConnected || obdData.status === 'conectado_bluetooth') ? (
+                  <Bluetooth className="w-3.5 h-3.5 text-cyan-400" />
+                ) : (
+                  <BluetoothOff className="w-3.5 h-3.5 text-rose-400 animate-pulse" />
+                )}
+                <span className="font-semibold text-[10px]">
+                  {(trackerState.bluetoothConnected || obdData.status === 'conectado_bluetooth') ? 'OBD2 Ativo' : 'Toque p/ Conectar OBD2'}
+                </span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 text-[11px] font-semibold">
+            {sessaoAtiva ? (
+              <span className="text-emerald-400 flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                Turno Ativo
+              </span>
+            ) : (
+              <span className="text-slate-400 flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-slate-500" />
+                Aguardando Viatura
+              </span>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* ============================================================== */}
+      {/* CONTEÚDO PRINCIPAL (EXATAMENTE 2 ESTADOS)                      */}
+      {/* ============================================================== */}
+      <main className="p-4 flex-1 flex flex-col justify-center space-y-4 relative">
+        {/* Toast Notificação de Encerramento Automático */}
+        {toastNotificacao && (
+          <div className="fixed top-16 left-4 right-4 z-50 max-w-sm mx-auto bg-emerald-950/90 border border-emerald-500/50 text-emerald-200 text-xs font-semibold px-4 py-3 rounded-2xl shadow-2xl backdrop-blur-md flex items-center gap-2 animate-in fade-in slide-in-from-top-4 duration-300">
+            <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{toastNotificacao}</span>
+          </div>
+        )}
+
+        {/* ============================================================== */}
+        {/* ESTADO A: DISPONÍVEL (VARREDURA ZERO-TOUCH ATIVA)             */}
+        {/* ============================================================== */}
+        {!sessaoAtiva ? (
+          <div className="bg-slate-900/80 border border-slate-800 rounded-3xl p-6 text-center space-y-6 shadow-xl my-auto">
+            <div className="w-20 h-20 rounded-3xl bg-slate-800/80 border border-emerald-500/30 flex items-center justify-center mx-auto text-emerald-400 shadow-inner relative">
+              <Car className="w-10 h-10" />
+              <div className="absolute -top-1 -right-1 w-4 h-4 bg-emerald-400 rounded-full animate-ping" />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <h2 className="text-xl font-black text-white">Zero-Touch Proximidade Ativo</h2>
+              </div>
+              <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
+                Aproxime-se do veículo ou ligue a ignição. O Frotas 360 detecta o leitor OBD2 e inicia o trajeto automaticamente sem necessidade de QR Code.
+              </p>
+            </div>
+
+            {/* Radar / Status de Busca */}
+            <div className="p-3 bg-slate-950/70 border border-slate-800 rounded-2xl flex items-center justify-center gap-2 text-xs text-emerald-300 font-mono">
+              <Bluetooth className="w-4 h-4 text-emerald-400 animate-pulse" />
+              <span>Escaneando adaptadores Bluetooth pareados...</span>
+            </div>
+
+            {/* Botão de Contingência (Apenas opcional) */}
+            <div className="pt-2 border-t border-slate-800/80 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  executarAutoDetectZeroTouch(motorista?.id ? String(motorista.id) : undefined).then(match => {
+                    if (match && match.placa) {
+                      const v = veiculosDisponiveis.find(vi => vi.placa.toUpperCase() === match.placa.toUpperCase());
+                      if (v) assumirViaturaOperacional(v);
+                    }
+                  });
+                }}
+                className="w-full py-3 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2"
+              >
+                <span>🔄 Tentar Reconectar Viatura Agora</span>
+              </button>
+
+              {veiculosDisponiveis.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelecaoManualAberta(true)}
+                  className="text-[11px] text-slate-500 hover:text-slate-400 underline block mx-auto pt-1 cursor-pointer"
+                >
+                  Contingência: Selecionar veículo manualmente
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* ============================================================== */
+          /* ESTADO B: TURNO ATIVO / EM VIAGEM (VEÍCULO VINCULADO)           */
+          /* ============================================================== */
+          <div className="space-y-4 my-auto">
+            {/* Card com Placa, Modelo, Origem, Horário de Início e Telemetria */}
+            <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+                    Viatura em Operação
+                  </span>
+                  <div className="flex items-center gap-2 mt-1">
+                    {/* Placa Estilo Mercosul */}
+                    <span className="font-mono text-2xl font-black text-white bg-slate-950 px-3 py-1 rounded-xl border border-slate-700 tracking-wider">
+                      {veiculoAtivo?.placa || 'VIATURA'}
+                    </span>
+                    {(() => {
+                      const stChave = (veiculoAtivo?.status_operacional as keyof typeof STATUS_ROTULOS) || (velocidade >= 2 ? 'em_transito' : 'parado_ligado');
+                      const isParadaProlongada = (velocidade <= 2 || stChave === 'parado_ligado') && tempoParadoSegundos >= tempoLimiteParadaSegundos;
+                      const rotulo = isParadaProlongada
+                        ? {
+                            nome: `Parada Prolongada (${Math.floor(tempoParadoSegundos / 60)}m)`,
+                            cor: 'text-rose-400',
+                            bg: 'bg-rose-500/15',
+                            border: 'border-rose-500/30'
+                          }
+                        : (STATUS_ROTULOS[stChave] || STATUS_ROTULOS.em_transito);
+                      const dotBg = isParadaProlongada
+                        ? 'bg-rose-500'
+                        : (stChave === 'em_transito' ? 'bg-emerald-400' : (stChave === 'parado_ligado' ? 'bg-amber-400' : 'bg-cyan-400'));
+                      return (
+                        <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full uppercase ${rotulo.bg} ${rotulo.cor} border ${rotulo.border} flex items-center gap-1.5`}>
+                          <span className={`w-2 h-2 rounded-full ${dotBg} animate-pulse`} />
+                          <span>{rotulo.nome}</span>
+                        </span>
+                      );
+                    })()}
+                  </div>
+                </div>
+
+                <div className="text-right">
+                  <span className="text-[10px] text-slate-500 font-semibold block">Tempo em Curso</span>
+                  <span className="font-mono text-base font-black text-cyan-400">{duracaoTurno}</span>
+                </div>
+              </div>
+
+              <div className="text-xs text-slate-300 border-t border-slate-800/80 pt-3 flex items-center justify-between">
+                <span className="font-semibold">{veiculoAtivo?.marca} {veiculoAtivo?.modelo} ({veiculoAtivo?.ano})</span>
+                {(trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth') ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await obdBluetoothService.conectar();
+                      } catch (err: any) {
+                        if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
+                          console.warn('[OBD Bluetooth] Erro:', err);
+                        }
+                      }
+                    }}
+                    className={`font-mono text-[11px] px-2 py-0.5 rounded-lg border cursor-pointer transition-all ${
+                      obdData.status === 'conectado_bluetooth' || trackerState.bluetoothConnected
+                        ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30'
+                        : 'bg-rose-500/15 text-rose-300 border-rose-500/30 animate-pulse'
+                    }`}
+                  >
+                    {obdData.status === 'conectado_bluetooth' || trackerState.bluetoothConnected
+                      ? '🔵 OBD2 Conectado'
+                      : '⚡ Conectar OBD2 Bluetooth'}
+                  </button>
+                ) : (
+                  <span className="font-mono text-[11px] text-slate-400">
+                    📱 GPS do Telemóvel
+                  </span>
+                )}
+              </div>
+
+              {/* VELOCIDADE REAL DO CONDUTOR (BUILD-152) */}
+              <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex items-center justify-between shadow-lg">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-400">
+                    <Gauge className="w-6 h-6"/>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold tracking-wider text-slate-400 uppercase">Velocidade Atual</span>
+                    <div className="flex items-baseline gap-1.5">
+                      <span className="text-3xl font-black text-white font-mono">
+                        {(obdData.status === "conectado_bluetooth" || trackerState.bluetoothConnected) && obdData.velocidade > 0
+                          ? Number(obdData.velocidade)
+                          : (velocidade < 4 ? 0 : Math.round(velocidade))}
+                      </span>
+                      <span className="text-xs font-bold text-slate-400">km/h</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                    (obdData.status === "conectado_bluetooth" || trackerState.bluetoothConnected) && obdData.velocidade > 0
+                      ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                      : "bg-sky-500/10 text-sky-400 border-sky-500/30"
+                  }`}>
+                    {(obdData.status === "conectado_bluetooth" || trackerState.bluetoothConnected) && obdData.velocidade > 0 ? "ECU OBD2" : "GPS"}
+                  </span>
+                </div>
+              </div>
+
+              {/* Origem e Horário de Início */}
+              <div className="p-3 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-1.5">
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-400 font-semibold">
+                  <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>Origem Registrada:</span>
+                </div>
+                <p className="text-xs text-white font-medium pl-5 leading-snug">{origemTexto}</p>
+                <div className="text-[10px] text-slate-500 font-mono pl-5 flex items-center gap-1">
+                  <Clock className="w-3 h-3 text-slate-600" />
+                  <span>Iniciado às {new Date(sessaoAtiva.iniciado_em).toLocaleTimeString('pt-BR')}</span>
+                </div>
+              </div>
+
+              {/* Telemetria (ECU & GPS) */}
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                {/* TACÔMETRO / CONTA-GIROS DA ECU (RPM EM TEMPO REAL) */}
+                {(obdData.status === 'conectado_bluetooth' || trackerState.bluetoothConnected || trackerState.fonteDado === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd_bluetooth' || veiculoAtivo?.tipo_fonte_rastreamento === 'obd2' || Boolean((veiculoAtivo as any)?.leitor_obd_id || (veiculoAtivo as any)?.id_obd)) ? (
+                  <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-emerald-500/30 rounded-2xl p-3.5 shadow-xl relative overflow-hidden">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                        <span className={`w-2 h-2 rounded-full ${(obdData.rpm > 0 || velocidade >= 2) ? 'bg-emerald-400 animate-ping' : 'bg-slate-600'}`} />
+                        Tacômetro ECU • Giro do Motor
+                      </span>
+                      <span className="text-[9px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                        RPM LIVE
+                      </span>
+                    </div>
+
+                    {/* Cluster Analógico Integrado: Temperatura (C-H), Tacômetro (RPM x100) e Combustível (E-F) */}
+                    <div className="my-1">
+                      {(() => {
+                        const rpmLive = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                        const ignicaoReal = Boolean(rpmLive > 0 || (obdData.tensaoBateria >= 13.0) || velocidade >= 3);
+                        const motorDesligadoLocal = !ignicaoReal || rpmLive === 0;
+
+                        return (
+                          <ClusterAnalogico
+                            rpm={motorDesligadoLocal ? 0 : rpmLive}
+                            temperatura={motorDesligadoLocal ? 40 : (obdData.temperaturaMotor > 0 ? obdData.temperaturaMotor : ((obdData as any).temperatura ?? trackerState.lastPoint?.temperatura_motor ?? null))}
+                            nivelCombustivel={obdData.nivelCombustivel > 0 ? obdData.nivelCombustivel : (trackerState.lastPoint?.nivel_combustivel ?? null)}
+                            ignicaoLigada={!motorDesligadoLocal}
+                            tamanho="md"
+                          />
+                        );
+                      })()}
+                    </div>
+
+                    {/* Rodapé Interno com Velocidade e Ignição */}
+                    <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 font-medium">
+                      <span>Velocidade: <strong className="text-white font-mono">{velocidade} km/h</strong></span>
+                      {(() => {
+                        const rpmVal = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                        let statusAc = 'Desligado';
+                        let corAc = 'text-slate-500 font-mono';
+                        if (rpmVal > 900) {
+                          statusAc = '⚡ Acionado';
+                          corAc = 'text-emerald-300 font-mono';
+                        } else if (rpmVal > 0) {
+                          statusAc = 'Marcha Lenta';
+                          corAc = 'text-amber-300 font-mono';
+                        }
+                        return (
+                          <span>Acelerador: <strong className={corAc}>{statusAc}</strong></span>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                ) : (
+                  /* Velocidade Instantânea GPS Celular */
+                  <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                      <Gauge className="w-3 h-3 text-cyan-400" /> Velocidade
+                    </span>
+                    <div className="font-mono text-3xl font-black text-white mt-0.5 tracking-tight">
+                      {velocidade}
+                      <span className="text-xs font-normal text-slate-400 ml-1">km/h</span>
+                    </div>
+                    <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">
+                      {velocidade >= 2 ? '🟢 Em Movimento' : '🟡 Parado'}
+                    </span>
+                  </div>
+                )}
+
+                {/* Distância da Corrida */}
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                    <MapPin className="w-3 h-3 text-sky-400" /> Corrida Atual
+                  </span>
+                  {(() => {
+                    const distInfo = formatarDistanciaDisplay(distanciaTotal);
+                    return (
+                      <div className="flex flex-col items-center justify-center mt-0.5">
+                        <div className="flex items-baseline justify-center gap-1">
+                          <span className="font-mono text-3xl font-black text-sky-400 tracking-tight">{distInfo.valor}</span>
+                          <span className="text-xs font-semibold text-slate-400">{distInfo.unidade}</span>
+                        </div>
+                        <span className="text-[9px] text-slate-400 block mt-0.5 font-medium">
+                          Distância Percorrida
+                        </span>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Consumo */}
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-3 text-center flex flex-col justify-between">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                    <Fuel className="w-3 h-3 text-emerald-400" /> Consumo
+                  </span>
+                  <div className="font-mono text-2xl font-black text-emerald-400 mt-0.5">
+                    {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) ? (
+                      <span className="text-slate-500 text-xl font-bold">--</span>
+                    ) : (
+                      (() => {
+                        const rpmAtual = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                        const velAtual = obdData.velocidade > 0 ? obdData.velocidade : velocidade;
+                        if (velAtual >= 2 && trackerState.lastPoint?.km_l && trackerState.lastPoint.km_l > 0) {
+                          return (
+                            <>
+                              {trackerState.lastPoint.km_l}
+                              <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                            </>
+                          );
+                        }
+                        if (velAtual >= 2 && rpmAtual > 0) {
+                          const maf = obdData.maf > 0 ? obdData.maf : (2.4 + ((rpmAtual * 1.6 * 0.75 * 1.184) / 120) * (0.35 + Math.min(velAtual, 120) / 200));
+                          const lh = (maf * 3600) / (13.2 * 760);
+                          const kml = Math.min(35, Math.max(1, +(velAtual / lh).toFixed(1)));
+                          return (
+                            <>
+                              {kml}
+                              <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                            </>
+                          );
+                        }
+                        if (rpmAtual > 300) {
+                          const maf = obdData.maf > 0 ? obdData.maf : (2.0 + (rpmAtual / 800) * 0.9);
+                          const lh = +((maf * 3600) / (13.2 * 760)).toFixed(1);
+                          return (
+                            <>
+                              {lh}
+                              <span className="text-xs font-normal text-slate-400 ml-1">L/h</span>
+                            </>
+                          );
+                        }
+                        return (
+                          <>
+                            {trackerState.lastPoint?.km_l ?? '--'}
+                            <span className="text-xs font-normal text-slate-400 ml-1">km/L</span>
+                          </>
+                        );
+                      })()
+                    )}
+                  </div>
+                  {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) && (
+                    <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
+                      Requer OBD2
+                    </span>
+                  )}
+                </div>
+
+                {/* RPM */}
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center flex flex-col justify-between">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase block">Giro Motor (RPM)</span>
+                  <div className="font-mono text-lg font-bold text-white mt-0.5">
+                    {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) ? (
+                      <span className="text-slate-500 font-bold">--</span>
+                    ) : (
+                      obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm ?? 0)
+                    )}
+                  </div>
+                  {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) && (
+                    <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
+                      Requer OBD2
+                    </span>
+                  )}
+                </div>
+
+                {/* Bateria / Alternador */}
+                <div className="bg-slate-950/80 border border-slate-800/80 rounded-2xl p-2.5 text-center flex flex-col justify-between">
+                  <span className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
+                    <Battery className="w-3 h-3 text-amber-400" /> Bateria
+                  </span>
+                  <div className="font-mono text-lg font-bold text-cyan-400 mt-0.5">
+                    {(() => {
+                      if (trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) {
+                        return <span className="text-slate-500 font-bold">--</span>;
+                      }
+                      const rpmVal = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                      const tensaoLida = obdData.tensaoBateria > 0 ? obdData.tensaoBateria : (trackerState.lastPoint?.tensao_bateria || 0);
+                      
+                      // Motor desligado (RPM = 0) ou desconectado:
+                      // Reseta para 0.0 V, sinalizando visualmente que o veículo está desligado
+                      if (rpmVal === 0 || obdData.status === 'desconectado') {
+                        return '0.0 V';
+                      }
+
+                      return tensaoLida > 0 ? `${tensaoLida} V` : '--';
+                    })()}
+                  </div>
+                  {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) && (
+                    <span className="inline-block text-[9px] font-semibold text-amber-400 bg-amber-400/10 px-2 py-0.5 rounded-full mt-1 border border-amber-400/20">
+                      Requer OBD2
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* BOTÃO PRINCIPAL: ENCERRAR TURNO / LIBERAR CARRO */}
+            <button
+              id="btn-encerrar-turno"
+              onClick={() => setModalConfirmarEncerramento(true)}
+              disabled={encerrando}
+              className="w-full py-4 px-6 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-rose-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
+            >
+              <Power className="w-5 h-5" />
+              <span>{encerrando ? 'ENCERRANDO...' : '🛑 ENCERRAR TURNO / LIBERAR CARRO'}</span>
+            </button>
+          </div>
+        )}
+      </main>
+
+      {/* ============================================================== */}
+      {/* MODAL DO SCANNER DE CÂMERA (QR CODE DA VIATURA OU CRACHÁ)      */}
+      {/* ============================================================== */}
+      {cameraAberta && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 p-4 animate-fade-in">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm overflow-hidden flex flex-col shadow-2xl">
+            <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Camera className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-sm font-bold text-white">
+                  {modoScanner === 'cracha' ? 'Escanear Crachá' : 'Escanear QR Code da Viatura'}
+                </h3>
+              </div>
+              <button
+                onClick={fecharScanner}
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 flex flex-col items-center justify-center">
+              <div 
+                id="qr-reader-container" 
+                className="w-full aspect-square bg-slate-950 rounded-2xl overflow-hidden border-2 border-emerald-500/50 shadow-inner"
+              />
+              <p className="text-[11px] text-slate-400 mt-3 text-center">
+                {modoScanner === 'cracha'
+                  ? 'Aponte para o QR Code impresso no crachá do condutor'
+                  : 'Aponte para o adesivo no painel ou para-brisa do carro'}
+              </p>
+
+              {erroScanner && (
+                <div className="mt-3 p-2.5 bg-rose-500/15 border border-rose-500/30 rounded-xl text-rose-300 text-xs text-center">
+                  {erroScanner}
+                </div>
+              )}
+            </div>
+
+            <div className="p-3 border-t border-slate-800 bg-slate-950/80 flex items-center justify-between">
+              {modoScanner === 'viatura' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    fecharScanner();
+                    setSelecaoManualAberta(true);
+                  }}
+                  className="text-xs text-cyan-400 hover:underline font-semibold cursor-pointer"
+                >
+                  Selecionar manualmente
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={fecharScanner}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-xs font-bold rounded-xl text-white ml-auto cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* MODAL DE SELEÇÃO MANUAL (CONTINGÊNCIA DE CÂMERA)                */}
+      {/* ============================================================== */}
+      {selecaoManualAberta && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 animate-fade-in">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm max-h-[85vh] flex flex-col shadow-2xl">
+            <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Car className="w-4 h-4 text-cyan-400" />
+                <h3 className="text-sm font-bold text-white">Selecionar Viatura</h3>
+              </div>
+              <button
+                onClick={() => setSelecaoManualAberta(false)}
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-2.5 flex-1">
+              {veiculosDisponiveis.map(v => {
+                const isOcupado = (v.status_operacional === 'em_transito' || v.status_operacional === 'parado_ligado') && !!v.motorista_ativo_id && String(v.motorista_ativo_id) !== String(motorista?.id);
+                const condutorNome = v.motorista_ativo_nome || 'Condutor Autorizado';
+                const orgaoNome = v.departamento?.sigla || v.departamento?.nome || 'Órgão';
+                const horarioSaida = v.turno_iniciado_em ? new Date(v.turno_iniciado_em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : 'Em trânsito';
+
+                return (
+                  <div
+                    key={v.id}
+                    className={`p-3 rounded-2xl border transition-all ${
+                      isOcupado 
+                        ? 'bg-slate-950/90 border-amber-500/40' 
+                        : 'bg-slate-950 hover:bg-slate-800/80 border-slate-800 hover:border-emerald-500/50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-mono text-sm font-bold text-white flex items-center gap-2">
+                          <span>{v.placa}</span>
+                          {isOcupado ? (
+                            <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                              🔒 Em Uso
+                            </span>
+                          ) : (
+                            <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                              Disponível
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          {v.marca} {v.modelo}
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                        {v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'OBD2 BT' : 'GPS Mobile'}
+                      </span>
+                    </div>
+
+                    {/* Card de Aviso de Viatura Ocupada */}
+                    {isOcupado ? (
+                      <div className="mt-2.5 p-2.5 bg-amber-950/40 border border-amber-500/30 rounded-xl text-left space-y-1">
+                        <div className="text-[11px] font-bold text-amber-300 flex items-center gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          <span>Viatura em Uso</span>
+                        </div>
+                        <div className="text-[10px] text-slate-300">
+                          <strong className="text-white">Condutor:</strong> {condutorNome} • <span className="text-sky-300">{orgaoNome}</span>
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          <strong>Saída:</strong> {horarioSaida}
+                        </div>
+                        <p className="text-[9px] text-amber-200/80 italic pt-0.5">
+                          Aguarde a finalização da corrida pelo condutor para assumir o veículo.
+                        </p>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => assumirViaturaOperacional(v)}
+                        disabled={iniciandoTurno}
+                        className="mt-2.5 w-full py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>Assumir Viatura</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="p-3 border-t border-slate-800 text-center">
+              <button
+                type="button"
+                onClick={() => setSelecaoManualAberta(false)}
+                className="text-xs text-slate-400 hover:text-white cursor-pointer"
+              >
+                Voltar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* MODAL EXPLICATIVO: VIATURA EM USO POR OUTRO CONDUTOR            */}
+      {/* ============================================================== */}
+      {modalAvisoOcupado && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 animate-fade-in">
+          <div className="bg-slate-900 border border-amber-500/50 rounded-3xl w-full max-w-sm p-5 space-y-4 shadow-2xl text-center">
+            <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 flex items-center justify-center mx-auto shadow-inner">
+              <AlertTriangle className="w-7 h-7" />
+            </div>
+
+            <div>
+              <h3 className="text-base font-black text-white flex items-center justify-center gap-1.5">
+                <span>🔒 Viatura em Uso</span>
+              </h3>
+              <p className="font-mono text-sm font-bold text-amber-400 mt-1">
+                {modalAvisoOcupado.veiculo.placa} - {modalAvisoOcupado.veiculo.modelo}
+              </p>
+            </div>
+
+            <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-3 text-left text-xs space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Condutor Designado:</span>
+                <span className="font-bold text-white">{modalAvisoOcupado.motoristaNome}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Órgão / Secretaria:</span>
+                <span className="font-bold text-sky-400">{modalAvisoOcupado.orgao}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Horário de Saída:</span>
+                <span className="font-mono text-amber-300 font-bold">{modalAvisoOcupado.horaInicio}</span>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Esta viatura possui uma corrida em andamento. Aguarde a finalização da corrida pelo condutor para assumir o veículo.
+            </p>
+
+            <button
+              onClick={() => setModalAvisoOcupado(null)}
+              className="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs rounded-xl cursor-pointer"
+            >
+              Entendido
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* MODAL DE INSTRUÇÕES DE INSTALAÇÃO PWA STANDALONE                */}
+      {/* ============================================================== */}
+      {modalInstrucoesInstalacao && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 animate-fade-in">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-4 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mx-auto shadow-inner">
+              <Smartphone className="w-7 h-7" />
+            </div>
+
+            <div>
+              <h3 className="text-base font-black text-white">Instalar Frotas 360 Condutor</h3>
+              <p className="text-xs text-slate-400 mt-1">
+                Adicione o aplicativo ao ecrã inicial para correr em modo nativo sem a barra do navegador:
+              </p>
+            </div>
+
+            <div className="bg-slate-950 rounded-2xl p-4 border border-slate-800 space-y-3 text-xs text-left">
+              <div className="space-y-1">
+                <span className="text-emerald-400 font-bold block">No Android / Google Chrome:</span>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  Toque nos <strong>três pontinhos (⋮)</strong> no canto superior do navegador e selecione <strong>"Instalar aplicativo"</strong> ou <strong>"Adicionar à tela inicial"</strong>.
+                </p>
+              </div>
+
+              <div className="pt-2 border-t border-slate-800 space-y-1">
+                <span className="text-cyan-400 font-bold block">No iPhone / Apple Safari:</span>
+                <p className="text-slate-300 text-[11px] leading-relaxed">
+                  Toque no botão de <strong>Compartilhar (⎋)</strong> na barra inferior do Safari e escolha a opção <strong>"Adicionar à Tela de Início" (⊞)</strong>.
+                </p>
+              </div>
+            </div>
+
+            <button
+              onClick={() => setModalInstrucoesInstalacao(false)}
+              className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider rounded-xl shadow-lg transition cursor-pointer"
+            >
+              Entendido
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE CONFIRMAÇÃO DE ENCERRAMENTO (MANTER CRACHÁ OU TROCAR) */}
+      {/* ============================================================== */}
+      {modalConfirmarEncerramento && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 animate-fade-in">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm p-6 shadow-2xl space-y-5 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center mx-auto shadow-inner">
+              <Power className="w-7 h-7" />
+            </div>
+
+            <div>
+              <h3 className="text-base font-black text-white">Encerrar Turno & Liberar Carro</h3>
+              <p className="text-xs text-slate-400 mt-1">
+                A viatura <strong className="text-white font-mono">{veiculoAtivo?.placa}</strong> será marcada como disponível no CCO.
+              </p>
+            </div>
+
+            <div className="bg-slate-950 rounded-2xl p-4 border border-slate-800 space-y-3 text-xs text-left">
+              <span className="text-[11px] font-bold text-slate-300 block">Como deseja prosseguir no aparelho?</span>
+              
+              <button
+                type="button"
+                onClick={() => handleEncerrarTurno(true, false)}
+                disabled={encerrando}
+                className="w-full py-3 px-3 bg-slate-800 hover:bg-slate-750 border border-slate-700 hover:border-emerald-500/50 rounded-xl text-left transition flex items-center justify-between group cursor-pointer"
+              >
+                <div>
+                  <div className="font-bold text-white group-hover:text-emerald-400 text-xs">
+                    Manter Meu Crachá Salvo
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Libera a viatura mas mantém {motorista?.nome} conectado
+                  </div>
+                </div>
+                <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleEncerrarTurno(true, true)}
+                disabled={encerrando}
+                className="w-full py-3 px-3 bg-slate-800 hover:bg-slate-750 border border-slate-700 hover:border-rose-500/50 rounded-xl text-left transition flex items-center justify-between group cursor-pointer"
+              >
+                <div>
+                  <div className="font-bold text-white group-hover:text-rose-400 text-xs">
+                    Trocar de Condutor
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Desloga e pede novo QR Code de crachá
+                  </div>
+                </div>
+                <LogOut className="w-4 h-4 text-rose-400 shrink-0" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setModalConfirmarEncerramento(false)}
+              disabled={encerrando}
+              className="w-full py-2 text-xs font-semibold text-slate-400 hover:text-white transition"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Rodapé informativo */}
+      <footer className="p-3 text-center text-[10px] text-slate-600 border-t border-slate-900 bg-slate-950 space-y-1.5">
+        <div>Frotas 360 CCO • Painel do Condutor Nativo • Supabase Nativo</div>
+        <div className="flex items-center justify-center gap-2">
+          <span className="text-[11px] text-emerald-400 font-mono font-semibold tracking-wider">
+            Frotas 360 {getFullVersionString()}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              carregarRelogioDiagnostico();
+              setModalDiagnosticosAberto(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-amber-400 border border-slate-800 hover:border-amber-500/40 rounded text-[10px] font-mono cursor-pointer transition"
+            title="Abrir 'Relógio' de Diagnósticos (Tela, Energia e Heartbeats)"
+          >
+            <Activity className="w-3.5 h-3.5 text-amber-400" />
+            <span>🩺 Relógio de Diagnóstico</span>
+          </button>
+        </div>
+      </footer>
+
+      {/* MODAL DE DIAGNÓSTICOS DO 'RELÓGIO' NATIVO */}
+      {modalDiagnosticosAberto && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4 animate-fade-in backdrop-blur-sm">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-lg overflow-hidden flex flex-col shadow-2xl max-h-[85vh]">
+            <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950">
+              <div className="flex items-center gap-2.5">
+                <div className="p-1.5 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-400">
+                  <Activity className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-white">Relógio de Diagnóstico Nativo</h3>
+                  <p className="text-[10px] text-slate-400">Eventos de Tela, Doze Mode, WakeLock e Heartbeats (build-258)</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={carregarRelogioDiagnostico}
+                  disabled={carregandoDiagnosticos}
+                  className="p-1.5 text-slate-400 hover:text-white bg-slate-800 rounded-lg cursor-pointer"
+                  title="Atualizar"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${carregandoDiagnosticos ? 'animate-spin text-amber-400' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalDiagnosticosAberto(false)}
+                  className="p-1.5 text-slate-400 hover:text-white bg-slate-800 rounded-lg cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-2 text-xs font-mono">
+              {carregandoDiagnosticos ? (
+                <div className="p-8 text-center text-slate-400 text-xs">
+                  <div className="inline-block animate-spin rounded-full h-6 w-6 border-b-2 border-amber-400 mb-2" />
+                  <p>Lendo batimentos de diagnóstico do SQLite local...</p>
+                </div>
+              ) : listaDiagnosticos.length === 0 ? (
+                <div className="p-8 text-center text-slate-500 text-xs">
+                  <p>Nenhum batimento registrado no SQLite ainda.</p>
+                  <p className="text-[10px] mt-1 text-slate-600">Inicie uma corrida para disparar o Heartbeat nativo a cada 12 segundos.</p>
+                </div>
+              ) : (
+                listaDiagnosticos.map((rawItem: any, idx: number) => {
+                const item = (typeof rawItem === 'object' && rawItem !== null) ? rawItem : {};
+                const eventoTexto = typeof item.evento === 'string' ? item.evento : (typeof item.evento === 'object' ? JSON.stringify(item.evento) : String(item.evento || 'HEARTBEAT'));
+                const telaLigada = Boolean(item.tela_ligada);
+                const wakeLockAtivo = Boolean(item.wakelock_ativo);
+                const idleMode = Boolean(item.idle_mode);
+                const provedorGps = typeof item.provedor_ultimo_ponto === 'string' ? item.provedor_ultimo_ponto : (item.provedor_ultimo_ponto ? String(item.provedor_ultimo_ponto) : 'gps');
+                const ageS = Number(item.ultimo_ponto_age_s ?? -1);
+                const falhasWd = Number(item.contador_falhas_watchdog ?? 0);
+                const criadoEmStr = typeof item.criado_em === 'string' ? item.criado_em : '';
+                const horaFmt = criadoEmStr ? (criadoEmStr.split('T')[1]?.replace('Z', '') || criadoEmStr) : '--:--:--';
+
+                return (
+                  <div
+                    key={item.id || idx}
+                    className={`p-2.5 rounded-xl border text-[11px] space-y-1 transition ${
+                      eventoTexto === 'SCREEN_OFF'
+                        ? 'bg-purple-950/40 border-purple-800/60 text-purple-200'
+                        : eventoTexto === 'SCREEN_ON'
+                        ? 'bg-amber-950/40 border-amber-800/60 text-amber-200'
+                        : 'bg-slate-950/80 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between font-bold">
+                      <span className="flex items-center gap-1.5">
+                        <span className={`w-2 h-2 rounded-full ${telaLigada ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                        <span className="uppercase tracking-wider">{eventoTexto}</span>
+                      </span>
+                      <span className="text-[10px] text-slate-500 font-normal">{horaFmt}</span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] text-slate-400 pt-1 border-t border-slate-800/60">
+                      <div>
+                        Tela: <strong className={telaLigada ? 'text-emerald-400' : 'text-rose-400'}>{telaLigada ? 'LIGADA' : 'BLOQUEADA'}</strong>
+                      </div>
+                      <div>
+                        WakeLock: <strong className={wakeLockAtivo ? 'text-emerald-400' : 'text-rose-400'}>{wakeLockAtivo ? 'ATIVO' : 'INATIVO'}</strong>
+                      </div>
+                      <div>
+                        Idle/Doze: <strong className={idleMode ? 'text-rose-400' : 'text-slate-200'}>{idleMode ? 'DOZE ATIVO' : 'NORMAL'}</strong>
+                      </div>
+                      <div>
+                        Provedor GPS: <strong className="text-sky-300">{provedorGps}</strong>
+                      </div>
+                      <div>
+                        Último Ponto: <strong className="text-slate-200">{ageS >= 0 ? `${ageS}s atrás` : 'Sem fix'}</strong>
+                      </div>
+                      <div>
+                        Falhas Watchdog: <strong className={falhasWd > 0 ? 'text-amber-400' : 'text-emerald-400'}>{falhasWd}</strong>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+              )}
+            </div>
+
+            <div className="p-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between text-[10px] text-slate-500">
+              <span>Total registros: {listaDiagnosticos.length}</span>
+              <button
+                type="button"
+                onClick={() => setModalDiagnosticosAberto(false)}
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg cursor-pointer font-bold"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const CondutorPWA = PainelCondutorNativo;
+export default PainelCondutorNativo;

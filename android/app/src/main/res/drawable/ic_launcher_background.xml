@@ -3,25 +3,8 @@
     android:height="108dp"
     android:viewportHeight="108"
     android:viewportWidth="108">
-    <!-- Fundo Escuro Moderno -->
+    <!-- Fundo Escuro Solido #010810 -->
     <path
-        android:fillColor="#06101E"
+        android:fillColor="#010810"
         android:pathData="M0,0h108v108h-108z" />
-
-    <!-- Grade de radar sutil -->
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#1A0EA5E9"
-        android:strokeWidth="0.8"
-        android:pathData="M54,14 A40,40 0 1,0 54,94 A40,40 0 1,0 54,14" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#260EA5E9"
-        android:strokeWidth="1.0"
-        android:pathData="M54,26 A28,28 0 1,0 54,82 A28,28 0 1,0 54,26" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#3310B981"
-        android:strokeWidth="1.0"
-        android:pathData="M54,36 A18,18 0 1,0 54,72 A18,18 0 1,0 54,36" />
 </vector>

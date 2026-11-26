@@ -1,0 +1,590 @@
+import { Capacitor } from '@capacitor/core';
+import { CapacitorSQLite, SQLiteConnection, SQLiteDBConnection } from '@capacitor-community/sqlite';
+import { PontoOfflineFila } from '../types';
+
+export const SQLITE_DB_NAME = 'frotas360_local_db';
+
+export interface ISqliteStorageService {
+  isAvailable(): boolean;
+  init(): Promise<boolean>;
+  enfileirarPonto(ponto: PontoOfflineFila): Promise<void>;
+  obterPontosPendentes(limite?: number): Promise<PontoOfflineFila[]>;
+  marcarComoSincronizando(ids: (string | number)[]): Promise<void>;
+  marcarComoErro(ids: (string | number)[], erro: string): Promise<void>;
+  deletarPontosSincronizados(ids: (string | number)[]): Promise<void>;
+  contarPontosPendentes(): Promise<number>;
+  limparTodaFila(): Promise<void>;
+  salvarSessaoLocal(sessao: { id: string; veiculo_id: string | number; motorista_id: string | number; tenant_id: string | number; iniciada_em: string; odometro_inicial?: number }): Promise<void>;
+  encerrarSessaoLocal(id: string, encerrada_em?: string, odometro_final?: number): Promise<void>;
+  obterSessoesFinalizadasPendentes(): Promise<any[]>;
+  marcarSessaoSincronizada(id: string): Promise<void>;
+  obterSessaoAtivaLocal(): Promise<any | null>;
+  getConnection(): Promise<SQLiteDBConnection | null>;
+  salvarPontoOfflineSeguro(ponto: { sessaoId: string; lat: number; lng: number; timestamp?: number }): Promise<void>;
+  obterUltimosDiagnosticos(limite?: number): Promise<any[]>;
+}
+
+class SqliteStorageServiceImpl implements ISqliteStorageService {
+  private sqliteConnection: SQLiteConnection | null = null;
+  private db: SQLiteDBConnection | null = null;
+  private isNative: boolean = false;
+  private isInitialized: boolean = false;
+  private initPromise: Promise<boolean> | null = null;
+
+  constructor() {
+    this.isNative = Capacitor.isNativePlatform();
+  }
+
+  public isAvailable(): boolean {
+    return this.isNative && this.isInitialized && this.db !== null;
+  }
+
+  public async init(): Promise<boolean> {
+    if (this.initPromise) return this.initPromise;
+
+    this.initPromise = (async () => {
+      // Se não for plataforma nativa (ex: browser / web preview), mantemos desativado
+      if (!this.isNative) {
+        console.log('[SqliteStorage] Plataforma web/não-nativa detectada. SQLite nativo desativado (usando fallback).');
+        this.isInitialized = false;
+        return false;
+      }
+
+      try {
+        console.log('[SqliteStorage] Inicializando conexão SQLite nativa...');
+        this.sqliteConnection = new SQLiteConnection(CapacitorSQLite);
+
+        // Verifica consistência de conexões de forma idempotente
+        let isConn = false;
+        try {
+          const checkRes = await this.sqliteConnection.isConnection(SQLITE_DB_NAME, false);
+          isConn = !!checkRes?.result;
+        } catch (errCheck) {
+          isConn = false;
+        }
+
+        if (isConn) {
+          try {
+            this.db = await this.sqliteConnection.retrieveConnection(SQLITE_DB_NAME, false);
+          } catch (retErr) {
+            console.warn('[SqliteStorage] Falha ao recuperar conexão existente, recriando:', retErr);
+            this.db = await this.sqliteConnection.createConnection(
+              SQLITE_DB_NAME,
+              false,
+              'no-encryption',
+              1,
+              false
+            );
+          }
+        } else {
+          try {
+            this.db = await this.sqliteConnection.createConnection(
+              SQLITE_DB_NAME,
+              false,
+              'no-encryption',
+              1,
+              false
+            );
+          } catch (createErr: any) {
+            if (createErr?.message && createErr.message.includes('already exists')) {
+              console.log('[SqliteStorage] Conexão já constava no pool CapacitorSQLite, recuperando com segurança...');
+              this.db = await this.sqliteConnection.retrieveConnection(SQLITE_DB_NAME, false);
+            } else {
+              throw createErr;
+            }
+          }
+        }
+
+        // Abre apenas se ainda não estiver aberta
+        const isOpen = (await this.db.isDBOpen())?.result;
+        if (!isOpen) {
+          await this.db.open();
+        }
+
+        // Configuração de alta performance e não-bloqueio para telemetria em tempo real
+        // Executado estritamente fora de transação ativa imediatamente após o open()
+        try {
+          await this.db.execute('PRAGMA journal_mode = WAL;');
+          await this.db.execute('PRAGMA synchronous = NORMAL;');
+        } catch (pragmaErr) {
+          console.warn('[SqliteStorage] Aviso ao configurar PRAGMA WAL/synchronous:', pragmaErr);
+        }
+
+        // Criação de tabelas e índices
+        const ddl = `
+          CREATE TABLE IF NOT EXISTS telemetria_queue (
+            id TEXT PRIMARY KEY,
+            sessao_id TEXT NOT NULL,
+            veiculo_id TEXT NOT NULL,
+            tenant_id TEXT NOT NULL DEFAULT 'default',
+            latitude REAL NOT NULL,
+            longitude REAL NOT NULL,
+            velocidade REAL DEFAULT 0,
+            rpm REAL DEFAULT 0,
+            ignicao INTEGER DEFAULT 1,
+            distancia_percorrida_m REAL DEFAULT 0,
+            odometro_km REAL DEFAULT 0,
+            precisao_gps REAL DEFAULT 0,
+            tensao_bateria REAL DEFAULT 0,
+            temperatura_motor REAL DEFAULT 0,
+            rumo REAL DEFAULT 0,
+            fonte_dado TEXT DEFAULT 'obd2',
+            capturado_em TEXT NOT NULL,
+            sync_status TEXT CHECK(sync_status IN ('PENDING', 'SYNCING', 'SYNCED', 'ERROR')) DEFAULT 'PENDING',
+            tentativas INTEGER DEFAULT 0,
+            ultimo_erro TEXT,
+            criado_em TEXT DEFAULT (datetime('now'))
+          );
+
+          CREATE INDEX IF NOT EXISTS idx_telemetria_sync_status ON telemetria_queue (sync_status, capturado_em);
+          CREATE INDEX IF NOT EXISTS idx_telemetria_sessao ON telemetria_queue (sessao_id);
+
+          CREATE TABLE IF NOT EXISTS sessoes_locais (
+            id TEXT PRIMARY KEY,
+            veiculo_id TEXT NOT NULL,
+            motorista_id TEXT NOT NULL,
+            tenant_id TEXT NOT NULL,
+            iniciada_em TEXT NOT NULL,
+            encerrada_em TEXT,
+            odometro_inicial REAL DEFAULT 0,
+            odometro_final REAL,
+            status TEXT CHECK(status IN ('EM_ANDAMENTO', 'FINALIZADA')) DEFAULT 'EM_ANDAMENTO',
+            sync_status TEXT CHECK(sync_status IN ('PENDING', 'SYNCED')) DEFAULT 'PENDING'
+          );
+
+          CREATE TABLE IF NOT EXISTS pontos_trajeto (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sessao_id TEXT NOT NULL,
+            latitude REAL NOT NULL,
+            longitude REAL NOT NULL,
+            criado_em TEXT NOT NULL,
+            sincronizado INTEGER DEFAULT 0
+          );
+
+          CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sessao ON pontos_trajeto (sessao_id);
+          CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sync ON pontos_trajeto (sincronizado);
+        `;
+
+        await this.db.execute(ddl);
+
+        // Tabela opcional de diagnóstico protegida contra falha
+        try {
+          await this.db.execute(`
+            CREATE TABLE IF NOT EXISTS diagnostico_heartbeat (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              evento TEXT NOT NULL,
+              tela_ligada INTEGER NOT NULL,
+              idle_mode INTEGER NOT NULL,
+              wakelock_ativo INTEGER NOT NULL,
+              ultimo_ponto_age_s INTEGER NOT NULL,
+              provedor_ultimo_ponto TEXT NOT NULL,
+              contador_falhas_watchdog INTEGER NOT NULL,
+              sessao_id TEXT,
+              criado_em TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_diag_id ON diagnostico_heartbeat (id DESC);
+          `);
+        } catch (diagTableErr) {
+          console.warn('[SqliteStorage] Aviso ao criar tabela diagnostico_heartbeat no CapacitorSQLite:', diagTableErr);
+        }
+
+        this.isInitialized = true;
+        console.log('[SqliteStorage] SQLite nativo inicializado e tabelas estruturadas com sucesso.');
+        return true;
+      } catch (err) {
+        console.error('[SqliteStorage] Erro ao inicializar SQLite nativo:', err);
+        this.isInitialized = false;
+        return false;
+      }
+    })();
+
+    return this.initPromise;
+  }
+
+  public async enfileirarPonto(ponto: PontoOfflineFila): Promise<void> {
+    if (!this.isAvailable() || !this.db) {
+      throw new Error('SQLite nativo indisponível');
+    }
+
+    const query = `
+      INSERT OR REPLACE INTO telemetria_queue (
+        id, sessao_id, veiculo_id, tenant_id, latitude, longitude,
+        velocidade, rpm, ignicao, distancia_percorrida_m, odometro_km,
+        precisao_gps, tensao_bateria, temperatura_motor, rumo,
+        fonte_dado, capturado_em, sync_status, tentativas
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0);
+    `;
+
+    const params = [
+      String(ponto.id),
+      ponto.sessao_id || '',
+      ponto.veiculo_id || '',
+      ponto.tenant_id || 'default',
+      ponto.latitude || 0,
+      ponto.longitude || 0,
+      ponto.velocidade || 0,
+      ponto.rpm || 0,
+      ponto.ignicao ? 1 : 0,
+      ponto.distancia_percorrida_m || 0,
+      ponto.odometro_km || 0,
+      ponto.precisao_gps || ponto.precisao || 0,
+      ponto.tensao_bateria || 0,
+      ponto.temperatura_motor || 0,
+      ponto.rumo || 0,
+      ponto.fonte_dado || 'obd2',
+      ponto.capturado_em || new Date().toISOString()
+    ];
+
+    await this.db.run(query, params);
+
+    // Log estruturado de persistência local SQLite
+    try {
+      const pendentesCount = await this.contarPontosPendentes();
+      console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${ponto.sessao_id || 'sem_sessao'} | lat=${ponto.latitude} | lng=${ponto.longitude} | pendentes=${pendentesCount}`);
+    } catch {
+      console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${ponto.sessao_id || 'sem_sessao'} | lat=${ponto.latitude} | lng=${ponto.longitude}`);
+    }
+  }
+
+  public async obterPontosPendentes(limite: number = 50): Promise<PontoOfflineFila[]> {
+    if (!this.isAvailable() || !this.db) return [];
+
+    const query = `
+      SELECT id, sessao_id, veiculo_id, tenant_id, latitude, longitude,
+             velocidade, rpm, ignicao, distancia_percorrida_m, odometro_km,
+             precisao_gps, tensao_bateria, temperatura_motor, rumo,
+             fonte_dado, capturado_em, sync_status
+      FROM telemetria_queue
+      WHERE sync_status IN ('PENDING', 'ERROR')
+      ORDER BY capturado_em ASC
+      LIMIT ?;
+    `;
+
+    const res = await this.db.query(query, [limite]);
+    if (!res.values || res.values.length === 0) return [];
+
+    return res.values.map(row => ({
+      id: row.id,
+      sessao_id: row.sessao_id,
+      veiculo_id: row.veiculo_id,
+      tenant_id: row.tenant_id,
+      latitude: Number(row.latitude),
+      longitude: Number(row.longitude),
+      velocidade: Number(row.velocidade || 0),
+      rpm: Number(row.rpm || 0),
+      ignicao: Boolean(row.ignicao),
+      distancia_percorrida_m: Number(row.distancia_percorrida_m || 0),
+      odometro_km: Number(row.odometro_km || 0),
+      precisao_gps: Number(row.precisao_gps || 0),
+      tensao_bateria: Number(row.tensao_bateria || 0),
+      temperatura_motor: Number(row.temperatura_motor || 0),
+      rumo: Number(row.rumo || 0),
+      fonte_dado: (row.fonte_dado as 'celular' | 'obd_bluetooth' | 'obd2') || 'obd2',
+      capturado_em: row.capturado_em,
+      sync_status: (row.sync_status === 'PENDING' ? 'pendente' : row.sync_status === 'ERROR' ? 'erro' : 'sincronizado') as any
+    }));
+  }
+
+  public async marcarComoSincronizando(ids: (string | number)[]): Promise<void> {
+    if (!this.isAvailable() || !this.db || ids.length === 0) return;
+    const placeholders = ids.map(() => '?').join(',');
+    const query = `UPDATE telemetria_queue SET sync_status = 'SYNCING' WHERE id IN (${placeholders});`;
+    await this.db.run(query, ids.map(String));
+  }
+
+  public async marcarComoErro(ids: (string | number)[], erro: string): Promise<void> {
+    if (!this.isAvailable() || !this.db || ids.length === 0) return;
+    const placeholders = ids.map(() => '?').join(',');
+    const query = `
+      UPDATE telemetria_queue 
+      SET sync_status = 'ERROR', tentativas = tentativas + 1, ultimo_erro = ? 
+      WHERE id IN (${placeholders});
+    `;
+    await this.db.run(query, [erro, ...ids.map(String)]);
+  }
+
+  public async deletarPontosSincronizados(ids: (string | number)[]): Promise<void> {
+    if (!this.isAvailable() || !this.db || ids.length === 0) return;
+    const placeholders = ids.map(() => '?').join(',');
+    const query = `DELETE FROM telemetria_queue WHERE id IN (${placeholders});`;
+    await this.db.run(query, ids.map(String));
+  }
+
+  public async contarPontosPendentes(): Promise<number> {
+    if (!this.isAvailable() || !this.db) return 0;
+    const query = `SELECT COUNT(*) as total FROM telemetria_queue WHERE sync_status != 'SYNCED';`;
+    const res = await this.db.query(query);
+    if (res.values && res.values.length > 0) {
+      return Number(res.values[0].total || 0);
+    }
+    return 0;
+  }
+
+  public async limparTodaFila(): Promise<void> {
+    if (!this.isAvailable() || !this.db) return;
+    await this.db.execute(`DELETE FROM telemetria_queue;`);
+  }
+
+  public async salvarSessaoLocal(sessao: { id: string; veiculo_id: string | number; motorista_id: string | number; tenant_id: string | number; iniciada_em: string; odometro_inicial?: number }): Promise<void> {
+    if (!this.isAvailable() || !this.db) return;
+    const query = `
+      INSERT OR REPLACE INTO sessoes_locais (
+        id, veiculo_id, motorista_id, tenant_id, iniciada_em, odometro_inicial, status, sync_status
+      ) VALUES (?, ?, ?, ?, ?, ?, 'EM_ANDAMENTO', 'PENDING');
+    `;
+    await this.db.run(query, [
+      String(sessao.id),
+      String(sessao.veiculo_id),
+      String(sessao.motorista_id),
+      String(sessao.tenant_id),
+      sessao.iniciada_em,
+      Number(sessao.odometro_inicial || 0)
+    ]);
+  }
+
+  public async encerrarSessaoLocal(id: string, encerrada_em?: string, odometro_final?: number): Promise<void> {
+    if (!this.isAvailable() || !this.db) return;
+    const fimIso = encerrada_em || new Date().toISOString();
+    const query = `
+      UPDATE sessoes_locais 
+      SET status = 'FINALIZADA', encerrada_em = ?, odometro_final = ?, sync_status = 'PENDING'
+      WHERE id = ?;
+    `;
+    await this.db.run(query, [fimIso, odometro_final !== undefined ? Number(odometro_final) : null, String(id)]);
+  }
+
+  public async atualizarStatusSessao(id: string, status: string = 'encerrado'): Promise<void> {
+    if (!this.isAvailable() || !this.db) return;
+    const fimIso = new Date().toISOString();
+    const query = `
+      UPDATE sessoes_locais 
+      SET status = ?, encerrada_em = ?, sync_status = 'PENDING'
+      WHERE id = ?;
+    `;
+    await this.db.run(query, [status.toUpperCase(), fimIso, String(id)]);
+  }
+
+  public async obterSessoesFinalizadasPendentes(): Promise<any[]> {
+    if (!this.isAvailable() || !this.db) return [];
+    const query = `
+      SELECT id, veiculo_id, motorista_id, tenant_id, iniciada_em, encerrada_em, odometro_inicial, odometro_final
+      FROM sessoes_locais
+      WHERE status = 'FINALIZADA' AND sync_status = 'PENDING'
+      ORDER BY encerrada_em ASC;
+    `;
+    const res = await this.db.query(query);
+    return res.values || [];
+  }
+
+  public async marcarSessaoSincronizada(id: string): Promise<void> {
+    if (!this.isAvailable() || !this.db) return;
+    const query = `UPDATE sessoes_locais SET sync_status = 'SYNCED' WHERE id = ?;`;
+    await this.db.run(query, [String(id)]);
+  }
+
+  public async obterSessaoAtivaLocal(): Promise<any | null> {
+    if (!this.isAvailable() || !this.db) return null;
+    const query = `
+      SELECT id, veiculo_id, motorista_id, tenant_id, iniciada_em, odometro_inicial, status, sync_status
+      FROM sessoes_locais
+      WHERE status = 'EM_ANDAMENTO'
+      ORDER BY iniciada_em DESC
+      LIMIT 1;
+    `;
+    const res = await this.db.query(query);
+    if (res.values && res.values.length > 0) {
+      return res.values[0];
+    }
+    return null;
+  }
+
+  public async getConnection(): Promise<SQLiteDBConnection | null> {
+    if (!this.isInitialized) {
+      await this.init();
+    }
+    return this.db;
+  }
+
+  /**
+   * Salva o ponto de GPS e telemetria no SQLite local com segurança offline-first
+   */
+  public async salvarPontoOfflineSeguro(ponto: { sessaoId: string; lat: number; lng: number; timestamp?: number }): Promise<void> {
+    try {
+      const db = await this.getConnection();
+      if (!db) {
+        // Se não for ambiente nativo ou conexão ainda indisponível, não quebra o fluxo
+        return;
+      }
+
+      // Query parametrizada para evitar falhas de tipagem ou injeção
+      const query = `INSERT INTO pontos_trajeto (sessao_id, latitude, longitude, criado_em, sincronizado) VALUES (?, ?, ?, ?, 0)`;
+
+      await db.run(query, [
+        ponto.sessaoId,
+        ponto.lat,
+        ponto.lng,
+        new Date(ponto.timestamp || Date.now()).toISOString()
+      ]);
+
+      console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${ponto.sessaoId || 'sem_sessao'} | lat=${ponto.lat} | lng=${ponto.lng}`);
+    } catch (error) {
+      // Captura o erro sem quebrar a thread de rastreio em background
+      console.warn('[FROTAS 360] Aviso: Falha temporária ao gravar ponto offline no SQLite, mantendo fluxo de captura ativo:', error);
+    }
+  }
+
+  /**
+   * Obtém os últimos registros de diagnóstico gravados pelo TrackingForegroundService ou SQLite
+   */
+  public async obterUltimosDiagnosticos(limite: number = 50): Promise<any[]> {
+    // 1. Tenta via interface nativa direta do MainActivity
+    if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.getDiagnosticLogs) {
+      try {
+        const raw = (window as any).NativeForegroundService.getDiagnosticLogs(limite);
+        if (raw) {
+          const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            console.info(`[SqliteStorage] ${parsed.length} diagnósticos lidos com sucesso via NativeForegroundService.`);
+            return parsed;
+          }
+        }
+      } catch (errBridge) {
+        console.warn('[SqliteStorage] Falha ao ler diagnósticos via NativeForegroundService:', errBridge);
+      }
+    }
+
+    // 2. Consulta via CapacitorSQLite se a tabela existir
+    if (this.isAvailable() && this.db) {
+      try {
+        const res = await this.db.query(
+          'SELECT id, evento, tela_ligada, idle_mode, wakelock_ativo, ultimo_ponto_age_s, provedor_ultimo_ponto, contador_falhas_watchdog, sessao_id, criado_em FROM diagnostico_heartbeat ORDER BY id DESC LIMIT ?;',
+          [limite]
+        );
+        if (res.values && res.values.length > 0) {
+          return res.values.map(row => ({
+            id: row.id,
+            evento: row.evento,
+            tela_ligada: Number(row.tela_ligada) === 1,
+            idle_mode: Number(row.idle_mode) === 1,
+            wakelock_ativo: Number(row.wakelock_ativo) === 1,
+            ultimo_ponto_age_s: Number(row.ultimo_ponto_age_s),
+            provedor_ultimo_ponto: row.provedor_ultimo_ponto,
+            contador_falhas_watchdog: Number(row.contador_falhas_watchdog),
+            sessao_id: row.sessao_id,
+            criado_em: row.criado_em
+          }));
+        }
+      } catch (errDb) {
+        console.warn('[SqliteStorage] Falha ao consultar tabela diagnostico_heartbeat no CapacitorSQLite:', errDb);
+      }
+    }
+
+    // 3. Fallback informativo imediato caso o serviço ainda esteja no primeiro ciclo
+    return [{
+      id: 1,
+      evento: 'STANDBY_OU_INICIALIZANDO',
+      tela_ligada: typeof document !== 'undefined' && document.visibilityState === 'visible',
+      idle_mode: false,
+      wakelock_ativo: true,
+      ultimo_ponto_age_s: 0,
+      provedor_ultimo_ponto: 'gps',
+      contador_falhas_watchdog: 0,
+      sessao_id: 'aguardando_ciclo',
+      criado_em: new Date().toISOString()
+    }];
+  }
+}
+
+export const sqliteStorage = new SqliteStorageServiceImpl();
+export const sqliteService = sqliteStorage;
+
+const sqlite = new SQLiteConnection(CapacitorSQLite);
+
+/**
+ * Inicialização explícita do banco local SQLite nativo (frotas_local_db)
+ */
+export async function inicializarBancoLocal() {
+  if (!Capacitor.isNativePlatform()) {
+    return null;
+  }
+  const isConn = (await sqlite.isConnection('frotas_local_db', false)).result;
+  const db = isConn 
+    ? await sqlite.retrieveConnection('frotas_local_db', false)
+    : await sqlite.createConnection('frotas_local_db', false, 'no-encryption', 1, false);
+  await db.open();
+
+  // Criação da tabela blindada para offline-first
+  const schema = `
+    CREATE TABLE IF NOT EXISTS pontos_trajeto (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sessao_id TEXT NOT NULL,
+      latitude REAL NOT NULL,
+      longitude REAL NOT NULL,
+      criado_em TEXT NOT NULL,
+      sincronizado INTEGER DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_pontos_sync ON pontos_trajeto (sincronizado);
+  `;
+  await db.execute(schema);
+  return db;
+}
+
+/**
+ * Salva o ponto de GPS e telemetria no SQLite nativo com tratamento de exceção seguro
+ */
+export async function salvarPontoNativoSeguro(sessaoId: string, lat: number, lng: number) {
+  try {
+    if (!Capacitor.isNativePlatform()) return;
+    const isConn = (await sqlite.isConnection('frotas_local_db', false)).result;
+    const db = isConn
+      ? await sqlite.retrieveConnection('frotas_local_db', false)
+      : await inicializarBancoLocal();
+    if (!db) return;
+    const query = `INSERT INTO pontos_trajeto (sessao_id, latitude, longitude, criado_em, sincronizado) VALUES (?, ?, ?, ?, 0)`;
+    await db.run(query, [sessaoId, lat, lng, new Date().toISOString()]);
+    console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${sessaoId || 'sem_sessao'} | lat=${lat} | lng=${lng}`);
+  } catch (error) {
+    console.warn("[FROTAS 360 NATIVO] Falha temporária no SQLite local, mantendo thread ativa:", error);
+  }
+}
+
+/**
+ * Salva o ponto de GPS e telemetria no SQLite local com segurança offline-first (função exportada para uso direto)
+ */
+export async function salvarPontoOfflineSeguro(ponto: { sessaoId: string; lat: number; lng: number; timestamp?: number }): Promise<void> {
+  return sqliteStorage.salvarPontoOfflineSeguro(ponto);
+}
+
+/**
+ * Encerra a sessão por corte de ignição, marcando pontos e preparando lote de sincronização
+ */
+export async function encerrarSessaoPorIgnicao(sessaoId: string) {
+  try {
+    if (!Capacitor.isNativePlatform()) {
+      console.log("[FROTAS 360] Motor desligado (Web/Fallback). Finalizando turnos e preparando lote de sincronização.");
+      return;
+    }
+
+    const isConn = (await sqlite.isConnection('frotas_local_db', false)).result;
+    const db = isConn
+      ? await sqlite.retrieveConnection('frotas_local_db', false)
+      : await inicializarBancoLocal();
+
+    // 1. Marca todos os pontos pendentes da sessão atual
+    console.log("[FROTAS 360] Motor desligado. Finalizando turnos e preparando lote de sincronização.");
+
+    // Atualiza status da sessão local se houver conexão
+    if (db) {
+      await db.run(
+        `UPDATE pontos_trajeto SET sincronizado = 0 WHERE sessao_id = ? AND sincronizado = 0`,
+        [sessaoId]
+      );
+    }
+
+    // 2. Dispara a rotina de envio em lote (Batch Sync) para o Supabase se houver internet
+    // await sincronizarComSupabase(sessaoId);
+
+  } catch (error) {
+    console.error("[FROTAS 360] Erro ao encerrar sessão automaticamente:", error);
+  }
+}
