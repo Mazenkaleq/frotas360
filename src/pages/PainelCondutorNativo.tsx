@@ -1402,23 +1402,8 @@ export const PainelCondutorNativo: React.FC = () => {
         ? Number((distanciaTotalRef.current / litrosConsumidosHb).toFixed(1))
         : null;
 
-      gravarPontoTelemetriaSupabase({
-        sessaoId: sessaoAtiva.id,
-        veiculoId: veiculoAtivo.id,
-        tenantId: tenantIdFinal,
-        latitude: latEnvio,
-        longitude: lngEnvio,
-        velocidade: velKmH,
-        rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
-        ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
-        distanciaPercorridaM: 0,
-        odometroKm: odoAtualHb,
-        precisaoGps: 5.0,
-        tensaoBateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
-        temperaturaMotor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
-        rumo: ultimoHeadingGravadoRef.current || 0
-      }).catch(e => console.warn('[CondutorPWA] Falha no heartbeat Supabase:', e));
-
+      // A gravação em historico_posicoes é centralizada exclusivamente em bufferPontosSupabaseRef (TRACKING_BATCH).
+      // supabaseApi.enviarTelemetriaPosicao atualiza o snapshot da viatura no CCO sem criar linhas duplicadas.
       supabaseApi.enviarTelemetriaPosicao({
         veiculo_id: veiculoAtivo.id,
         tenant_id: tenantIdFinal,
@@ -1446,7 +1431,7 @@ export const PainelCondutorNativo: React.FC = () => {
           origem_consumo: conexaoObdAtivaHb ? 'obd2_ecu' : 'estimativa_gps'
         },
         status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
-        gravar_historico: isPrimeiroPonto
+        gravar_historico: false
       }).then((ok) => {
         if (ok) {
           descarregarFilaOffline();
