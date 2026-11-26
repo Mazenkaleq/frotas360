@@ -454,10 +454,10 @@ export const PainelCondutorNativo: React.FC = () => {
                 ultimaPosicaoOdometroRef.current = { lat: ultLat, lng: ultLng };
               }
 
-              // Os pontos já foram gravados no SQLite nativo e despachados pelo TrackingForegroundService (ETAPA 1).
-              // Apenas atualiza coordenadas do traçado na tela se estiver visível, sem duplicar o lote no Supabase.
-              if (document.visibilityState === 'visible') {
-                const novasCoords: [number, number][] = pontosNativos.map((p: any) => [p.lat, p.lng]);
+              // Os pontos já foram gravados no SQLite nativo e despachados pelo TrackingForegroundService.
+              // Atualiza coordenadas do traçado na tela sem duplicar lote no Supabase
+              const novasCoords: [number, number][] = pontosNativos.filter((p: any) => p.lat && p.lng).map((p: any) => [p.lat, p.lng]);
+              if (novasCoords.length > 0) {
                 setCoordenadasTrajeto(prev => [...prev, ...novasCoords]);
               }
               console.log(`[ForegroundService] ${pontosNativos.length} pontos nativos drenados com odômetro atualizado sem duplicidade.`);
@@ -862,6 +862,16 @@ export const PainelCondutorNativo: React.FC = () => {
 
     const verificarEstadoIgnicao = async () => {
       if (!sessaoAtiva || encerrandoRef.current) return;
+
+      // REGRA DE OURO DA TELA BLOQUEADA / SEGUNDO PLANO:
+      // O bloqueio de tela NUNCA deve acionar encerramento de corrida nem considerar ignição desligada.
+      // Em segundo plano (visibilityState === 'hidden'), o sistema operacional pode suspender o polling Bluetooth.
+      // Portanto, o corte de ignição exige que a tela esteja ativa ou que haja confirmação explícita do OBD2.
+      const emSegundoPlano = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      if (emSegundoPlano) {
+        contadorIgnicaoDesligada = 0;
+        return;
+      }
 
       // Estado de ignição fornecido pelo OBD2 / telemetria viva
       const telemetriaAtual = obdData;
@@ -1505,7 +1515,7 @@ export const PainelCondutorNativo: React.FC = () => {
           navigator.geolocation.getCurrentPosition(() => {}, () => {}, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
         }
 
-        // 1. Reidratação Imediata do Snapshot Consolidado no Serviço Nativo Android (ETAPA 3)
+        // 1. Reidratação Imediata do Snapshot Consolidado no Serviço Nativo Android
         if (typeof window !== 'undefined' && typeof (window as any).NativeForegroundService?.getTelemetrySnapshot === 'function') {
           try {
             const rawSnap = (window as any).NativeForegroundService.getTelemetrySnapshot();
@@ -1532,6 +1542,14 @@ export const PainelCondutorNativo: React.FC = () => {
                   distanciaTotalRef.current = distCalculada;
                   setDistanciaTotal(distCalculada);
                 }
+              }
+              if (snap && typeof snap.latitude === 'number' && typeof snap.longitude === 'number' && snap.latitude !== 0 && snap.longitude !== 0) {
+                ultimaPosicaoOdometroRef.current = { lat: snap.latitude, lng: snap.longitude };
+                ultimaPosicaoGravadaRef.current = { lat: snap.latitude, lng: snap.longitude };
+                setCoordenadasTrajeto(prev => {
+                  const jaExiste = prev.some(([lat, lng]) => Math.abs(lat - snap.latitude) < 0.0001 && Math.abs(lng - snap.longitude) < 0.0001);
+                  return jaExiste ? prev : [...prev, [snap.latitude, snap.longitude]];
+                });
               }
             }
           } catch (eSnap) {
