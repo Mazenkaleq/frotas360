@@ -1,6 +1,6 @@
 /**
  * Serviço de GPS e Rastreamento em Tempo Real
- * Rastreio contínuo por satélite mobile (watchPosition) e comunicação direta com Cloudflare D1
+ * Rastreio contínuo por satélite mobile (watchPosition) e comunicação direta com Supabase e SQLite local
  */
 
 import { supabaseApi, enviarPosicaoReal } from './supabaseApi';

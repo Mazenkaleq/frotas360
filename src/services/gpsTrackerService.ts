@@ -76,7 +76,7 @@ export function getOrCreateDeviceUuid(): string {
 /**
  * Serviço Singleton de Rastreamento GPS Mobile & Hardware Flexível
  * - Suporta Rastreamento Celular (GPS) e OBD2 Bluetooth (ELM327)
- * - Fila offline tolerante a falhas com sincronização automática com Cloudflare D1
+ * - Fila offline tolerante a falhas com sincronização automática com Supabase / SQLite local
  * - Filtros de Segurança: Descarte de oscilações (drift < 4 km/h), auto-pause inatividade (10 min)
  *   e auto-pause imediato na desconexão do Bluetooth (>5m a 8m de distância)
  */
@@ -612,7 +612,7 @@ class GpsTrackerService {
   }
 
   /**
-   * Sincronizador Automático (Auto-Sync) com Cloudflare D1
+   * Sincronizador Automático (Auto-Sync) com Supabase / SQLite local
    */
   public async sincronizarFila(): Promise<void> {
     if (this.syncInProgress || this.queue.length === 0 || (typeof navigator !== 'undefined' && !navigator.onLine)) {
@@ -635,7 +635,7 @@ class GpsTrackerService {
         await telemetriaQueue.deletarPontosSincronizados(loteIds);
       }
     } catch (err) {
-      console.warn('[GpsTrackerService] Falha ao sincronizar lote com Cloudflare D1:', err);
+      console.warn('[GpsTrackerService] Falha ao sincronizar lote com Supabase:', err);
     } finally {
       this.syncInProgress = false;
       this.notify();

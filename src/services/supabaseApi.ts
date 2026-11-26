@@ -1205,7 +1205,7 @@ export class SupabaseApiClient {
       }
     }
 
-    // Fallback D1 / local
+    // Fallback Supabase / local
     if (this.isConfigured) {
       try {
         const sql = `SELECT * FROM tenants WHERE status = 'ativo' ORDER BY criado_em ASC;`;
@@ -1243,7 +1243,7 @@ export class SupabaseApiClient {
     try {
       return await this.fetchTenants();
     } catch (e) {
-      console.warn('[D1 API] Fallback para lista em cache após falha no Supabase/Cache:', e);
+      console.warn('[SupabaseApi] Fallback para lista em cache após falha no Supabase/Cache:', e);
       return localDb.getTenantsList();
     }
   }
@@ -1698,7 +1698,7 @@ export class SupabaseApiClient {
         for (const st of statements) {
           const res = await this.executeD1Http(st.sql, st.params);
           if (!res.success) {
-            throw new Error(`Cloudflare D1: ${res.error}`);
+            throw new Error(`Supabase / Cache Local: ${res.error}`);
           }
         }
         return true;
@@ -1879,7 +1879,7 @@ export class SupabaseApiClient {
           id
         ]);
         if (!res.success) {
-          throw new Error(`Cloudflare D1: ${res.error}`);
+          throw new Error(`Supabase / Cache Local: ${res.error}`);
         }
 
         // Se houver dados de hardware do dispositivo cadastrado/atualizado OU se a modalidade for obd_bluetooth / obd2
@@ -2002,7 +2002,7 @@ export class SupabaseApiClient {
         // 2. Excluir veículo
         const res = await this.executeD1Http('DELETE FROM veiculos WHERE id = ?;', [id]);
         if (!res.success) {
-          throw new Error(`Cloudflare D1: ${res.error}`);
+          throw new Error(`Supabase / Cache Local: ${res.error}`);
         }
       }
       return true;
@@ -2302,7 +2302,7 @@ export class SupabaseApiClient {
     }
 
     if (this.isConfigured) {
-      // 1. Executa INSERT no Cloudflare D1 com os parâmetros solicitados
+      // 1. Executa INSERT no Supabase / Cache Local com os parâmetros solicitados
       const sqlPerfil = `
         INSERT INTO perfis_acesso (
           id, 
@@ -2316,7 +2316,7 @@ export class SupabaseApiClient {
       `;
       const res = await this.executeD1Http(sqlPerfil, [id, tid, nome, desc, criadoEm]);
       if (!res.success) {
-        throw new Error(res.error || 'Falha ao inserir perfil no Cloudflare D1.');
+        throw new Error(res.error || 'Falha ao inserir perfil no Supabase / Cache Local.');
       }
 
       // 2. Permissões Padrão: cria entradas zeradas na tabela perfil_permissoes_modulos
@@ -2470,11 +2470,11 @@ export class SupabaseApiClient {
 
         const res = await this.executeD1Http(sql, params);
         if (!res.success) {
-          console.error('[D1 API] Erro ao sincronizar lote de permissões no Supabase/Cache:', res.error);
-          throw new Error(`Cloudflare D1: ${res.error}`);
+          console.error('[SupabaseApi] Erro ao sincronizar lote de permissões no Supabase/Cache:', res.error);
+          throw new Error(`Supabase / Cache Local: ${res.error}`);
         }
       } catch (err: any) {
-        console.error('[D1 API] Exceção ao sincronizar batch de permissões:', err);
+        console.error('[SupabaseApi] Exceção ao sincronizar batch de permissões:', err);
         throw err;
       }
     }
@@ -2719,7 +2719,7 @@ export class SupabaseApiClient {
           motoristaData.foto_url || null
         ]);
         if (!res.success) {
-          throw new Error(`Cloudflare D1: ${res.error}`);
+          throw new Error(`Supabase / Cache Local: ${res.error}`);
         }
         return true;
       };
@@ -2862,7 +2862,7 @@ export class SupabaseApiClient {
           await this.executeD1Http(sqlSessao, [JSON.stringify({ motivo_encerramento: motivo }), String(veiculoId)]);
           await this.executeD1Http(sqlVeiculo, [String(veiculoId)]);
         } catch (err) {
-          console.warn('[SupabaseApiClient] Erro na liberação forçada admin D1:', err);
+          console.warn('[SupabaseApiClient] Erro na liberação forçada admin:', err);
         }
       }
     };
@@ -3347,7 +3347,7 @@ export class SupabaseApiClient {
           id
         ]);
         if (!res.success) {
-          throw new Error(`Cloudflare D1: ${res.error}`);
+          throw new Error(`Supabase / Cache Local: ${res.error}`);
         }
         return true;
       };
@@ -3404,7 +3404,7 @@ export class SupabaseApiClient {
       }
     }
 
-    // 2. D1 (se configurado, sem quebrar em caso de falha de credenciais)
+    // 2. Supabase (se configurado, sem quebrar em caso de falha de credenciais)
     if (this.isConfigured) {
       try {
         const sql = `DELETE FROM motoristas WHERE id = ?;`;
@@ -3519,7 +3519,7 @@ export class SupabaseApiClient {
         ativo
       ]);
       if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
+        throw new Error(`Supabase / Cache Local: ${res.error}`);
       }
     }
 
@@ -3579,7 +3579,7 @@ export class SupabaseApiClient {
 
       const res = await this.executeD1Http(sql, params);
       if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
+        throw new Error(`Supabase / Cache Local: ${res.error}`);
       }
     }
 
@@ -3600,7 +3600,7 @@ export class SupabaseApiClient {
       const sql = `DELETE FROM usuarios WHERE id = ?;`;
       const res = await this.executeD1Http(sql, [id]);
       if (!res.success) {
-        throw new Error(`Cloudflare D1: ${res.error}`);
+        throw new Error(`Supabase / Cache Local: ${res.error}`);
       }
     }
     localDb.excluirUsuario(id);
@@ -4253,14 +4253,14 @@ export class SupabaseApiClient {
           [String(veiculoId)]
         );
       } catch (err) {
-        console.warn('[D1 API] Falha ao atualizar status da viatura no encerramento:', err);
+        console.warn('[SupabaseApi] Falha ao atualizar status da viatura no encerramento:', err);
       }
     }
     return true;
   }
 
   /**
-   * Limpeza simultânea Dual-Engine (Cloudflare D1 + Supabase PostgreSQL)
+   * Limpeza simultânea Dual-Engine (Supabase / Cache Local + Supabase PostgreSQL)
    * Expurgando registros de telemetria (historico_posicoes) e corridas (sessoes_viatura)
    * mantendo a integridade cadastral de veículos, condutores e entidades.
    */
@@ -4288,7 +4288,7 @@ export class SupabaseApiClient {
       }
       const resPos = await this.executeD1Http(sqlPosicoes, paramsPosicoes);
       if (!resPos.success) {
-        throw new Error(`D1 historico_posicoes: ${resPos.error}`);
+        throw new Error(`historico_posicoes: ${resPos.error}`);
       }
 
       // 2. Deletar sessões de viatura
@@ -4303,7 +4303,7 @@ export class SupabaseApiClient {
       }
       const resSes = await this.executeD1Http(sqlSessoes, paramsSessoes);
       if (!resSes.success) {
-        throw new Error(`D1 sessoes_viatura: ${resSes.error}`);
+        throw new Error(`sessoes_viatura: ${resSes.error}`);
       }
 
       return true;
@@ -4379,12 +4379,12 @@ export class SupabaseApiClient {
   }
 
   /**
-   * Sincronização em lote de posições offline (GPS Mobile / OBD2) com Cloudflare D1
+   * Sincronização em lote de posições offline (GPS Mobile / OBD2) com Supabase / Cache Local
    */
   public async salvarLotePosicoes(pontos: PontoOfflineFila[]): Promise<boolean> {
     if (!pontos || pontos.length === 0) return true;
 
-    console.log(`[D1 API] Sincronizando ${pontos.length} posições de rastreamento com dbRouter...`);
+    console.log(`[SupabaseApi] Sincronizando ${pontos.length} posições de rastreamento com dbRouter...`);
 
     const d1Action = async (): Promise<boolean> => {
       if (!this.isConfigured) return true;
@@ -4459,7 +4459,7 @@ export class SupabaseApiClient {
         const ok = await this.batch(statements);
         return !!ok;
       } catch (err) {
-        console.warn('[D1 API] Falha no batch HTTP de posições:', err);
+        console.warn('[SupabaseApi] Falha no batch HTTP de posições:', err);
         return false;
       }
     };
@@ -4588,7 +4588,7 @@ export class SupabaseApiClient {
   }
 
   /**
-   * Envia uma coordenada GPS real diretamente para o D1 e atualiza localização do veículo
+   * Envia uma coordenada GPS real diretamente para o Supabase e atualiza localização do veículo
    */
   public async enviarPosicaoReal(dados: {
     veiculo_id: string | number;
@@ -4647,7 +4647,7 @@ export class SupabaseApiClient {
     const dispositivoId = dispositivo_id || v?.dispositivo_id || device_uuid || 'app-condutor-apk';
     const odometroKm = Number(v?.odometro_km || 0);
 
-    // 1. Grava no banco ativo via dbRouter (D1, Supabase ou Dual)
+    // 1. Grava no banco ativo via dbRouter (Supabase ou Local)
     const d1Action = async (): Promise<boolean> => {
       if (!this.isConfigured) return true;
       try {
@@ -4729,7 +4729,7 @@ export class SupabaseApiClient {
         ]);
         return !!res;
       } catch (err) {
-        console.warn('[D1 API] Erro ao gravar posição em tempo real no Supabase/Cache:', err);
+        console.warn('[SupabaseApi] Erro ao gravar posição em tempo real no Supabase/Cache:', err);
         return false;
       }
     };
@@ -4828,7 +4828,7 @@ export class SupabaseApiClient {
   }
 
   /**
-   * Envia o pacote de telemetria em tempo real para o Cloudflare D1
+   * Envia o pacote de telemetria em tempo real para o Supabase / Cache Local
    * Atualiza a tabela veiculos e insere em historico_posicoes garantindo todos os campos NOT NULL
    */
   public async enviarTelemetriaPosicao(dados: {
@@ -5024,7 +5024,7 @@ export class SupabaseApiClient {
       await this.encerrarSessaoViatura(targetSessaoId, {
         ...dadosFinais,
         veiculo_id: veiculoId
-      }).catch(err => console.warn('[D1 API] Falha na persistência dual ao encerrar sessão:', err));
+      }).catch(err => console.warn('[SupabaseApi] Falha na persistência dual ao encerrar sessão:', err));
     }
 
     const d1Encerramento = async () => {

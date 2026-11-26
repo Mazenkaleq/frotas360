@@ -355,6 +355,10 @@ export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): Pont
 // Trava contra execuções concorrentes ou sobrepostas de gravação de lote no mesmo intervalo
 let isGravandoLoteSupabaseEmProgresso = false;
 
+// Memória em tempo de execução dos últimos pontos gravados no historico_posicoes (por veiculo_id / sessao_id)
+// para blindar a inserção final contra duplicações consecutivas entre lotes diferentes
+const ultimosPontosGravadosHistoricoMap = new Map<string, { timeMs: number; lat: number; lng: number; vel: number; rpm: number; ign: boolean }>();
+
 /**
  * Gravação de Lote (Batch) de Pontos de Telemetria no Supabase a cada 30 segundos
  */
@@ -369,11 +373,44 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
   try {
     const tenantPadraoLote = getTenantAtivoConsistente();
 
-    // Deduplicação estrita de pontos em lote
+    // Deduplicação estrita interna do lote
     const pontosUnicos = deduplicarPontosLoteEstrito(pontos);
     if (pontosUnicos.length === 0) return true;
 
-    const rows = pontosUnicos.map(p => {
+    // Blindagem Final: filtra pontos que já coincidam com o último registro persistido no banco da mesma viatura/sessão
+    const pontosFiltradosFinal = pontosUnicos.filter(p => {
+      const vKey = `${p.veiculoId || ''}_${p.sessaoId || ''}`;
+      const timeMs = p.capturadoEm ? new Date(p.capturadoEm).getTime() : Date.now();
+      const lat = Number(p.latitude);
+      const lng = Number(p.longitude);
+      const vel = Number(p.velocidade || 0);
+      const rpm = Number(p.rpm || 0);
+      const ign = Boolean(p.ignicao);
+
+      const ultGravado = ultimosPontosGravadosHistoricoMap.get(vKey);
+      if (ultGravado) {
+        const diffTempo = Math.abs(timeMs - ultGravado.timeMs);
+        const diffLat = Math.abs(lat - ultGravado.lat);
+        const diffLng = Math.abs(lng - ultGravado.lng);
+
+        // Se ocorreu em menos de 1000ms na mesma coordenada (< 0.00003 graus)
+        if (diffTempo < 1000 && diffLat < 0.00003 && diffLng < 0.00003) {
+          return false;
+        }
+
+        // Se está parado/sem variação em menos de 2500ms
+        if (diffTempo < 2500 && diffLat < 0.00001 && diffLng < 0.00001 && vel === ultGravado.vel && Math.abs(rpm - ultGravado.rpm) <= 20 && ign === ultGravado.ign) {
+          return false;
+        }
+      }
+
+      ultimosPontosGravadosHistoricoMap.set(vKey, { timeMs, lat, lng, vel, rpm, ign });
+      return true;
+    });
+
+    if (pontosFiltradosFinal.length === 0) return true;
+
+    const rows = pontosFiltradosFinal.map(p => {
       const agoraIso = p.capturadoEm || new Date().toISOString();
       const tenantFinal = getTenantAtivoConsistente(p.tenantId || tenantPadraoLote);
       return {
@@ -757,7 +794,7 @@ class TelemetriaService {
 export const telemetriaService = TelemetriaService.getInstance();
 
 /**
- * Encerramento Atômico e Síncrono de Sessão no Supabase e D1 (Dual-Engine)
+ * Encerramento Atômico e Síncrono de Sessão no Supabase e SQLite Local
  * Também exportada como finalizarSessaoVeiculo para compatibilidade e robustez
  */
 export async function encerrarSessaoCompleta(
@@ -880,7 +917,7 @@ export async function encerrarSessaoCompleta(
         ultima_atualizacao: agoraIso
       });
     } catch (e) {
-      console.warn('[D1 API] Falha no encerramento atômico D1:', e);
+      console.warn('[SupabaseTelemetria] Falha no encerramento atômico:', e);
     }
   };
 
