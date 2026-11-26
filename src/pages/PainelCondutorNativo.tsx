@@ -3663,18 +3663,7 @@ export const PainelCondutorNativo: React.FC = () => {
           <span className="text-[11px] text-emerald-400 font-mono font-semibold tracking-wider">
             Frotas 360 {getFullVersionString()}
           </span>
-          <button
-            type="button"
-            onClick={() => {
-              carregarRelogioDiagnostico();
-              setModalDiagnosticosAberto(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-amber-400 border border-slate-800 hover:border-amber-500/40 rounded text-[10px] font-mono cursor-pointer transition"
-            title="Abrir 'Relógio' de Diagnósticos (Tela, Energia e Heartbeats)"
-          >
-            <Activity className="w-3.5 h-3.5 text-amber-400" />
-            <span>🩺 Relógio de Diagnóstico</span>
-          </button>
+          {/* Botão 'Relógio de Diagnóstico' oculto na visualização conforme solicitação */}
         </div>
       </footer>
 
