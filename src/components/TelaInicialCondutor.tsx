@@ -10,20 +10,18 @@ export default function TelaInicialCondutor() {
       // Recupera o ID ou Token do motorista logado no armazenamento local
       const motoristaLogadoId = localStorage.getItem('frotas_motorista_id') || 'MAZEN_NAFI';
 
-      // Aguarda 1 segundo para garantir que os serviços nativos do Capacitor subiram
-      setTimeout(async () => {
-        const resultado = await executarAutoDetectZeroTouch(motoristaLogadoId);
+      // Inicia imediatamente a varredura Zero-Touch sem delay artificial
+      const resultado = await executarAutoDetectZeroTouch(motoristaLogadoId);
 
-        if (resultado && resultado.placa) {
-          // Sucesso! Viatura identificada automaticamente por proximidade do OBD2
-          setViaturaAtiva(resultado);
-          // Pula direto para a tela de monitoramento/trajeto ativa
-          window.location.href = `/monitoramento?placa=${resultado.placa}`;
-        } else {
-          // Caso o Bluetooth demore ou não encontre, libera a tela de contingência (QR Code / Manual)
-          setCarregandoAuto(false);
-        }
-      }, 1000);
+      if (resultado && resultado.placa) {
+        // Sucesso! Viatura identificada automaticamente por proximidade do OBD2
+        setViaturaAtiva(resultado);
+        // Pula direto para a tela de monitoramento/trajeto ativa
+        window.location.href = `/monitoramento?placa=${resultado.placa}`;
+      } else {
+        // Caso o Bluetooth demore ou não encontre, libera a tela de contingência (QR Code / Manual)
+        setCarregandoAuto(false);
+      }
     }
 
     iniciarZeroTouch();

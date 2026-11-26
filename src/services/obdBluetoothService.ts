@@ -200,9 +200,9 @@ class ObdBluetoothService {
 
   /**
    * Conecta ao canal RFCOMM (prioriza connectInsecure para clones ELM327 e faz fallback para connect regular)
-   * Inclui limpeza explícita e tratamento contra 'socket closed', 'RFCOMM_CreateConnection failed' e BUSY
+   * Reduzido timeout para 5000ms para conexão ágil e início rápido
    */
-  private conectarCanalRfcomm(targetAddress: string, timeoutMs: number = 12000): Promise<void> {
+  private conectarCanalRfcomm(targetAddress: string, timeoutMs: number = 5000): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
       let finalizado = false;
@@ -345,7 +345,7 @@ class ObdBluetoothService {
       const targetAddress = target.address || target.id;
       console.log('[OBD Nativo SPP] Conectando a:', target.name, targetAddress);
 
-      await this.conectarCanalRfcomm(targetAddress, 15000);
+      await this.conectarCanalRfcomm(targetAddress, 6000);
 
       this.isConnected = true;
       this.modoConexao = 'spp';
@@ -563,7 +563,7 @@ class ObdBluetoothService {
           }
         } catch (e) {}
 
-        await this.conectarCanalRfcomm(targetAddress, 10000);
+        await this.conectarCanalRfcomm(targetAddress, 5000);
 
         this.isConnected = true;
         this.modoConexao = 'spp';
@@ -703,6 +703,8 @@ class ObdBluetoothService {
       return;
     }
 
+    // Backoff inicial ágil (1s) para resposta rápida de reconexão
+    this.reconnectBackoffMs = 1000;
     const intervaloAtual = this.reconnectBackoffMs;
     console.log(`[OBD Backoff] Agendando tentativa de reconexão em ${Math.round(intervaloAtual / 1000)}s...`);
 
@@ -711,10 +713,10 @@ class ObdBluetoothService {
       if (!this.isConnected && !this.isReconnecting) {
         const sucesso = await this.tentarReconexaoSilenciosa();
         if (sucesso) {
-          this.reconnectBackoffMs = 2000;
+          this.reconnectBackoffMs = 1000;
         } else {
-          // Incrementa backoff exponencial com teto em 30s
-          this.reconnectBackoffMs = Math.min(this.maxReconnectBackoffMs, Math.round(this.reconnectBackoffMs * 1.5));
+          // Incrementa backoff com teto de 15s (mais rápido que 30s)
+          this.reconnectBackoffMs = Math.min(15000, Math.round(this.reconnectBackoffMs * 1.5));
           this.agendarProximaReconexao();
         }
       }
@@ -983,38 +985,38 @@ class ObdBluetoothService {
             console.debug('[OBD Clean] Buffer já livre:', eDrain);
           }
         }
-        await delay(300);
+        await delay(80);
 
-        // Cold Reset ATZ com tolerância estendida (1500ms)
+        // Cold Reset ATZ com tolerância otimizada (800ms)
         console.log('[OBD Cold Reset] Enviando ATZ...');
-        const rAtz = await this.enviarComandoSerial('ATZ', 1500);
+        const rAtz = await this.enviarComandoSerial('ATZ', 800);
         console.log('[OBD ATZ]:', rAtz.trim());
-        // Aguarda estabilização interna do microcontrolador após reset a frio
-        await delay(800);
+        // Aguarda estabilização interna rápida do microcontrolador
+        await delay(150);
 
         // ATE0: Desliga Echo dos comandos
-        const rAte0 = await this.enviarComandoSerial('ATE0', 800);
+        const rAte0 = await this.enviarComandoSerial('ATE0', 400);
         console.log('[OBD ATE0]:', rAte0.trim());
 
         // ATL0: Desliga Linefeeds extras
-        const rAtl0 = await this.enviarComandoSerial('ATL0', 800);
+        const rAtl0 = await this.enviarComandoSerial('ATL0', 400);
         console.log('[OBD ATL0]:', rAtl0.trim());
 
         // ATS0: Desliga espaços nas respostas Hex
-        const rAts0 = await this.enviarComandoSerial('ATS0', 800);
+        const rAts0 = await this.enviarComandoSerial('ATS0', 400);
         console.log('[OBD ATS0]:', rAts0.trim());
 
         // ATH0: Desliga cabeçalhos extras
-        const rAth0 = await this.enviarComandoSerial('ATH0', 800);
+        const rAth0 = await this.enviarComandoSerial('ATH0', 400);
         console.log('[OBD ATH0]:', rAth0.trim());
 
         // 1. Força o protocolo CAN padrão da VW antes do loop de PIDs:
         // ATSP6 = ISO 15765-4 CAN (11 bit ID, 500 kbaud)
-        const rAtsp6 = await this.enviarComandoSerial('ATSP6', 800);
+        const rAtsp6 = await this.enviarComandoSerial('ATSP6', 500);
         console.log('[OBD ATSP6 (CAN 11bit 500k)]:', rAtsp6.trim());
 
         // Envia o comando de inicialização funcional 0100 (Supported PIDs) para abrir a comunicação com a ECU
-        const r0100 = await this.enviarComandoSerial('0100', 1800);
+        const r0100 = await this.enviarComandoSerial('0100', 1000);
         console.log('[OBD 0100 (Init CAN)]:', r0100.trim());
 
         const r0100Upper = r0100.toUpperCase();
@@ -1027,15 +1029,15 @@ class ObdBluetoothService {
           !r0100Upper.includes('41')
         ) {
           console.warn('[OBD CAN] Falha no ATSP6 ou sem resposta 41 00. Acionando fallback automático para ATSP0 (Auto)...');
-          const rAtsp0 = await this.enviarComandoSerial('ATSP0', 800);
+          const rAtsp0 = await this.enviarComandoSerial('ATSP0', 500);
           console.log('[OBD Fallback ATSP0]:', rAtsp0.trim());
 
-          const r0100Auto = await this.enviarComandoSerial('0100', 2200);
+          const r0100Auto = await this.enviarComandoSerial('0100', 1200);
           console.log('[OBD Fallback 0100]:', r0100Auto.trim());
         }
 
         // Leituras imediatas pós-conexão
-        const rBatInit = await this.enviarComandoSerial('ATRV', 800);
+        const rBatInit = await this.enviarComandoSerial('ATRV', 500);
         this.processarRespostaELM(rBatInit, 'ATRV');
 
         const rRpmInit = await this.enviarComandoSerial('010C', 1000);

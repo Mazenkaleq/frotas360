@@ -1982,12 +1982,12 @@ export const PainelCondutorNativo: React.FC = () => {
 
         let pos: GeolocationPosition;
         try {
-          // Tentativa primária: alta precisão com timeout confortável de 15 segundos
-          pos = await capturarPosicao(15000, 5000, true);
+          // Tentativa primária: alta precisão com timeout ágil de 6 segundos
+          pos = await capturarPosicao(6000, 5000, true);
         } catch (primeiroErro) {
           console.warn('[CondutorPWA] Primeira tentativa de GPS timeout/erro. Tentando fallback com cache aceitável:', primeiroErro);
           // Tentativa secundária: aceita cache recente de até 30s ou precisão padrão para não travar abertura do turno
-          pos = await capturarPosicao(10000, 30000, false);
+          pos = await capturarPosicao(4000, 30000, false);
         }
 
         lat = pos.coords.latitude;
