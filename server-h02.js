@@ -123,46 +123,55 @@ function parseH02Packet(raw) {
 // Cache local de veículos resolvidos por IMEI/ID para alto desempenho
 const veiculoCache = new Map();
 
-async function resolverVeiculoPorImei(imei) {
-  if (veiculoCache.has(imei)) {
-    return veiculoCache.get(imei);
+async function resolverVeiculoPorImei(rawId) {
+  if (!rawId) return null;
+  const imeiPuro = String(rawId).trim();
+  const imeiObd = imeiPuro.startsWith('OBD-') ? imeiPuro : `OBD-${imeiPuro}`;
+
+  const cacheKey = imeiPuro;
+  if (veiculoCache.has(cacheKey)) {
+    return veiculoCache.get(cacheKey);
   }
 
   try {
-    // 1. Busca por IMEI no campo imei ou nas propriedades do dispositivo
+    // 1. Busca na tabela veiculos pelas colunas onde o IMEI/ID do rastreador ou identificador é gravado
+    // (dispositivo_id, numero_patrimonio, patrimonio_numero, imei caso coluna direta exista)
+    const orFilterVeiculos = `dispositivo_id.eq.${imeiPuro},dispositivo_id.eq.${imeiObd},numero_patrimonio.eq.${imeiPuro},numero_patrimonio.eq.${imeiObd},patrimonio_numero.eq.${imeiPuro},patrimonio_numero.eq.${imeiObd}`;
+    
     const { data: veiculos, error } = await supabase
       .from('veiculos')
-      .select('id, tenant_id, placa, modelo, status_operacional, odometro_km')
-      .or(`imei.eq.${imei},numero_patrimonio.eq.${imei}`)
+      .select('id, tenant_id, placa, modelo, status_operacional, odometro_km, dispositivo_id')
+      .or(orFilterVeiculos)
       .limit(1);
 
     if (!error && veiculos && veiculos.length > 0) {
-      veiculoCache.set(imei, veiculos[0]);
+      veiculoCache.set(cacheKey, veiculos[0]);
       return veiculos[0];
     }
 
-    // 2. Busca na tabela dispositivos_rastreador se existir
+    // 2. Busca na tabela dispositivos_rastreador (onde CadastrarVeiculoModal e supabaseApi gravam imei e id)
+    const orFilterDisp = `imei.eq.${imeiPuro},imei.eq.${imeiObd},id.eq.${imeiPuro},id.eq.${imeiObd}`;
     const { data: disps, error: dispErr } = await supabase
       .from('dispositivos_rastreador')
-      .select('veiculo_id, tenant_id')
-      .eq('imei', imei)
+      .select('id, veiculo_id, tenant_id, imei')
+      .or(orFilterDisp)
       .limit(1);
 
     if (!dispErr && disps && disps.length > 0 && disps[0].veiculo_id) {
       const vId = disps[0].veiculo_id;
       const { data: vList } = await supabase
         .from('veiculos')
-        .select('id, tenant_id, placa, modelo, status_operacional, odometro_km')
+        .select('id, tenant_id, placa, modelo, status_operacional, odometro_km, dispositivo_id')
         .eq('id', vId)
         .limit(1);
 
       if (vList && vList.length > 0) {
-        veiculoCache.set(imei, vList[0]);
+        veiculoCache.set(cacheKey, vList[0]);
         return vList[0];
       }
     }
   } catch (err) {
-    console.error(`[H02_SERVER] Erro ao consultar veículo por IMEI ${imei}:`, err.message);
+    console.error(`[H02_SERVER] Erro ao consultar veículo por IMEI ${imeiPuro}:`, err.message);
   }
 
   return null;
