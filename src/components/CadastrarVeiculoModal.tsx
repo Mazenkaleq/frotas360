@@ -905,9 +905,9 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
             )}
           </div>
 
-          {/* BLOCO 3: Vínculo do Motorista Padrão (Oculto se Particular) */}
-          {tipoConta !== 'particular' && (
-            <div className="bg-slate-950/70 p-5 rounded-2xl border border-slate-800/80 space-y-4">
+          {/* BLOCO 3: Vínculo do Motorista Padrão (Exibido quando a viatura NÃO for compartilhada) */}
+          {!usoCompartilhado && (
+            <div className="bg-slate-950/70 p-5 rounded-2xl border border-slate-800/80 space-y-4 animate-fadeIn">
               <div className="flex items-center gap-2 pb-2 border-b border-slate-800/80 text-xs font-bold text-white uppercase tracking-wider">
                 <UserCheck className="w-4 h-4 text-emerald-400" />
                 <span>Bloco 3: Vínculo do Motorista Padrão</span>
@@ -915,14 +915,14 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
-                  Selecione o Condutor Responsável
+                  Selecione o Condutor Responsável Padrão
                 </label>
                 <select
                   value={motoristaId}
                   onChange={e => setMotoristaId(e.target.value)}
                   className="w-full px-3.5 py-2 bg-slate-900 border border-slate-700/80 rounded-xl text-xs text-white focus:outline-none focus:border-brand-primary cursor-pointer"
                 >
-                  <option value="">Nenhum condutor fixado (veículo compartilhado de patrulha)</option>
+                  <option value="">Selecione um condutor responsável...</option>
                   {motoristas.map(m => (
                     <option key={m.id} value={m.id}>
                       {m.nome} — CNH Categoria {m.cnh_categoria} (CPF: {m.cpf})
@@ -930,7 +930,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
                   ))}
                 </select>
                 <span className="text-[10px] text-slate-500 block mt-1">
-                  Você também pode cadastrar novos condutores na aba "Motoristas & Utilizadores".
+                  Como a viatura não é de uso compartilhado, as rotas e telemetria serão atribuídas a este condutor responsável. Você também pode cadastrar novos condutores na aba &quot;Motoristas &amp; Utilizadores&quot;.
                 </span>
               </div>
             </div>
