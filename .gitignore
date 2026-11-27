@@ -25,3 +25,5 @@ dist-ssr
 
 .vercel
 .env*
+
+public/download/frotas360.apk
