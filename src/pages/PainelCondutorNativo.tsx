@@ -232,6 +232,8 @@ export const PainelCondutorNativo: React.FC = () => {
   const descartePrimeiroGpsAposRetornoRef = useRef<boolean>(false);
   // Trava imediata contra pacotes residuais após corte de ignição
   const motorDesligadoCorteRef = useRef<boolean>(false);
+  // Cooldown pós-encerramento para bloquear reabertura imediata de corrida
+  const ultimoEncerramentoRef = useRef<number>(0);
 
   // Fila de buffer em memória para batch insert de alta performance no Supabase (BUILD-220)
   const bufferPontosSupabaseRef = useRef<PontoTelemetriaItem[]>([]);
@@ -811,6 +813,16 @@ export const PainelCondutorNativo: React.FC = () => {
     const tensaoAtual = Number(obdAoVivo.tensaoBateria || obdData.tensaoBateria || 0);
     const velAtual = Number(velocidade || 0);
 
+    // Cooldown pós-encerramento: bloqueia nova abertura por 20000ms (20s), exceto se houver movimento real (>= 5 km/h) ou rpmAtual > 800
+    const tempoDesdeUltimoEncerramento = Date.now() - ultimoEncerramentoRef.current;
+    if (tempoDesdeUltimoEncerramento < 20000) {
+      const movimentoReal = velAtual >= 5;
+      const aceleracaoReal = rpmAtual > 800;
+      if (!movimentoReal && !aceleracaoReal) {
+        return;
+      }
+    }
+
     // Critério Zero-Touch: RPM de motor ligado (>400), alternador carregando (>= 13.2V) ou veículo em deslocamento (> 3.5 km/h)
     const ignicaoLigada = (obdConectado && (rpmAtual > 400 || tensaoAtual >= 13.2)) || (velAtual >= 3.5);
 
@@ -935,6 +947,9 @@ export const PainelCondutorNativo: React.FC = () => {
           const veiculoSnapshot = veiculoAtivo;
 
           try {
+            // Registra timestamp do encerramento para acionar o cooldown
+            ultimoEncerramentoRef.current = Date.now();
+
             // 1. RESET IMEDIATO DA CORRIDA ATUAL NA UI (Sem travar a interface por chamadas de rede)
             setSessaoAtiva(null);
             setDistanciaTotal(0);
@@ -2228,6 +2243,9 @@ export const PainelCondutorNativo: React.FC = () => {
     const distTotalSnapshotKm = +(distanciaTotalRef.current || distanciaTotal).toFixed(2);
     const distGpsSnapshotM = Math.round(distanciaGpsMetrosRef.current || (distTotalSnapshotKm * 1000));
     const distObdSnapshotM = Math.round(obdBluetoothService.getDistanciaAcumuladaMetros() || distanciaObdMetrosRef.current || 0);
+
+    // Registra timestamp do encerramento para acionar o cooldown
+    ultimoEncerramentoRef.current = Date.now();
 
     // Regra "Dorme Tudo": Reseta imediatamente contadores visuais na interface
     setVelocidade(0);
