@@ -755,6 +755,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
                           onChange={e => {
                             setModeloHardware(e.target.value);
                             if (e.target.value.includes('Teltonika')) setProtocolo('teltonika');
+                            else if (e.target.value.includes('SinoTrack') || e.target.value.includes('ST-902L')) setProtocolo('h02');
                             else if (e.target.value.includes('Suntech')) setProtocolo('suntech');
                             else if (e.target.value.includes('Queclink')) setProtocolo('queclink');
                             else if (e.target.value.includes('Coban')) setProtocolo('h02');
@@ -763,6 +764,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
                           className="w-full px-3.5 py-2 bg-slate-900 border border-slate-700/80 rounded-xl text-xs text-white focus:outline-none focus:border-brand-primary"
                         >
                           <option value="Teltonika FMB920 4G">Teltonika FMB920 4G (Teltonika)</option>
+                          <option value="SinoTrack ST-902L (Protocolo H02)">SinoTrack ST-902L (Protocolo H02)</option>
                           <option value="Suntech ST310U LTE">Suntech ST310U LTE (Suntech)</option>
                           <option value="Coban TK303G / 4G">Coban TK303G / 4G (H02)</option>
                           <option value="Queclink GV300 OBD2">Queclink GV300 OBD2 (Queclink)</option>
