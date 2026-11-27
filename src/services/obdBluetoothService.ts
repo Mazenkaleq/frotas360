@@ -75,7 +75,7 @@ class ObdBluetoothService {
   private retryLoopInterval: any = null;
   private isReconnecting: boolean = false;
   private reconnectBackoffMs: number = 2000;
-  private maxReconnectBackoffMs: number = 30000;
+  private maxReconnectBackoffMs: number = 4000;
   private reconnectTimeoutTimer: any = null;
 
   private telemetria: ObdTelemetria = {
@@ -506,6 +506,18 @@ class ObdBluetoothService {
 
     this.isReconnecting = true;
 
+    // Timeout de segurança para nunca deixar isReconnecting preso se o adaptador estiver desligado
+    const timeoutReconexaoTimer = setTimeout(() => {
+      if (this.isReconnecting) {
+        console.warn('[OBD Reconexão] Timeout de segurança atingido. Liberando flag isReconnecting.');
+        this.isReconnecting = false;
+        if (this.telemetria.status === 'conectando') {
+          this.telemetria.status = 'desconectado';
+          this.notify();
+        }
+      }
+    }, 6000);
+
     try {
       if (this.isNativeAndroid()) {
         const isEnabled = await BluetoothSerial.isEnabled().catch(() => false);
@@ -642,14 +654,9 @@ class ObdBluetoothService {
       this.iniciarKeepAliveLoop();
       this.isReconnecting = false;
       return true;
-    } catch (errRecon) {
-      console.debug('[OBD Auto] Dispositivo fora de alcance ou rádio ocupado:', errRecon);
-      this.isConnected = false;
-      this.telemetria.conectado = false;
-      this.telemetria.status = 'desconectado';
-      this.notify();
+    } finally {
+      clearTimeout(timeoutReconexaoTimer);
       this.isReconnecting = false;
-      return false;
     }
   }
 
@@ -689,8 +696,8 @@ class ObdBluetoothService {
   }
 
   /**
-   * Mecanismo de Retry Loop com agendamento progressivo (Backoff 2s -> 4s -> 8s -> ... -> 30s)
-   * Garante autoconexão por aproximação sem sobrecarregar o rádio Bluetooth e sem loops cegos.
+   * Mecanismo de Retry Loop com agendamento progressivo curto (2000ms -> 3000ms -> 4000ms)
+   * Garante reconexão rápida ao ligar o motor sem travar quando o app fica aberto.
    */
   public agendarProximaReconexao(): void {
     if (this.reconnectTimeoutTimer) {
@@ -703,9 +710,7 @@ class ObdBluetoothService {
       return;
     }
 
-    // Backoff inicial ágil (1s) para resposta rápida de reconexão
-    this.reconnectBackoffMs = 1000;
-    const intervaloAtual = this.reconnectBackoffMs;
+    const intervaloAtual = Math.min(this.maxReconnectBackoffMs, Math.max(2000, this.reconnectBackoffMs || 2000));
     console.log(`[OBD Backoff] Agendando tentativa de reconexão em ${Math.round(intervaloAtual / 1000)}s...`);
 
     this.reconnectTimeoutTimer = setTimeout(async () => {
@@ -713,10 +718,15 @@ class ObdBluetoothService {
       if (!this.isConnected && !this.isReconnecting) {
         const sucesso = await this.tentarReconexaoSilenciosa();
         if (sucesso) {
-          this.reconnectBackoffMs = 1000;
+          // Reset imediato para 1500–2000 ms assim que o adaptador responder
+          this.reconnectBackoffMs = 2000;
         } else {
-          // Incrementa backoff com teto de 15s (mais rápido que 30s)
-          this.reconnectBackoffMs = Math.min(15000, Math.round(this.reconnectBackoffMs * 1.5));
+          // Passo curto: 2000ms -> 3000ms -> 4000ms (teto máximo 4000ms)
+          if (this.reconnectBackoffMs < 3000) {
+            this.reconnectBackoffMs = 3000;
+          } else {
+            this.reconnectBackoffMs = 4000;
+          }
           this.agendarProximaReconexao();
         }
       }
@@ -732,12 +742,12 @@ class ObdBluetoothService {
     console.log('[OBD Auto] Ativando monitor de autoconexão por proximidade...');
     this.agendarProximaReconexao();
 
-    // Verificador periódico de segurança a cada 10s caso não haja timer ativo e esteja desconectado
+    // Verificador periódico de segurança a cada 5s caso não haja timer ativo e esteja desconectado
     this.retryLoopInterval = setInterval(() => {
       if (!this.isConnected && !this.isReconnecting && !this.reconnectTimeoutTimer) {
         this.agendarProximaReconexao();
       }
-    }, 10000);
+    }, 5000);
   }
 
   public pararRetryLoopAutonomo(): void {
