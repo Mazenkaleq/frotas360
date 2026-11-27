@@ -140,7 +140,7 @@ async function resolverVeiculoPorImei(rawId) {
     
     const { data: veiculos, error } = await supabase
       .from('veiculos')
-      .select('id, tenant_id, placa, modelo, status_operacional, odometro_km, dispositivo_id')
+      .select('id, tenant_id, placa, modelo, status_operacional, odometro_km, dispositivo_id, motorista_id, motorista_padrao_id, viatura_compartilhada, uso_compartilhado')
       .or(orFilterVeiculos)
       .limit(1);
 
@@ -161,7 +161,7 @@ async function resolverVeiculoPorImei(rawId) {
       const vId = disps[0].veiculo_id;
       const { data: vList } = await supabase
         .from('veiculos')
-        .select('id, tenant_id, placa, modelo, status_operacional, odometro_km, dispositivo_id')
+        .select('id, tenant_id, placa, modelo, status_operacional, odometro_km, dispositivo_id, motorista_id, motorista_padrao_id, viatura_compartilhada, uso_compartilhado')
         .eq('id', vId)
         .limit(1);
 
@@ -212,10 +212,44 @@ const server = net.createServer((socket) => {
 
       const statusOp = parsed.velocidade >= 3.5 ? 'em_transito' : (parsed.ignicao ? 'parado_ligado' : 'desligado');
 
+      // Resolução de motorista/sessão:
+      // Se não for viatura compartilhada e possuir motorista padrão, associa ao motorista
+      const ehCompartilhada = veiculo.viatura_compartilhada === 1 ||
+                              veiculo.viatura_compartilhada === true ||
+                              veiculo.uso_compartilhado === 1 ||
+                              veiculo.uso_compartilhado === true;
+
+      let motoristaIdResolvido = null;
+      let sessaoIdResolvida = null;
+
+      if (!ehCompartilhada) {
+        motoristaIdResolvido = veiculo.motorista_id || veiculo.motorista_padrao_id || null;
+      } else {
+        // Se for compartilhada, busca sessão ativa de turno aberta para a viatura
+        try {
+          const { data: sessoesAtivas } = await supabase
+            .from('sessoes_viatura')
+            .select('id, motorista_id')
+            .eq('veiculo_id', veiculo.id)
+            .in('status_sessao', ['ativa', 'em_andamento', 'aberta'])
+            .order('iniciado_em', { ascending: false })
+            .limit(1);
+
+          if (sessoesAtivas && sessoesAtivas.length > 0) {
+            sessaoIdResolvida = sessoesAtivas[0].id;
+            motoristaIdResolvido = sessoesAtivas[0].motorista_id || null;
+          }
+        } catch (eSess) {
+          // Mantém null em caso de indisponibilidade momentânea
+        }
+      }
+
       // 1. Insere em historico_posicoes com evento_tipo OBD2_4G_TCP
       const posRow = {
         tenant_id: veiculo.tenant_id,
         veiculo_id: veiculo.id,
+        motorista_id: motoristaIdResolvido ? String(motoristaIdResolvido) : null,
+        sessao_id: sessaoIdResolvida ? String(sessaoIdResolvida) : null,
         latitude: parsed.latitude,
         longitude: parsed.longitude,
         velocidade: parsed.velocidade,

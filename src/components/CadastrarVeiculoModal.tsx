@@ -789,6 +789,24 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
                       </div>
                     </div>
 
+                    {/* Checkbox de Uso Compartilhado para OBD2 4G e Híbrido */}
+                    <label className="flex items-start gap-2.5 p-2.5 bg-slate-900/80 border border-emerald-500/20 rounded-xl cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={usoCompartilhado}
+                        onChange={e => setUsoCompartilhado(e.target.checked)}
+                        className="mt-0.5 rounded border-emerald-400 text-emerald-500 focus:ring-0"
+                      />
+                      <div>
+                        <span className="text-xs font-bold text-white block">
+                          Viatura de Uso Compartilhado (Rotas vinculadas à placa / escala)
+                        </span>
+                        <span className="text-[11px] text-slate-400 block mt-0.5">
+                          Se desmarcada, as rotas transmitidas pelo hardware 4G serão atribuídas automaticamente ao <strong>Condutor Responsável Padrão</strong> (definido no Bloco 3). Se marcada, as rotas ficam vinculadas à placa e podem ser assumidas por escala ou check-in.
+                        </span>
+                      </div>
+                    </label>
+
                     {/* Vínculo de Celular Contingência se Modo Híbrido */}
                     {tipoFonte === 'hibrido' && (
                       <div className="p-3 bg-emerald-950/30 border border-emerald-500/30 rounded-xl space-y-2">
