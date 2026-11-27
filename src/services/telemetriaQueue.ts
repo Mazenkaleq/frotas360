@@ -96,7 +96,7 @@ export class TelemetriaQueueService {
    * Adiciona um ou mais pontos à fila local (SQLite se disponível, ou IndexedDB como fallback)
    * Aplica pré-filtro para descartar leituras idênticas redundantes no mesmo segundo (< 1000ms)
    */
-  private ultimoPontoEnfileirado: { timeMs: number; lat: number; lng: number; vel: number; rpm: number; sessaoId?: string } | null = null;
+  private ultimoPontoEnfileirado: { timeMs: number; lat: number; lng: number; vel: number; rpm: number; sessaoId?: string; odoKm?: number | null; distM?: number | null } | null = null;
 
   public async enfileirarPonto(ponto: PontoOfflineFila): Promise<void> {
     const timeMs = ponto.capturado_em ? new Date(ponto.capturado_em).getTime() : Date.now();
@@ -105,20 +105,36 @@ export class TelemetriaQueueService {
     const vel = Number(ponto.velocidade || 0);
     const rpm = Number(ponto.rpm || 0);
     const sessaoStr = String(ponto.sessao_id || '');
+    const odoKm = ponto.odometro_km !== undefined && ponto.odometro_km !== null ? Number(ponto.odometro_km) : null;
+    const distM = ponto.distancia_percorrida_m !== undefined && ponto.distancia_percorrida_m !== null ? Number(ponto.distancia_percorrida_m) : null;
 
-    // Descarte prévio de ponto idêntico no mesmo segundo e mesma coordenada
+    // Descarte prévio de ponto idêntico no mesmo segundo e mesma coordenada (< 500ms ou leitura redundante)
     if (this.ultimoPontoEnfileirado) {
       const diffTempo = Math.abs(timeMs - this.ultimoPontoEnfileirado.timeMs);
       const diffLat = Math.abs(lat - this.ultimoPontoEnfileirado.lat);
       const diffLng = Math.abs(lng - this.ultimoPontoEnfileirado.lng);
       const mesmaSessao = String(this.ultimoPontoEnfileirado.sessaoId || '') === sessaoStr;
 
-      if (mesmaSessao && diffTempo < 1000 && diffLat < 0.00003 && diffLng < 0.00003 && Math.abs(vel - this.ultimoPontoEnfileirado.vel) <= 1 && Math.abs(rpm - this.ultimoPontoEnfileirado.rpm) <= 20) {
-        return;
+      if (mesmaSessao && diffLat < 0.00003 && diffLng < 0.00003) {
+        // Janela estrita < 500 ms na mesma coordenada
+        if (diffTempo < 500 || diffTempo === 0) {
+          const pontoEhConsolidado = (odoKm !== null && odoKm > 0) || (distM !== null && distM > 0);
+          const anteriorEhZerado = (this.ultimoPontoEnfileirado.odoKm === null || this.ultimoPontoEnfileirado.odoKm === undefined) &&
+                                  (this.ultimoPontoEnfileirado.distM === null || this.ultimoPontoEnfileirado.distM === 0);
+          // Se o novo ponto não for mais rico que o anterior já enfileirado, descarta a duplicata
+          if (!pontoEhConsolidado && !anteriorEhZerado) {
+            return;
+          }
+        }
+
+        // Janela < 1000 ms com velocidades/RPM equivalentes
+        if (diffTempo < 1000 && Math.abs(vel - this.ultimoPontoEnfileirado.vel) <= 1 && Math.abs(rpm - this.ultimoPontoEnfileirado.rpm) <= 20) {
+          return;
+        }
       }
     }
 
-    this.ultimoPontoEnfileirado = { timeMs, lat, lng, vel, rpm, sessaoId: sessaoStr };
+    this.ultimoPontoEnfileirado = { timeMs, lat, lng, vel, rpm, sessaoId: sessaoStr, odoKm, distM };
 
     const pontoComStatus: PontoOfflineFila = {
       ...ponto,

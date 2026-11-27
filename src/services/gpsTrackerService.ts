@@ -496,6 +496,18 @@ class GpsTrackerService {
       ignicao: ignicaoReal === 1
     }) : null;
 
+    // Filtro Anti-Duplicidade imediato: se for a mesma sessão e capturado em < 500ms na mesma coordenada
+    if (this.lastPoint && String(this.lastPoint.sessao_id || '') === String(this.sessaoId || '')) {
+      const ultTimeMs = this.lastPoint.capturado_em ? new Date(this.lastPoint.capturado_em).getTime() : 0;
+      const curTimeMs = new Date(capturadoEmIso).getTime();
+      const diffT = Math.abs(curTimeMs - ultTimeMs);
+      const diffLa = Math.abs(pos.coords.latitude - Number(this.lastPoint.latitude));
+      const diffLo = Math.abs(pos.coords.longitude - Number(this.lastPoint.longitude));
+      if ((diffT < 500 || diffT === 0) && diffLa < 0.00003 && diffLo < 0.00003) {
+        return;
+      }
+    }
+
     const ponto: PontoOfflineFila = {
       id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
       veiculo_id: this.veiculoId,

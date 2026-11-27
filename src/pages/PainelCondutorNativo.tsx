@@ -242,7 +242,12 @@ export const PainelCondutorNativo: React.FC = () => {
   const descarregarBufferSupabase = async () => {
     if (isEnviandoBatchSupabaseRef.current || bufferPontosSupabaseRef.current.length === 0) return;
     isEnviandoBatchSupabaseRef.current = true;
-    const loteParaEnviar = [...bufferPontosSupabaseRef.current];
+    // Ordenação cronológica estrita antes de descarregar
+    const loteParaEnviar = [...bufferPontosSupabaseRef.current].sort((a, b) => {
+      const tA = a.capturadoEm ? new Date(a.capturadoEm).getTime() : 0;
+      const tB = b.capturadoEm ? new Date(b.capturadoEm).getTime() : 0;
+      return tA - tB;
+    });
     bufferPontosSupabaseRef.current = [];
     try {
       await gravarLoteTelemetriaSupabase(loteParaEnviar);
