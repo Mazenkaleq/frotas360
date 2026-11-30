@@ -20,6 +20,7 @@ import { usePermission } from './hooks/usePermission';
 import { ModuloChave } from './types';
 import { Login } from './pages/Login';
 import { PainelCondutorNativo } from './pages/PainelCondutorNativo';
+import { AgenteOBD4G } from './pages/AgenteOBD4G';
 import { obdBluetoothService } from './services/obdBluetoothService';
 
 export function useSilentAutoUpdate() {
@@ -195,6 +196,11 @@ const AppContent: React.FC = () => {
         return <Dashboard />;
     }
   };
+
+  // ROTA /agente-obd4g: Suporte e Check-in para rastreadores OBD2 4G (SinoTrack ST-902L)
+  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/agente-obd4g')) {
+    return <AgenteOBD4G />;
+  }
 
   // Rota direta do Condutor (Acesso via Token/Crachá)
   if (typeof window !== 'undefined' && (window.location.pathname.startsWith('/condutor') || window.location.pathname.startsWith('/motorista'))) {

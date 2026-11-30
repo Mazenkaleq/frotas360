@@ -29,6 +29,7 @@ import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 import { Motorista, Usuario, UnidadeDepartamento } from '../types';
 import { CadastrarUsuarioModal } from '../components/CadastrarUsuarioModal';
 import { QRCodeMotoristaModal } from '../components/QRCodeMotoristaModal';
+import { QRCodeOBD4GModal } from '../components/QRCodeOBD4GModal';
 import { compressImage } from '../utils/imageCompressor';
 import { safeSplit } from '../services/routeMatchingService';
 
@@ -56,6 +57,7 @@ export const Pessoas: React.FC = () => {
   const [motEditando, setMotEditando] = useState<Motorista | null>(null);
   const [motExcluindo, setMotExcluindo] = useState<Motorista | null>(null);
   const [motQrCode, setMotQrCode] = useState<Motorista | null>(null);
+  const [motQrCodeOBD4G, setMotQrCodeOBD4G] = useState<Motorista | null>(null);
 
   // Modal de Usuário
   const [modalUsuarioAberto, setModalUsuarioAberto] = useState(false);
@@ -539,35 +541,47 @@ export const Pessoas: React.FC = () => {
                     </div>
 
                     {/* AÇÕES DE QR CODE, EDITAR E EXCLUIR */}
-                    <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-800/80">
+                    <div className="flex flex-col gap-2 pt-3 border-t border-slate-800/80">
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          onClick={() => setMotQrCode(m)}
+                          title="Ver / Imprimir QR Code de Acesso"
+                          className="flex items-center gap-1.5 px-2.5 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 hover:text-emerald-300 text-xs font-semibold rounded-lg border border-emerald-500/30 transition-colors cursor-pointer"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          <span>QR Code de Acesso</span>
+                        </button>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => abrirModalEditarMotorista(m)}
+                            title="Editar Motorista"
+                            className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold rounded-lg border border-slate-700 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Editar</span>
+                          </button>
+
+                          <button
+                            onClick={() => setMotExcluindo(m)}
+                            title="Excluir Motorista"
+                            className="flex items-center gap-1 px-2.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 text-xs font-semibold rounded-lg border border-rose-500/20 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Excluir</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Botão QR Code OBD2 4G logo abaixo de QR Code de Acesso */}
                       <button
-                        onClick={() => setMotQrCode(m)}
-                        title="Ver / Imprimir QR Code de Acesso"
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 hover:text-emerald-300 text-xs font-semibold rounded-lg border border-emerald-500/30 transition-colors cursor-pointer"
+                        onClick={() => setMotQrCodeOBD4G(m)}
+                        title="Vincular ou Assumir Viatura com Rastreador OBD2 4G (SinoTrack ST-902L)"
+                        className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 hover:text-sky-300 text-xs font-semibold rounded-lg border border-sky-500/30 transition-colors cursor-pointer"
                       >
                         <QrCode className="w-3.5 h-3.5" />
-                        <span>QR Code de Acesso</span>
+                        <span>QR Code OBD2 4G</span>
                       </button>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => abrirModalEditarMotorista(m)}
-                          title="Editar Motorista"
-                          className="flex items-center gap-1 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold rounded-lg border border-slate-700 transition-colors cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                          <span>Editar</span>
-                        </button>
-
-                        <button
-                          onClick={() => setMotExcluindo(m)}
-                          title="Excluir Motorista"
-                          className="flex items-center gap-1 px-2.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 text-xs font-semibold rounded-lg border border-rose-500/20 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Excluir</span>
-                        </button>
-                      </div>
                     </div>
                   </div>
                 );
@@ -1099,6 +1113,13 @@ export const Pessoas: React.FC = () => {
         isOpen={Boolean(motQrCode)}
         onClose={() => setMotQrCode(null)}
         motorista={motQrCode}
+      />
+
+      {/* Modal de Exibição e Acesso do QR Code OBD2 4G (SinoTrack ST-902L) */}
+      <QRCodeOBD4GModal
+        isOpen={Boolean(motQrCodeOBD4G)}
+        onClose={() => setMotQrCodeOBD4G(null)}
+        motorista={motQrCodeOBD4G}
       />
     </div>
   );
