@@ -1155,20 +1155,33 @@ const HistoricoRotas: React.FC = () => {
       let pontosValidos: HistoricoPosicao[] = [];
 
       if (isSupabaseConfigured && supabase) {
+        // Intervalo estrito por capturado_em com fuso horario -04:00 (inicio 00:00:00.000 e fim 23:59:59.999)
+        const isoInicio = `${dataInicio}T00:00:00.000-04:00`;
+        const isoFim = `${dataFim}T23:59:59.999-04:00`;
+
         // Paginação automática sem limite de 1000 pontos para viagens longas (100% dos pontos)
         const posicoes = await buscarTodosPontosPaginadosSupabase(client => {
           let q = client
             .from('historico_posicoes')
             .select('*')
-            .gte('capturado_em', `${dataInicio}T00:00:00Z`)
-            .lte('capturado_em', `${dataFim}T23:59:59Z`)
+            .gte('capturado_em', isoInicio)
+            .lte('capturado_em', isoFim)
             .order('capturado_em', { ascending: true });
+
+          if (targetTid) {
+            q = q.eq('tenant_id', String(targetTid));
+          }
 
           if (sFiltroId && sFiltroId !== 'todas' && !String(sFiltroId).startsWith('trecho_')) {
             q = q.eq('sessao_id', sFiltroId);
           } else if (vid && vid !== 'todos') {
             q = q.eq('veiculo_id', vid);
           }
+
+          if (motoristaFiltroId && motoristaFiltroId !== 'todos') {
+            q = q.eq('motorista_id', motoristaFiltroId);
+          }
+
           return q;
         }, 1000);
 
@@ -1272,12 +1285,19 @@ const HistoricoRotas: React.FC = () => {
   const carregarSessoes = async (vid: string): Promise<RelatorioSessao[]> => {
     try {
       if (isSupabaseConfigured && supabase) {
+        const isoInicio = `${dataInicio}T00:00:00.000-04:00`;
+        const isoFim = `${dataFim}T23:59:59.999-04:00`;
+
         let querySessoes = supabase
           .from('sessoes_viatura')
           .select('*, veiculos(placa, marca, modelo, ano, chassi, foto_url), motoristas(nome, cpf, foto_url)')
-          .gte('iniciado_em', `${dataInicio}T00:00:00Z`)
-          .lte('iniciado_em', `${dataFim}T23:59:59Z`)
+          .gte('iniciado_em', isoInicio)
+          .lte('iniciado_em', isoFim)
           .order('iniciado_em', { ascending: false });
+
+        if (targetTid) {
+          querySessoes = querySessoes.eq('tenant_id', String(targetTid));
+        }
 
         if (vid && vid !== 'todos') {
           querySessoes = querySessoes.eq('veiculo_id', vid);
@@ -1337,13 +1357,22 @@ const HistoricoRotas: React.FC = () => {
     }
   };
 
+  // Sempre que os filtros de contexto mudarem (datas, veículo, motorista ou tenant),
+  // reseta a seleção de corrida anterior, limpa dados transitórios e recarrega exclusivamente o novo período
   useEffect(() => {
     setSessaoSelecionadaId('todas');
+    setHistoricoSessaoId('');
+    setHistorico([]);
     setSessoes([]);
+    setPontoIdx(0);
+    setReproduzindo(false);
+
     if (veiculoId) {
       carregarSessoes(veiculoId).then(sessoesCarregadas => {
         carregarHistorico(veiculoId, 'todas', sessoesCarregadas);
       });
+    } else {
+      setCarregando(false);
     }
   }, [veiculoId, targetTid, dataInicio, dataFim, motoristaFiltroId]);
 
@@ -2359,7 +2388,12 @@ const HistoricoRotas: React.FC = () => {
           {/* Botões de Ação Rápida no Topo */}
           <div className="flex items-center gap-2">
             <button
-              onClick={() => { carregarSessoes(veiculoId); carregarHistorico(); }}
+              onClick={() => {
+                setSessaoSelecionadaId('todas');
+                setHistoricoSessaoId('');
+                carregarSessoes(veiculoId);
+                carregarHistorico(veiculoId, 'todas');
+              }}
               disabled={carregando}
               className="p-2.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 hover:text-white rounded-xl border border-slate-700 transition-all cursor-pointer"
               title="Atualizar dados do Supabase"
@@ -2439,6 +2473,8 @@ const HistoricoRotas: React.FC = () => {
                 onChange={e => {
                   setDataInicio(e.target.value);
                   setFiltroRapido('custom');
+                  setSessaoSelecionadaId('todas');
+                  setHistoricoSessaoId('');
                 }}
                 className="w-1/2 bg-slate-950 text-white text-[11px] font-bold px-2 py-2.5 rounded-xl border border-slate-800 focus:border-amber-500 focus:outline-none cursor-pointer"
                 title="Data Inicial"
@@ -2450,6 +2486,8 @@ const HistoricoRotas: React.FC = () => {
                 onChange={e => {
                   setDataFim(e.target.value);
                   setFiltroRapido('custom');
+                  setSessaoSelecionadaId('todas');
+                  setHistoricoSessaoId('');
                 }}
                 className="w-1/2 bg-slate-950 text-white text-[11px] font-bold px-2 py-2.5 rounded-xl border border-slate-800 focus:border-amber-500 focus:outline-none cursor-pointer"
                 title="Data Final"
