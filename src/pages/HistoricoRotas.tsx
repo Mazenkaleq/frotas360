@@ -120,8 +120,9 @@ function parseTs(raw?: any): number {
 const chaveCoord = (lat: number, lng: number) => `${lat.toFixed(4)},${lng.toFixed(4)}`;
 
 /**
- * Deduplica pontos duplicados (ex.: TRACKING_BATCH no mesmo segundo e coordenada)
- * priorizando o registro com odometro_km não nulo ou maior precisão/distância válida.
+ * Deduplica e ordena pontos do histórico estritamente por capturado_em ascendente.
+ * Elimina duplicatas de batch (mesmo segundo e coordenada), descarta timestamps repetidos/regressivos
+ * e filtra oscilações de parada e saltos irreais (> 180 km/h) para evitar zigue-zague ponto-a-ponto.
  */
 export function deduplicarPontosHistorico(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
   if (!Array.isArray(pontos) || pontos.length <= 1) return pontos || [];
@@ -144,7 +145,7 @@ export function deduplicarPontosHistorico(pontos: HistoricoPosicao[]): Historico
       continue;
     }
 
-    // Critério de prioridade: registro com odômetro não nulo / maior que zero
+    // Critério de prioridade: registro com odômetro válido / maior que zero
     const odoExistente = Number(existente.odometro || 0);
     const odoNovo = Number(p.odometro || 0);
 
@@ -163,11 +164,53 @@ export function deduplicarPontosHistorico(pontos: HistoricoPosicao[]): Historico
     }
   }
 
-  return Array.from(mapa.values()).sort((a, b) => {
+  // Ordena estritamente por capturado_em ascendente (nunca por ID)
+  const ordenados = Array.from(mapa.values()).sort((a, b) => {
     const tA = parseTs(a.capturado_em || a.data_hora_gps || a.data_hora || (a as any).data_hora_servidor) || 0;
     const tB = parseTs(b.capturado_em || b.data_hora_gps || b.data_hora || (b as any).data_hora_servidor) || 0;
     return tA - tB;
   });
+
+  // Filtro anti-zigue-zague: descarta timestamps regressivos, oscilações estacionárias e saltos irreais (> 180 km/h)
+  const filtrados: HistoricoPosicao[] = [];
+  let ultTs = -1;
+  let ultValido: HistoricoPosicao | null = null;
+
+  for (const p of ordenados) {
+    const ts = parseTs(p.capturado_em || p.data_hora_gps || p.data_hora || (p as any).data_hora_servidor);
+    if (isNaN(ts)) continue;
+
+    // Descarta timestamps regressivos ou repetidos
+    if (ts <= ultTs) continue;
+
+    if (ultValido) {
+      const lat1 = Number(ultValido.latitude);
+      const lng1 = Number(ultValido.longitude);
+      const lat2 = Number(p.latitude);
+      const lng2 = Number(p.longitude);
+
+      if (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2)) {
+        const dMetros = calcularDistanciaMetros(lat1, lng1, lat2, lng2);
+        const dtSeg = (ts - ultTs) / 1000;
+
+        // Se o salto temporal for de até 120s e a velocidade implícita exceder 180 km/h (50 m/s), descarta ruído/intercalação de lote
+        if (dtSeg > 0 && dtSeg <= 120 && (dMetros / dtSeg) > 50) {
+          continue;
+        }
+
+        // Se a distância for idêntica/oscilação mínima em veículo parado (< 1.5m), ignora ponto repetido
+        if (dMetros < 1.5 && (Number(p.velocidade) || 0) < 2.0 && (Number(ultValido.velocidade) || 0) < 2.0) {
+          continue;
+        }
+      }
+    }
+
+    filtrados.push(p);
+    ultTs = ts;
+    ultValido = p;
+  }
+
+  return filtrados;
 }
 
 function fmtDuracao(min: number): string {
@@ -1676,21 +1719,70 @@ const HistoricoRotas: React.FC = () => {
       };
     }
 
-    // 1. Distância total acumulada direta (Haversine seguro)
+    // 1. Distância total acumulada direta com filtro anti-zigue-zague e validação por odômetro
     let distMetros = 0;
     let vMax = 0;
-    for (let i = 0; i < historico.length - 1; i++) {
-      const lat1 = Number(historico[i]?.latitude);
-      const lng1 = Number(historico[i]?.longitude);
-      const lat2 = Number(historico[i + 1]?.latitude);
-      const lng2 = Number(historico[i + 1]?.longitude);
+    const odometrosValidos: number[] = [];
+
+    for (let i = 0; i < historico.length; i++) {
+      const odo = Number(historico[i]?.odometro);
+      if (!isNaN(odo) && odo > 0) {
+        odometrosValidos.push(odo);
+      }
       const vel = Number(historico[i]?.velocidade) || 0;
       if (vel > vMax && vel <= 190) vMax = vel;
+    }
+
+    for (let i = 0; i < historico.length - 1; i++) {
+      const p1 = historico[i];
+      const p2 = historico[i + 1];
+
+      // Se mudou de sessão, não contabiliza distância de salto
+      if (p1?.sessao_id && p2?.sessao_id && String(p1.sessao_id) !== String(p2.sessao_id)) {
+        continue;
+      }
+
+      const lat1 = Number(p1?.latitude);
+      const lng1 = Number(p1?.longitude);
+      const lat2 = Number(p2?.latitude);
+      const lng2 = Number(p2?.longitude);
+
       if (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2)) {
-        distMetros += calcularDistanciaMetros(lat1, lng1, lat2, lng2);
+        const d = calcularDistanciaMetros(lat1, lng1, lat2, lng2);
+        const t1 = parseTs(p1?.data_hora_gps || p1?.data_hora || (p1 as any)?.data_hora_servidor);
+        const t2 = parseTs(p2?.data_hora_gps || p2?.data_hora || (p2 as any)?.data_hora_servidor);
+
+        // Filtro anti-zigue-zague:
+        // 1. Ignora oscilações estacionárias (< 3m) quando parado
+        if (d < 3.0 && (Number(p1?.velocidade) || 0) < 2.0 && (Number(p2?.velocidade) || 0) < 2.0) {
+          continue;
+        }
+
+        // 2. Descarta saltos irreais de teletransporte (> 180 km/h = 50 m/s) em intervalos conhecidos
+        if (!isNaN(t1) && !isNaN(t2) && t2 > t1) {
+          const dtSec = (t2 - t1) / 1000;
+          if (dtSec > 0 && dtSec <= 180 && (d / dtSec) > 50) {
+            continue;
+          }
+        }
+
+        distMetros += d;
       }
     }
-    const distKm = Number((distMetros / 1000).toFixed(2));
+
+    let distKm = Number((distMetros / 1000).toFixed(2));
+
+    // Se houver leituras consistentes de odômetro (> 0) na sessão
+    if (odometrosValidos.length >= 2) {
+      const odoMin = Math.min(...odometrosValidos);
+      const odoMax = Math.max(...odometrosValidos);
+      const variacaoOdoKm = Number((odoMax - odoMin).toFixed(2));
+
+      // Se a variação de odômetro for coerente (> 0.1 km) e o Haversine estiver inflado por reenvio de lote
+      if (variacaoOdoKm > 0.1 && (distKm > variacaoOdoKm * 1.45 || distKm < variacaoOdoKm * 0.55)) {
+        distKm = variacaoOdoKm;
+      }
+    }
 
     // Duração do Turno
     let duracaoTurno = '1 min';
