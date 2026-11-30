@@ -119,6 +119,57 @@ function parseTs(raw?: any): number {
 
 const chaveCoord = (lat: number, lng: number) => `${lat.toFixed(4)},${lng.toFixed(4)}`;
 
+/**
+ * Deduplica pontos duplicados (ex.: TRACKING_BATCH no mesmo segundo e coordenada)
+ * priorizando o registro com odometro_km não nulo ou maior precisão/distância válida.
+ */
+export function deduplicarPontosHistorico(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
+  if (!Array.isArray(pontos) || pontos.length <= 1) return pontos || [];
+
+  const mapa = new Map<string, HistoricoPosicao>();
+
+  for (const p of pontos) {
+    const lat = Number(p.latitude);
+    const lng = Number(p.longitude);
+    if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) continue;
+
+    const ts = parseTs(p.capturado_em || p.data_hora_gps || p.data_hora || (p as any).data_hora_servidor);
+    const seg = !isNaN(ts) ? Math.floor(ts / 1000) : 0;
+    const sess = String(p.sessao_id || '');
+    const chave = `${sess}_${seg}_${lat.toFixed(5)}_${lng.toFixed(5)}`;
+
+    const existente = mapa.get(chave);
+    if (!existente) {
+      mapa.set(chave, p);
+      continue;
+    }
+
+    // Critério de prioridade: registro com odômetro não nulo / maior que zero
+    const odoExistente = Number(existente.odometro || 0);
+    const odoNovo = Number(p.odometro || 0);
+
+    const pesoExistente = (odoExistente > 0 ? 3 : 0) +
+      (existente.precisao_gps && existente.precisao_gps > 0 ? 1 : 0) +
+      (existente.tensao_bateria && existente.tensao_bateria > 0 ? 1 : 0) +
+      (existente.temperatura_motor && existente.temperatura_motor > 0 ? 1 : 0);
+
+    const pesoNovo = (odoNovo > 0 ? 3 : 0) +
+      (p.precisao_gps && p.precisao_gps > 0 ? 1 : 0) +
+      (p.tensao_bateria && p.tensao_bateria > 0 ? 1 : 0) +
+      (p.temperatura_motor && p.temperatura_motor > 0 ? 1 : 0);
+
+    if (pesoNovo > pesoExistente) {
+      mapa.set(chave, p);
+    }
+  }
+
+  return Array.from(mapa.values()).sort((a, b) => {
+    const tA = parseTs(a.capturado_em || a.data_hora_gps || a.data_hora || (a as any).data_hora_servidor) || 0;
+    const tB = parseTs(b.capturado_em || b.data_hora_gps || b.data_hora || (b as any).data_hora_servidor) || 0;
+    return tA - tB;
+  });
+}
+
 function fmtDuracao(min: number): string {
   const m = Math.max(0, Math.round(min));
   const h = Math.floor(m / 60);
@@ -1151,13 +1202,16 @@ const HistoricoRotas: React.FC = () => {
         }
       }
 
-      setHistorico(pontosValidos);
+      // Aplica deduplicação estrita de pontos duplicados (mesmo segundo e coordenada de TRACKING_BATCH)
+      const pontosDeduplicados = deduplicarPontosHistorico(pontosValidos);
+
+      setHistorico(pontosDeduplicados);
       setPontoIdx(0);
       setHistoricoSessaoId(sess ? String(sess.id) : '');
 
       // DETECÇÃO HÍBRIDA: Se a busca de sessões retornou vazia, deriva automaticamente dos pontos
-      if (sFiltroId === 'todas' && listaSessoesAtual.length === 0 && pontosValidos.length > 0) {
-        const derivadas = derivarCorridasDePontos(pontosValidos);
+      if (sFiltroId === 'todas' && listaSessoesAtual.length === 0 && pontosDeduplicados.length > 0) {
+        const derivadas = derivarCorridasDePontos(pontosDeduplicados);
         if (derivadas.length > 0) {
           setSessoes(derivadas);
         }
@@ -1852,6 +1906,7 @@ const HistoricoRotas: React.FC = () => {
                 const lng = Number(p.longitude);
                 return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
               });
+            baseHistoricoParaDossie = deduplicarPontosHistorico(baseHistoricoParaDossie);
           }
         }
       }
