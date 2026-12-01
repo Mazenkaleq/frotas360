@@ -223,9 +223,9 @@ const server = net.createServer((socket) => {
       let sessaoIdResolvida = null;
 
       if (!ehCompartilhada) {
-        motoristaIdResolvido = veiculo.motorista_id || veiculo.motorista_padrao_id || null;
+        motoristaIdResolvido = veiculo.motorista_padrao_id || veiculo.motorista_id || null;
       } else {
-        // Se for compartilhada, busca sessão ativa de turno aberta para a viatura
+        // Se for compartilhada, busca sessão ativa de turno aberta para a viatura (sem interromper gravação na placa caso não haja agente ativo)
         try {
           const { data: sessoesAtivas } = await supabase
             .from('sessoes_viatura')
@@ -240,7 +240,7 @@ const server = net.createServer((socket) => {
             motoristaIdResolvido = sessoesAtivas[0].motorista_id || null;
           }
         } catch (eSess) {
-          // Mantém null em caso de indisponibilidade momentânea
+          // Mantém null em caso de indisponibilidade momentânea, gravando continuamente na placa
         }
       }
 

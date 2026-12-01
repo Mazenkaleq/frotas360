@@ -1,5 +1,5 @@
 import { PontoOfflineFila } from '../types';
-import { gravarLoteTelemetriaSupabase, PontoTelemetriaItem, getTenantAtivoConsistente } from './telemetriaService';
+import { gravarLoteTelemetriaSupabase, deduplicarPontosLoteEstrito, PontoTelemetriaItem, getTenantAtivoConsistente } from './telemetriaService';
 import { sqliteStorage } from './sqliteStorageService';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
@@ -94,12 +94,13 @@ export class TelemetriaQueueService {
 
   /**
    * Adiciona um ou mais pontos à fila local (SQLite se disponível, ou IndexedDB como fallback)
-   * Aplica pré-filtro para descartar leituras idênticas redundantes no mesmo segundo (< 1000ms)
+   * Aplica pré-filtro estrito por (sessao_id + segundo UTC) para descartar leituras redundantes ou zeradas
    */
-  private ultimoPontoEnfileirado: { timeMs: number; lat: number; lng: number; vel: number; rpm: number; sessaoId?: string; odoKm?: number | null; distM?: number | null } | null = null;
+  private ultimoPontoEnfileirado: { timeMs: number; segundoUtc: number; lat: number; lng: number; vel: number; rpm: number; sessaoId?: string; odoKm?: number | null; distM?: number | null } | null = null;
 
   public async enfileirarPonto(ponto: PontoOfflineFila): Promise<void> {
     const timeMs = ponto.capturado_em ? new Date(ponto.capturado_em).getTime() : Date.now();
+    const segundoUtc = Math.floor((Number.isFinite(timeMs) ? timeMs : Date.now()) / 1000);
     const lat = Number(ponto.latitude);
     const lng = Number(ponto.longitude);
     const vel = Number(ponto.velocidade || 0);
@@ -108,25 +109,26 @@ export class TelemetriaQueueService {
     const odoKm = ponto.odometro_km !== undefined && ponto.odometro_km !== null ? Number(ponto.odometro_km) : null;
     const distM = ponto.distancia_percorrida_m !== undefined && ponto.distancia_percorrida_m !== null ? Number(ponto.distancia_percorrida_m) : null;
 
-    // Descarte prévio de ponto idêntico no mesmo segundo e mesma coordenada (< 500ms ou leitura redundante)
+    // Descarte prévio por (sessao_id + segundo UTC) ou coordenada idêntica no mesmo segundo
     if (this.ultimoPontoEnfileirado) {
       const diffTempo = Math.abs(timeMs - this.ultimoPontoEnfileirado.timeMs);
       const diffLat = Math.abs(lat - this.ultimoPontoEnfileirado.lat);
       const diffLng = Math.abs(lng - this.ultimoPontoEnfileirado.lng);
       const mesmaSessao = String(this.ultimoPontoEnfileirado.sessaoId || '') === sessaoStr;
+      const mesmoSegundoUtc = this.ultimoPontoEnfileirado.segundoUtc === segundoUtc;
+
+      if (mesmaSessao && mesmoSegundoUtc) {
+        const pontoEhConsolidado = (odoKm !== null && odoKm > 0) || (distM !== null && distM > 0);
+        const anteriorEhZerado = (this.ultimoPontoEnfileirado.odoKm === null || this.ultimoPontoEnfileirado.odoKm === undefined) &&
+                                (this.ultimoPontoEnfileirado.distM === null || this.ultimoPontoEnfileirado.distM === 0);
+        // Só permite substituir/passar se o novo ponto for mais completo que um anterior zerado;
+        // pacotes fantasmas/zerados no mesmo segundo UTC são descartados na origem.
+        if (!(pontoEhConsolidado && anteriorEhZerado)) {
+          return;
+        }
+      }
 
       if (mesmaSessao && diffLat < 0.00003 && diffLng < 0.00003) {
-        // Janela estrita < 500 ms na mesma coordenada
-        if (diffTempo < 500 || diffTempo === 0) {
-          const pontoEhConsolidado = (odoKm !== null && odoKm > 0) || (distM !== null && distM > 0);
-          const anteriorEhZerado = (this.ultimoPontoEnfileirado.odoKm === null || this.ultimoPontoEnfileirado.odoKm === undefined) &&
-                                  (this.ultimoPontoEnfileirado.distM === null || this.ultimoPontoEnfileirado.distM === 0);
-          // Se o novo ponto não for mais rico que o anterior já enfileirado, descarta a duplicata
-          if (!pontoEhConsolidado && !anteriorEhZerado) {
-            return;
-          }
-        }
-
         // Janela < 1000 ms com velocidades/RPM equivalentes
         if (diffTempo < 1000 && Math.abs(vel - this.ultimoPontoEnfileirado.vel) <= 1 && Math.abs(rpm - this.ultimoPontoEnfileirado.rpm) <= 20) {
           return;
@@ -134,7 +136,7 @@ export class TelemetriaQueueService {
       }
     }
 
-    this.ultimoPontoEnfileirado = { timeMs, lat, lng, vel, rpm, sessaoId: sessaoStr, odoKm, distM };
+    this.ultimoPontoEnfileirado = { timeMs, segundoUtc, lat, lng, vel, rpm, sessaoId: sessaoStr, odoKm, distM };
 
     const pontoComStatus: PontoOfflineFila = {
       ...ponto,
@@ -325,7 +327,7 @@ export class TelemetriaQueueService {
       }
 
       const tenantAtivoFila = getTenantAtivoConsistente();
-      const pontosBatch: PontoTelemetriaItem[] = pendentes.map(p => ({
+      const pontosBatch: PontoTelemetriaItem[] = deduplicarPontosLoteEstrito(pendentes.map(p => ({
         sessaoId: p.sessao_id,
         veiculoId: p.veiculo_id,
         tenantId: getTenantAtivoConsistente(p.tenant_id || tenantAtivoFila),
@@ -341,7 +343,7 @@ export class TelemetriaQueueService {
         temperaturaMotor: p.temperatura_motor,
         rumo: p.rumo,
         capturadoEm: p.capturado_em
-      }));
+      })));
 
       const sucesso = await gravarLoteTelemetriaSupabase(pontosBatch);
       if (sucesso) {

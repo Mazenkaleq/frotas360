@@ -223,7 +223,7 @@ export async function gravarPontoTelemetriaSupabase(dados: {
         criado_em: agoraIso
       }]);
 
-    if (errPos) {
+    if (errPos && !isErroUniqueViolation23505(errPos)) {
       console.warn('[SupabaseTelemetria] Erro ao inserir historico_posicoes:', errPos);
     }
 
@@ -277,16 +277,102 @@ export interface PontoTelemetriaItem {
 }
 
 /**
+ * Extrai o segundo UTC inteiro de um timestamp ISO, compatível com:
+ * date_trunc('second', capturado_em AT TIME ZONE 'UTC') no PostgreSQL.
+ */
+export function obterSegundoUtc(capturadoEm?: string): number {
+  const ms = capturadoEm ? new Date(capturadoEm).getTime() : Date.now();
+  return Math.floor((Number.isFinite(ms) ? ms : Date.now()) / 1000);
+}
+
+/**
+ * Identifica erro de violação de chave única PostgreSQL (23505 / idx_historico_posicoes_sessao_segundo_uniq)
+ */
+export function isErroUniqueViolation23505(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || err.status || '');
+  const msg = String(err.message || err.details || err.hint || '').toLowerCase();
+  return (
+    code === '23505' ||
+    msg.includes('23505') ||
+    msg.includes('duplicate key') ||
+    msg.includes('unique constraint') ||
+    msg.includes('idx_historico_posicoes_sessao_segundo_uniq')
+  );
+}
+
+/**
+ * Calcula pontuação de completude de um ponto de telemetria, priorizando
+ * odometro_km preenchido e distancia_percorrida_m > 0 sobre pacotes fantasmas/zerados.
+ */
+export function calcularPesoCompletudePonto(p: PontoTelemetriaItem): number {
+  let peso = 0;
+  if (p.odometroKm !== null && p.odometroKm !== undefined && Number.isFinite(Number(p.odometroKm))) {
+    peso += Number(p.odometroKm) > 0 ? 10 : 6;
+  }
+  if (p.distanciaPercorridaM !== null && p.distanciaPercorridaM !== undefined && Number(p.distanciaPercorridaM) > 0) {
+    peso += 5;
+  }
+  if (p.tensaoBateria !== null && p.tensaoBateria !== undefined && Number(p.tensaoBateria) > 0) {
+    peso += 2;
+  }
+  if (p.temperaturaMotor !== null && p.temperaturaMotor !== undefined && Number(p.temperaturaMotor) > 0) {
+    peso += 2;
+  }
+  if (p.rpm !== null && p.rpm !== undefined && Number(p.rpm) > 0) {
+    peso += 1;
+  }
+  if (p.precisaoGps !== null && p.precisaoGps !== undefined && Number(p.precisaoGps) > 0) {
+    peso += 1;
+  }
+  return peso;
+}
+
+/**
+ * Mescla dois pontos colidentes preservando sempre o registro mais completo
+ * (odometro_km != null e distancia_percorrida_m > 0 nunca são sobrescritos por fallback zerado).
+ */
+export function escolherPontoMaisCompleto(
+  existente: PontoTelemetriaItem,
+  novo: PontoTelemetriaItem
+): PontoTelemetriaItem {
+  const pesoExistente = calcularPesoCompletudePonto(existente);
+  const pesoNovo = calcularPesoCompletudePonto(novo);
+
+  const vencedor = pesoNovo > pesoExistente ? novo : existente;
+  const perdedor = pesoNovo > pesoExistente ? existente : novo;
+
+  const odoVencedor = vencedor.odometroKm !== null && vencedor.odometroKm !== undefined
+    ? vencedor.odometroKm
+    : (perdedor.odometroKm ?? null);
+  const distVencedor = (vencedor.distanciaPercorridaM !== null && vencedor.distanciaPercorridaM !== undefined && Number(vencedor.distanciaPercorridaM) > 0)
+    ? vencedor.distanciaPercorridaM
+    : (perdedor.distanciaPercorridaM ?? vencedor.distanciaPercorridaM ?? 0);
+
+  return {
+    ...perdedor,
+    ...vencedor,
+    odometroKm: odoVencedor,
+    distanciaPercorridaM: distVencedor,
+    tensaoBateria: vencedor.tensaoBateria ?? perdedor.tensaoBateria,
+    temperaturaMotor: vencedor.temperaturaMotor ?? perdedor.temperaturaMotor,
+    precisaoGps: vencedor.precisaoGps ?? perdedor.precisaoGps,
+    rumo: vencedor.rumo ?? perdedor.rumo
+  };
+}
+
+/**
  * Deduplicação estrita de pontos em lote para evitar inserções redundantes no historico_posicoes:
- * 1. Elimina registros do mesmo sessao_id / veiculo_id quando ocorrerem na mesma janela de tempo (< 1200ms)
- *    e na mesma coordenada (delta lat/lng < 0.00003 graus ~ 3 metros), preservando leituras com métricas ricas.
- * 2. Elimina leituras consecutivas idênticas/redundantes (mesma latitude, longitude, velocidade, rpm e ignição)
- *    em janelas de até 3000ms quando não há deslocamento nem alteração de telemetria da viatura.
+ * 1. Garante no máximo 1 ponto por chave (sessao_id + segundo UTC de capturado_em),
+ *    alinhado ao índice único idx_historico_posicoes_sessao_segundo_uniq, preservando o registro mais completo
+ *    (priorizando odometro_km != null e distancia_percorrida_m > 0).
+ * 2. Elimina leituras consecutivas idênticas/redundantes em repouso em janela de até 2500ms.
  */
 export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): PontoTelemetriaItem[] {
   if (!pontos || pontos.length <= 1) return pontos || [];
 
   const resultado: PontoTelemetriaItem[] = [];
+  const indicePorChaveSegundoUtc = new Map<string, number>();
 
   // Ordenação cronológica estrita ascendente antes de deduplicar e gravar
   const pontosOrdenados = [...pontos].sort((a, b) => {
@@ -297,6 +383,7 @@ export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): Pont
 
   for (const ponto of pontosOrdenados) {
     const timeMs = ponto.capturadoEm ? new Date(ponto.capturadoEm).getTime() : Date.now();
+    const segundoUtc = obterSegundoUtc(ponto.capturadoEm);
     const lat = Number(ponto.latitude);
     const lng = Number(ponto.longitude);
     const vel = Number(ponto.velocidade || 0);
@@ -305,7 +392,18 @@ export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): Pont
     const sessaoStr = String(ponto.sessaoId || '');
     const veicStr = String(ponto.veiculoId || '');
 
-    // Verifica se já existe um ponto similar na janela estrita ou se é uma duplicata redundante
+    // Chave primária estrita idêntica ao índice único do banco: (sessao_id + segundo UTC)
+    const chaveSegundoUtc = sessaoStr
+      ? `sess_${sessaoStr}_${segundoUtc}`
+      : `veic_${veicStr}_${segundoUtc}`;
+
+    const idxMesmoSegundo = indicePorChaveSegundoUtc.get(chaveSegundoUtc);
+    if (idxMesmoSegundo !== undefined) {
+      resultado[idxMesmoSegundo] = escolherPontoMaisCompleto(resultado[idxMesmoSegundo], ponto);
+      continue;
+    }
+
+    // Critério secundário: janela próxima na mesma coordenada ou leitura idêntica em repouso
     const indiceDuplicado = resultado.findIndex(existente => {
       const exTimeMs = existente.capturadoEm ? new Date(existente.capturadoEm).getTime() : 0;
       const exLat = Number(existente.latitude);
@@ -323,17 +421,12 @@ export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): Pont
       const diffLat = Math.abs(lat - exLat);
       const diffLng = Math.abs(lng - exLng);
 
-      // Critério 0: Janela estrita de duplicidade (< 500 ms) ou timestamp idêntico na mesma coordenada
-      if ((diffTempo < 500 || diffTempo === 0) && diffLat < 0.00003 && diffLng < 0.00003) {
+      // Janela < 1000ms na mesma coordenada (< 0.00003 graus)
+      if (diffTempo < 1000 && diffLat < 0.00003 && diffLng < 0.00003) {
         return true;
       }
 
-      // Critério 1: Mesmo segundo (< 1200ms) e mesma coordenada (< 0.00003 graus)
-      if (diffTempo < 1200 && diffLat < 0.00003 && diffLng < 0.00003) {
-        return true;
-      }
-
-      // Critério 2: Leitura idêntica em repouso/sem variação em janela de até 2500ms
+      // Leitura idêntica em repouso/sem variação em janela de até 2500ms
       if (diffTempo < 2500 && diffLat < 0.00001 && diffLng < 0.00001 && exVel === vel && Math.abs(exRpm - rpm) <= 20 && exIgn === ign) {
         return true;
       }
@@ -342,71 +435,92 @@ export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): Pont
     });
 
     if (indiceDuplicado >= 0) {
-      const existente = resultado[indiceDuplicado];
-
-      // Se o ponto novo tiver odometro_km ou distancia_percorrida_m > 0 e o existente for cópia zerada/incompleta, consolida
-      const existenteEhZerado = (existente.odometroKm === null || existente.odometroKm === undefined) &&
-        (existente.distanciaPercorridaM === null || existente.distanciaPercorridaM === undefined || Number(existente.distanciaPercorridaM) === 0);
-      const novoEhConsolidado = (ponto.odometroKm !== null && ponto.odometroKm !== undefined) ||
-        (ponto.distanciaPercorridaM !== null && ponto.distanciaPercorridaM !== undefined && Number(ponto.distanciaPercorridaM) > 0);
-
-      if (existenteEhZerado && novoEhConsolidado) {
-        resultado[indiceDuplicado] = {
-          ...existente,
-          ...ponto,
-          odometroKm: ponto.odometroKm,
-          distanciaPercorridaM: ponto.distanciaPercorridaM,
-          tensaoBateria: ponto.tensaoBateria ?? existente.tensaoBateria,
-          temperaturaMotor: ponto.temperaturaMotor ?? existente.temperaturaMotor
-        };
-        continue;
-      }
-
-      const novoEhZerado = (ponto.odometroKm === null || ponto.odometroKm === undefined) &&
-        (ponto.distanciaPercorridaM === null || ponto.distanciaPercorridaM === undefined || Number(ponto.distanciaPercorridaM) === 0);
-      const existenteEhConsolidado = (existente.odometroKm !== null && existente.odometroKm !== undefined) ||
-        (existente.distanciaPercorridaM !== null && existente.distanciaPercorridaM !== undefined && Number(existente.distanciaPercorridaM) > 0);
-
-      if (novoEhZerado && existenteEhConsolidado) {
-        resultado[indiceDuplicado] = {
-          ...ponto,
-          ...existente,
-          tensaoBateria: existente.tensaoBateria ?? ponto.tensaoBateria,
-          temperaturaMotor: existente.temperaturaMotor ?? ponto.temperaturaMotor
-        };
-        continue;
-      }
-
-      // Critério geral de desempate ponderado
-      const pesoExistente = (existente.odometroKm !== null && existente.odometroKm !== undefined ? 3 : 0) +
-                            (existente.distanciaPercorridaM !== null && existente.distanciaPercorridaM !== undefined && Number(existente.distanciaPercorridaM) > 0 ? 2 : 0) +
-                            (existente.tensaoBateria !== null && existente.tensaoBateria !== undefined && Number(existente.tensaoBateria) > 0 ? 1 : 0) +
-                            (existente.temperaturaMotor !== null && existente.temperaturaMotor !== undefined && Number(existente.temperaturaMotor) > 0 ? 1 : 0);
-      const pesoNovo = (ponto.odometroKm !== null && ponto.odometroKm !== undefined ? 3 : 0) +
-                       (ponto.distanciaPercorridaM !== null && ponto.distanciaPercorridaM !== undefined && Number(ponto.distanciaPercorridaM) > 0 ? 2 : 0) +
-                       (ponto.tensaoBateria !== null && ponto.tensaoBateria !== undefined && Number(ponto.tensaoBateria) > 0 ? 1 : 0) +
-                       (ponto.temperaturaMotor !== null && ponto.temperaturaMotor !== undefined && Number(ponto.temperaturaMotor) > 0 ? 1 : 0);
-
-      if (pesoNovo > pesoExistente) {
-        resultado[indiceDuplicado] = ponto;
-      }
+      resultado[indiceDuplicado] = escolherPontoMaisCompleto(resultado[indiceDuplicado], ponto);
     } else {
+      const novoIdx = resultado.length;
       resultado.push(ponto);
+      indicePorChaveSegundoUtc.set(chaveSegundoUtc, novoIdx);
     }
   }
 
   return resultado;
 }
 
+/**
+ * Insere lote em `historico_posicoes` com tolerância total ao erro PostgreSQL 23505
+ * (`idx_historico_posicoes_sessao_segundo_uniq` sobre expressão date_trunc('second', ...)):
+ * - Tenta inserção em lote única (caminho rápido).
+ * - Se ocorrer 23505 (reenvio offline ou colisão de segundo UTC), faz fallback item a item
+ *   ignorando 23505 para não perder nenhum ponto válido do lote nem travar a fila offline.
+ */
+export async function inserirLoteHistoricoPosicoesComTolerancia(
+  rows: Record<string, any>[]
+): Promise<{ ok: boolean; inseridos: number; duplicadosIgnorados: number; erro?: any }> {
+  if (!isSupabaseConfigured || !supabase || !rows || rows.length === 0) {
+    return { ok: true, inseridos: 0, duplicadosIgnorados: 0 };
+  }
+
+  const { error: batchErr } = await supabase
+    .from('historico_posicoes')
+    .insert(rows);
+
+  if (!batchErr) {
+    return { ok: true, inseridos: rows.length, duplicadosIgnorados: 0 };
+  }
+
+  if (!isErroUniqueViolation23505(batchErr)) {
+    return { ok: false, inseridos: 0, duplicadosIgnorados: 0, erro: batchErr };
+  }
+
+  // Fallback seguro item a item: preserva todos os pontos novos do lote e ignora apenas 23505
+  let inseridos = 0;
+  let duplicadosIgnorados = 0;
+  let erroFatal: any = null;
+
+  for (const row of rows) {
+    const { error: itemErr } = await supabase
+      .from('historico_posicoes')
+      .insert([row]);
+
+    if (!itemErr) {
+      inseridos++;
+    } else if (isErroUniqueViolation23505(itemErr)) {
+      duplicadosIgnorados++;
+    } else {
+      erroFatal = itemErr;
+    }
+  }
+
+  if (erroFatal) {
+    console.warn('[SupabaseTelemetria] Erro não-duplicidade durante fallback item a item:', erroFatal);
+    return { ok: false, inseridos, duplicadosIgnorados, erro: erroFatal };
+  }
+
+  if (duplicadosIgnorados > 0) {
+    console.info(`[SupabaseTelemetria] Conflito 23505 tratado sem perda: ${inseridos} inseridos, ${duplicadosIgnorados} duplicados ignorados.`);
+  }
+
+  return { ok: true, inseridos, duplicadosIgnorados };
+}
+
 // Trava contra execuções concorrentes ou sobrepostas de gravação de lote no mesmo intervalo
 let isGravandoLoteSupabaseEmProgresso = false;
 
-// Memória em tempo de execução dos últimos pontos gravados no historico_posicoes (por veiculo_id / sessao_id)
+// Memória em tempo de execução dos últimos pontos/segundos UTC confirmados no historico_posicoes
 // para blindar a inserção final contra duplicações consecutivas entre lotes diferentes
 const ultimosPontosGravadosHistoricoMap = new Map<string, { timeMs: number; lat: number; lng: number; vel: number; rpm: number; ign: boolean }>();
+const segundosUtcConfirmadosSet = new Set<string>();
+
+function registrarSegundoUtcConfirmado(chave: string): void {
+  segundosUtcConfirmadosSet.add(chave);
+  if (segundosUtcConfirmadosSet.size > 2000) {
+    const primeiro = segundosUtcConfirmadosSet.values().next().value;
+    if (primeiro) segundosUtcConfirmadosSet.delete(primeiro);
+  }
+}
 
 /**
- * Gravação de Lote (Batch) de Pontos de Telemetria no Supabase a cada 30 segundos
+ * Gravação de Lote (Batch) de Pontos de Telemetria no Supabase
  */
 export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]): Promise<boolean> {
   if (!isSupabaseConfigured || !supabase || !pontos || pontos.length === 0) return false;
@@ -419,14 +533,29 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
   try {
     const tenantPadraoLote = getTenantAtivoConsistente();
 
-    // Deduplicação estrita interna do lote
+    // 1. Deduplicação estrita interna do lote (1 item por sessao_id + segundo UTC, priorizando odometro_km e distancia > 0)
     const pontosUnicos = deduplicarPontosLoteEstrito(pontos);
     if (pontosUnicos.length === 0) return true;
 
-    // Blindagem Final: filtra pontos que já coincidam com o último registro persistido no banco da mesma viatura/sessão
-    const pontosFiltradosFinal = pontosUnicos.filter(p => {
+    // 2. Blindagem entre lotes consecutivos: filtra pontos cujo (sessao_id + segundo UTC) já foi confirmado no banco
+    const pontosFiltradosFinal: PontoTelemetriaItem[] = [];
+    const chavesParaConfirmar: Array<{
+      chaveSegundo: string;
+      vKey: string;
+      snapshot: { timeMs: number; lat: number; lng: number; vel: number; rpm: number; ign: boolean };
+    }> = [];
+
+    for (const p of pontosUnicos) {
       const vKey = `${p.veiculoId || ''}_${p.sessaoId || ''}`;
       const timeMs = p.capturadoEm ? new Date(p.capturadoEm).getTime() : Date.now();
+      const segundoUtc = obterSegundoUtc(p.capturadoEm);
+      const sessaoStr = String(p.sessaoId || '');
+      const chaveSegundo = sessaoStr ? `sess_${sessaoStr}_${segundoUtc}` : `veic_${String(p.veiculoId || '')}_${segundoUtc}`;
+
+      if (segundosUtcConfirmadosSet.has(chaveSegundo)) {
+        continue;
+      }
+
       const lat = Number(p.latitude);
       const lng = Number(p.longitude);
       const vel = Number(p.velocidade || 0);
@@ -439,20 +568,19 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
         const diffLat = Math.abs(lat - ultGravado.lat);
         const diffLng = Math.abs(lng - ultGravado.lng);
 
-        // Se ocorreu em menos de 1000ms na mesma coordenada (< 0.00003 graus)
-        if (diffTempo < 1000 && diffLat < 0.00003 && diffLng < 0.00003) {
-          return false;
-        }
-
         // Se está parado/sem variação em menos de 2500ms
         if (diffTempo < 2500 && diffLat < 0.00001 && diffLng < 0.00001 && vel === ultGravado.vel && Math.abs(rpm - ultGravado.rpm) <= 20 && ign === ultGravado.ign) {
-          return false;
+          continue;
         }
       }
 
-      ultimosPontosGravadosHistoricoMap.set(vKey, { timeMs, lat, lng, vel, rpm, ign });
-      return true;
-    });
+      pontosFiltradosFinal.push(p);
+      chavesParaConfirmar.push({
+        chaveSegundo,
+        vKey,
+        snapshot: { timeMs, lat, lng, vel, rpm, ign }
+      });
+    }
 
     if (pontosFiltradosFinal.length === 0) return true;
 
@@ -479,17 +607,21 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
       };
     });
 
-    const { error: insErr } = await supabase
-      .from('historico_posicoes')
-      .insert(rows);
+    const resultadoInsercao = await inserirLoteHistoricoPosicoesComTolerancia(rows);
 
-    if (insErr) {
-      console.warn('[SupabaseTelemetria] Erro ao gravar lote no historico_posicoes:', insErr);
+    if (!resultadoInsercao.ok) {
+      console.warn('[SupabaseTelemetria] Erro ao gravar lote no historico_posicoes:', resultadoInsercao.erro);
       return false;
     }
 
+    // Só registra no cache de confirmados APÓS sucesso real no Supabase (evita perda em retry offline)
+    for (const item of chavesParaConfirmar) {
+      registrarSegundoUtcConfirmado(item.chaveSegundo);
+      ultimosPontosGravadosHistoricoMap.set(item.vKey, item.snapshot);
+    }
+
     // Atualiza o snapshot do veículo com o último ponto do lote
-    const ultPonto = pontos[pontos.length - 1];
+    const ultPonto = pontosFiltradosFinal[pontosFiltradosFinal.length - 1];
     if (ultPonto) {
       const agoraIso = new Date().toISOString();
       const ignicaoBool = Boolean(ultPonto.ignicao);

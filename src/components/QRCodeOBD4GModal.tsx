@@ -20,7 +20,7 @@ export const QRCodeOBD4GModal: React.FC<QRCodeOBD4GModalProps> = ({
   const [copiado, setCopiado] = useState(false);
 
   const activeTenant = tenantAtivo || tenantAtual;
-  const tid = activeTenant?.id || '';
+  const tid = motorista?.tenant_id || activeTenant?.id || '';
   const mid = motorista?.id || '';
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://frotas360.vercel.app';

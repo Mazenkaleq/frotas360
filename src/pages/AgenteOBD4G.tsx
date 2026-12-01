@@ -78,7 +78,7 @@ export const AgenteOBD4G: React.FC = () => {
   const handleDownloadApk = () => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const link = document.createElement('a');
-    link.href = `${origin}/download/frotas360.apk?t=${encodeURIComponent(tenantId)}&m=${encodeURIComponent(motoristaId)}`;
+    link.href = `${origin}/download/frotas360.apk?t=${encodeURIComponent(tenantId)}&m=${encodeURIComponent(motoristaId)}&tenant_id=${encodeURIComponent(tenantId)}&motorista_id=${encodeURIComponent(motoristaId)}`;
     link.download = 'frotas360-agente-obd4g.apk';
     document.body.appendChild(link);
     link.click();
@@ -100,15 +100,17 @@ export const AgenteOBD4G: React.FC = () => {
         const novaSessaoId = `sess-obd4g-${Date.now()}`;
 
         // 1. Cria ou registra sessão ativa da viatura compartilhada
-        await supabase.from('sessoes_viatura').insert([{
+        const { error: errSess } = await supabase.from('sessoes_viatura').insert([{
           id: novaSessaoId,
           tenant_id: tenantId || 'tenant-pmcv',
           veiculo_id: veiculoSelecionado,
           motorista_id: motoristaId || null,
           motorista_nome: motoristaNome || null,
+          status: 'ativo',
           status_sessao: 'ativa',
           iniciado_em: agoraIso
         }]);
+        if (errSess) throw errSess;
 
         // 2. Atualiza motorista ativo na viatura
         await supabase.from('veiculos').update({

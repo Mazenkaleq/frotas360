@@ -31,7 +31,7 @@ import {
 import { supabaseApi } from '../services/supabaseApi';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
 import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
-import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase, gravarLoteTelemetriaSupabase, getTenantAtivoConsistente, PontoTelemetriaItem } from '../services/telemetriaService';
+import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase, gravarLoteTelemetriaSupabase, deduplicarPontosLoteEstrito, escolherPontoMaisCompleto, obterSegundoUtc, getTenantAtivoConsistente, PontoTelemetriaItem } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { sqliteStorage } from '../services/sqliteStorageService';
 import { supabase } from '../services/supabaseClient';
@@ -239,21 +239,74 @@ export const PainelCondutorNativo: React.FC = () => {
   const bufferPontosSupabaseRef = useRef<PontoTelemetriaItem[]>([]);
   const isEnviandoBatchSupabaseRef = useRef<boolean>(false);
 
+  // Deduplica na origem ao enfileirar no buffer em memória pela chave (sessao_id + segundo UTC),
+  // mantendo sempre o ponto mais completo (odometro_km != null e distancia_percorrida_m > 0).
+  const adicionarPontoBufferDeduplicado = (novoPonto: PontoTelemetriaItem) => {
+    const novoSegundoUtc = obterSegundoUtc(novoPonto.capturadoEm);
+    const novaSessao = String(novoPonto.sessaoId || '');
+    const novoVeic = String(novoPonto.veiculoId || '');
+
+    const idxExistente = bufferPontosSupabaseRef.current.findIndex((p) => {
+      const mesmoContexto = novaSessao
+        ? String(p.sessaoId || '') === novaSessao
+        : String(p.veiculoId || '') === novoVeic;
+      return mesmoContexto && obterSegundoUtc(p.capturadoEm) === novoSegundoUtc;
+    });
+
+    if (idxExistente >= 0) {
+      bufferPontosSupabaseRef.current[idxExistente] = escolherPontoMaisCompleto(
+        bufferPontosSupabaseRef.current[idxExistente],
+        novoPonto
+      );
+    } else {
+      bufferPontosSupabaseRef.current.push(novoPonto);
+    }
+  };
+
+  const persistirLoteNaFilaOffline = async (lote: PontoTelemetriaItem[]) => {
+    for (const p of lote) {
+      const captIso = p.capturadoEm || new Date().toISOString();
+      const pontoFila: PontoOfflineFila = {
+        id: `${p.veiculoId}-${p.sessaoId || 'sem'}-${obterSegundoUtc(captIso)}-${Math.random().toString(36).slice(2, 6)}`,
+        veiculo_id: p.veiculoId,
+        tenant_id: p.tenantId || undefined,
+        sessao_id: p.sessaoId || null,
+        device_uuid: gpsTrackerService.getState().deviceUuid || 'app-condutor-apk',
+        latitude: Number(p.latitude),
+        longitude: Number(p.longitude),
+        velocidade: Number(p.velocidade || 0),
+        rumo: Number(p.rumo || 0),
+        precisao: Number(p.precisaoGps || 5),
+        precisao_gps: Number(p.precisaoGps || 5),
+        distancia_percorrida_m: p.distanciaPercorridaM !== undefined ? Number(p.distanciaPercorridaM) : 0,
+        odometro_km: p.odometroKm !== undefined && p.odometroKm !== null ? Number(p.odometroKm) : undefined,
+        ignicao: p.ignicao ? 1 : 0,
+        rpm: p.rpm !== undefined ? Number(p.rpm) : undefined,
+        temperatura_motor: p.temperaturaMotor !== undefined && p.temperaturaMotor !== null ? Number(p.temperaturaMotor) : undefined,
+        tensao_bateria: p.tensaoBateria !== undefined && p.tensaoBateria !== null ? Number(p.tensaoBateria) : undefined,
+        capturado_em: captIso,
+        fonte_dado: 'celular',
+        sync_status: 'pendente',
+        tentativas: 0
+      };
+      await telemetriaQueue.enfileirarPonto(pontoFila).catch(() => {});
+    }
+  };
+
   const descarregarBufferSupabase = async () => {
     if (isEnviandoBatchSupabaseRef.current || bufferPontosSupabaseRef.current.length === 0) return;
     isEnviandoBatchSupabaseRef.current = true;
-    // Ordenação cronológica estrita antes de descarregar
-    const loteParaEnviar = [...bufferPontosSupabaseRef.current].sort((a, b) => {
-      const tA = a.capturadoEm ? new Date(a.capturadoEm).getTime() : 0;
-      const tB = b.capturadoEm ? new Date(b.capturadoEm).getTime() : 0;
-      return tA - tB;
-    });
+    // Deduplicação estrita por (sessao_id + segundo UTC) e ordenação cronológica antes de descarregar
+    const loteParaEnviar = deduplicarPontosLoteEstrito(bufferPontosSupabaseRef.current);
     bufferPontosSupabaseRef.current = [];
     try {
-      await gravarLoteTelemetriaSupabase(loteParaEnviar);
+      const ok = await gravarLoteTelemetriaSupabase(loteParaEnviar);
+      if (!ok) {
+        // Offline ou falha de rede: persiste na fila durável (SQLite/IndexedDB) sem duplicar envio online
+        await persistirLoteNaFilaOffline(loteParaEnviar);
+      }
     } catch (err) {
-      // Em caso de falha de conexão temporária, recoloca no início da fila para a próxima tentativa
-      bufferPontosSupabaseRef.current = [...loteParaEnviar, ...bufferPontosSupabaseRef.current];
+      await persistirLoteNaFilaOffline(loteParaEnviar);
     } finally {
       isEnviandoBatchSupabaseRef.current = false;
     }
@@ -483,49 +536,8 @@ export const PainelCondutorNativo: React.FC = () => {
         }
       }
 
-      // Obtém lote de até 50 pontos para manter a requisição leve
-      const pontosPendentes = await telemetriaQueue.obterPontosPendentes(50);
-      if (pontosPendentes && pontosPendentes.length > 0) {
-        console.log(`[Sincronizador] Despejando lote de ${pontosPendentes.length} pontos no Supabase...`);
-        const pontosBatch: PontoTelemetriaItem[] = pontosPendentes.map(p => ({
-          sessaoId: p.sessao_id,
-          veiculoId: p.veiculo_id,
-          tenantId: p.tenant_id,
-          latitude: p.latitude,
-          longitude: p.longitude,
-          velocidade: p.velocidade,
-          rpm: p.rpm,
-          ignicao: p.ignicao ? 1 : 0,
-          distanciaPercorridaM: p.distancia_percorrida_m,
-          odometroKm: p.odometro_km,
-          precisaoGps: p.precisao_gps || p.precisao,
-          tensaoBateria: p.tensao_bateria,
-          temperaturaMotor: p.temperatura_motor,
-          rumo: p.rumo,
-          capturadoEm: p.capturado_em
-        }));
-
-        const sucesso = await gravarLoteTelemetriaSupabase(pontosBatch);
-        if (sucesso) {
-          const idsSincronizados = pontosPendentes.map(p => p.id);
-          await telemetriaQueue.deletarPontosSincronizados(idsSincronizados);
-          let restantes = 0;
-          try {
-            if (sqliteStorage.isAvailable()) {
-              restantes = await sqliteStorage.contarPontosPendentes();
-            }
-          } catch {}
-          console.info(`[Frotas360_Sync] Lote sincronizado | enviados=${pontosPendentes.length} | restantes=${restantes}`);
-        } else {
-          let pendentesTotal = pontosPendentes.length;
-          try {
-            if (sqliteStorage.isAvailable()) {
-              pendentesTotal = await sqliteStorage.contarPontosPendentes();
-            }
-          } catch {}
-          console.warn(`[Frotas360_Sync] Offline - pontos retidos na fila local | pendentes=${pendentesTotal}`);
-        }
-      }
+      // Delega a drenagem da fila offline exclusivamente ao singleton telemetriaQueue (com trava única anti-concorrência)
+      await telemetriaQueue.descarregarParaSupabase();
     } catch (err) {
       let pendentesTotal = 0;
       try {
@@ -713,14 +725,16 @@ export const PainelCondutorNativo: React.FC = () => {
             const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
             if (v) {
               setVeiculoAtivo(v);
-              // Garante que o trackerService receba a sessao_id ativa se o motorista recarregar o PWA
+              // Garante que o trackerService receba a sessao_id ativa se o motorista recarregar o app,
+              // desativando persistência paralela no histórico para manter PainelCondutorNativo como emissor único
               gpsTrackerService.startTracking(v.id, {
                 motoristaId: motAuth.id,
                 motoristaNome: motAuth.nome,
                 sessaoId: sessao.id,
                 tipoFonte: v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
                 nomeBluetooth: v.nome_bluetooth || 'OBDII',
-                velocidadeMinima: v.velocidade_minima_rastreio || 2.0
+                velocidadeMinima: v.velocidade_minima_rastreio || 2.0,
+                desativarPersistenciaHistorico: true
               }).catch(() => {});
             }
           }
@@ -1213,10 +1227,8 @@ export const PainelCondutorNativo: React.FC = () => {
           const latEnvio = deveGravarHistorico ? latitude : (ultimaPosicaoGravadaRef.current?.lat ?? latitude);
           const lngEnvio = deveGravarHistorico ? longitude : (ultimaPosicaoGravadaRef.current?.lng ?? longitude);
 
-          // Executa I/O com BUFFER OFFLINE OBRIGATÓRIO (IndexedDB):
+          // Executa I/O com fonte única emissora (buffer deduplicado por sessao_id + segundo UTC; fallback automático para SQLite/IndexedDB se offline):
           Promise.resolve().then(async () => {
-            const pontoFilaId = `${veiculoAtivo.id}-${sessaoAtiva.id}-${agora}-${Math.random().toString(36).substr(2, 5)}`;
-            let pontoOfflineCriado: PontoOfflineFila | null = null;
             const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
             const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
             const tenantIdFinal = getTenantAtivoConsistente(sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id);
@@ -1245,47 +1257,6 @@ export const PainelCondutorNativo: React.FC = () => {
             const odoBase = Number(veiculoAtivo.odometro_km) || 0;
             const odoAtual = +(odoBase + distanciaTotalRef.current).toFixed(2);
             const precisaoGpsSegura = Math.round((precisaoGps || 5) * 10) / 10;
-
-            if (deveGravarHistorico) {
-              const novoPontoOffline: PontoOfflineFila = {
-                id: pontoFilaId,
-                veiculo_id: veiculoAtivo.id,
-                tenant_id: tenantIdFinal,
-                motorista_id: motorista.id,
-                motorista_nome: motorista.nome,
-                sessao_id: sessaoAtiva.id,
-                device_uuid: dispIdFinal,
-                latitude: latEnvio,
-                longitude: lngEnvio,
-                velocidade: velKmH,
-                rumo: heading || 0,
-                precisao: precisaoGpsSegura,
-                precisao_gps: precisaoGpsSegura,
-                distancia_percorrida_m: deltaMetrosCalculado,
-                odometro_km: odoAtual,
-                ignicao: 1,
-                rpm: obdLive.rpm > 0 ? obdLive.rpm : undefined,
-                temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
-                tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
-                capturado_em: new Date(agora).toISOString(),
-                fonte_dado: obdLive.status === 'conectado_bluetooth' ? 'obd_bluetooth' : 'celular',
-                sync_status: 'pendente',
-                tentativas: 0
-              };
-              pontoOfflineCriado = novoPontoOffline;
-              // Persistência segura prévia no IndexedDB e no SQLite local antes de qualquer chamada de rede
-              await telemetriaQueue.enfileirarPonto(novoPontoOffline);
-
-              // Gravação assíncrona blindada no SQLite local (pontos_trajeto)
-              if (sessaoAtiva?.id) {
-                sqliteStorage.salvarPontoOfflineSeguro({
-                  sessaoId: String(sessaoAtiva.id),
-                  lat: latEnvio,
-                  lng: lngEnvio,
-                  timestamp: agora
-                }).catch(() => {});
-              }
-            }
 
             try {
               // 1. Acúmulo de consumo real de combustível em litros segundo a segundo
@@ -1331,8 +1302,8 @@ export const PainelCondutorNativo: React.FC = () => {
               };
 
               if (deveGravarHistorico || isPrimeiroPonto) {
-                // Buffer assíncrono para batch insert de alto desempenho no Supabase (BUILD-220)
-                bufferPontosSupabaseRef.current.push({
+                // Fonte única de pontos TRACKING_BATCH, deduplicada em memória por (sessao_id + segundo UTC)
+                adicionarPontoBufferDeduplicado({
                   sessaoId: sessaoAtiva.id,
                   veiculoId: veiculoAtivo.id,
                   tenantId: tenantIdFinal,
@@ -1350,7 +1321,7 @@ export const PainelCondutorNativo: React.FC = () => {
                   capturadoEm: new Date(agora).toISOString()
                 });
 
-                // Se o buffer atingir 3 pontos (ou for o primeiro ponto), dispara envio em lote imediatamente para resposta ultrarrápida no CCO
+                // Se o buffer atingir 3 pontos (ou for o primeiro ponto), dispara envio em lote imediatamente
                 if (bufferPontosSupabaseRef.current.length >= 3 || isPrimeiroPonto) {
                   descarregarBufferSupabase().catch(() => {});
                 }
@@ -1388,16 +1359,12 @@ export const PainelCondutorNativo: React.FC = () => {
               });
 
               if (resEnvio) {
-                if (pontoOfflineCriado) {
-                  // Sucesso na escrita: remove da fila offline
-                  await telemetriaQueue.deletarPontosSincronizados([pontoFilaId]);
-                }
-                // Assim que confirmar a gravação com sucesso, despeja todos os pontos pendentes da fila
+                // Assim que confirmar conectividade, drena eventuais pontos retidos na fila offline
                 descarregarFilaOffline();
               }
             } catch (err) {
-              // Conexão oscilou ou 4G caiu: o ponto PERMANECE SEGURO no IndexedDB para sincronização posterior
-              console.warn('[CondutorPWA] Rede instável: ponto retido no IndexedDB para sincronização posterior:', err);
+              // Conexão oscilou ou 4G caiu: descarregarBufferSupabase persiste o lote na fila offline durável
+              console.warn('[CondutorPWA] Rede instável: ponto retido para sincronização posterior:', err);
             }
           });
         }
@@ -2175,7 +2142,8 @@ export const PainelCondutorNativo: React.FC = () => {
         status_operacional: velKmH >= velMinimaVeiculo ? 'em_transito' : 'parado_ligado'
       });
 
-      // 4. Inicia Rastreamento GPS contínuo por satélite do telemóvel e telemetria
+      // 4. Inicia estado de telemetria/OBD2 no gpsTrackerService sem persistência paralela em historico_posicoes
+      // (a gravação TRACKING_BATCH é centralizada exclusivamente no buffer consolidado de PainelCondutorNativo)
       await gpsTrackerService.startTracking(veiculo.id, {
         motoristaId: motorista.id,
         motoristaNome: motorista.nome,
@@ -2183,7 +2151,8 @@ export const PainelCondutorNativo: React.FC = () => {
         deviceUuid: novaSessao.device_uuid || 'app-apk-nativo',
         tipoFonte: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
         nomeBluetooth: veiculo.nome_bluetooth || 'OBDII',
-        velocidadeMinima: velMinimaVeiculo
+        velocidadeMinima: velMinimaVeiculo,
+        desativarPersistenciaHistorico: true
       });
 
       // Ativa Keep-Screen-On e TrackingForegroundService nativo imediatamente com o contexto da viatura

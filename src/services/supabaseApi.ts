@@ -36,7 +36,7 @@ import {
   SEED_HISTORICO_VEICULO_1
 } from '../data/seedData';
 import { Capacitor } from '@capacitor/core';
-import { telemetriaService, deduplicarPontosLoteEstrito, PontoTelemetriaItem } from './telemetriaService';
+import { telemetriaService, deduplicarPontosLoteEstrito, inserirLoteHistoricoPosicoesComTolerancia, isErroUniqueViolation23505, PontoTelemetriaItem } from './telemetriaService';
 import { dbRouter } from './fleetDatabaseRouter';
 import { supabase, isSupabaseConfigured, buscarTodosPontosPaginadosSupabase } from './supabaseClient';
 
@@ -4498,7 +4498,7 @@ export class SupabaseApiClient {
             tensaoBateria: p.tensao_bateria,
             temperaturaMotor: p.temperatura_motor,
             rumo: p.rumo,
-            capturadoEm: pAny.data_hora_gps || pAny.data_hora || (pAny.timestamp ? new Date(pAny.timestamp).toISOString() : new Date().toISOString())
+            capturadoEm: p.capturado_em || pAny.data_hora_gps || pAny.data_hora || (pAny.timestamp ? new Date(pAny.timestamp).toISOString() : new Date().toISOString())
           };
         });
         const pontosDeduplicados = deduplicarPontosLoteEstrito(pontosAdaptados);
@@ -4532,12 +4532,10 @@ export class SupabaseApiClient {
           };
         });
 
-        const { error: insErr } = await supabase
-          .from('historico_posicoes')
-          .insert(rowsSupabase);
+        const resLote = await inserirLoteHistoricoPosicoesComTolerancia(rowsSupabase);
 
-        if (insErr) {
-          console.warn('[Supabase Batch Telemetria] Erro ao inserir posições:', insErr);
+        if (!resLote.ok) {
+          console.warn('[Supabase Batch Telemetria] Erro ao inserir posições:', resLote.erro);
         }
 
         // Atualiza snapshot de cada veículo afetado
@@ -4952,7 +4950,7 @@ export class SupabaseApiClient {
             capturado_em: new Date().toISOString()
           }]);
 
-          if (errPos) {
+          if (errPos && !isErroUniqueViolation23505(errPos)) {
             console.warn('[SupabaseTelemetria] Erro ao inserir no historico_posicoes:', errPos);
           }
         }

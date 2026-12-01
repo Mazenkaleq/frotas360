@@ -35,6 +35,12 @@ export interface StartTrackingOptions {
   tipoFonte?: TipoFonteRastreamento;
   nomeBluetooth?: string;
   velocidadeMinima?: number;
+  /**
+   * Quando true, mantém trackerState, OBD2 Bluetooth e UI atualizados, mas delega
+   * a gravação em historico_posicoes / telemetriaQueue exclusivamente ao emissor principal
+   * (evita duplo watchPosition emitindo pacotes fantasmas sem odômetro no mesmo segundo UTC).
+   */
+  desativarPersistenciaHistorico?: boolean;
 }
 
 type TrackerListener = (state: TrackerState) => void;
@@ -95,6 +101,7 @@ class GpsTrackerService {
   private isTracking: boolean = false;
   private isPaused: boolean = false;
   private pauseReason: 'bluetooth_desconectado' | 'inatividade_gps' | null = null;
+  private desativarPersistenciaHistorico: boolean = false;
   private lastMovementTime: number = Date.now();
   private lastMovementLat: number | null = null;
   private lastMovementLng: number | null = null;
@@ -264,12 +271,19 @@ class GpsTrackerService {
       return { success: false, error: err };
     }
 
+    // Evita dupla inicialização de listener watchPosition caso startTracking seja chamado novamente
+    if (this.watchId !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(this.watchId);
+      this.watchId = null;
+    }
+
     this.veiculoId = veiculoId;
     this.motoristaId = options?.motoristaId || null;
     this.motoristaNome = options?.motoristaNome || null;
     this.sessaoId = options?.sessaoId || null;
     this.deviceUuid = options?.deviceUuid || getOrCreateDeviceUuid();
     this.velocidadeMinima = options?.velocidadeMinima ?? 2.0;
+    this.desativarPersistenciaHistorico = Boolean(options?.desativarPersistenciaHistorico);
     this.gpsError = null;
     this.isPaused = false;
     this.pauseReason = null;
@@ -352,6 +366,7 @@ class GpsTrackerService {
     this.isTracking = false;
     this.isPaused = false;
     this.pauseReason = null;
+    this.desativarPersistenciaHistorico = false;
     this.veiculoId = null;
     this.motoristaId = null;
     this.motoristaNome = null;
@@ -496,14 +511,15 @@ class GpsTrackerService {
       ignicao: ignicaoReal === 1
     }) : null;
 
-    // Filtro Anti-Duplicidade imediato: se for a mesma sessão e capturado em < 500ms na mesma coordenada
+    // Filtro Anti-Duplicidade imediato por (sessao_id + segundo UTC) ou mesma coordenada em < 500ms
     if (this.lastPoint && String(this.lastPoint.sessao_id || '') === String(this.sessaoId || '')) {
       const ultTimeMs = this.lastPoint.capturado_em ? new Date(this.lastPoint.capturado_em).getTime() : 0;
       const curTimeMs = new Date(capturadoEmIso).getTime();
+      const mesmoSegundoUtc = Math.floor(curTimeMs / 1000) === Math.floor(ultTimeMs / 1000);
       const diffT = Math.abs(curTimeMs - ultTimeMs);
       const diffLa = Math.abs(pos.coords.latitude - Number(this.lastPoint.latitude));
       const diffLo = Math.abs(pos.coords.longitude - Number(this.lastPoint.longitude));
-      if ((diffT < 500 || diffT === 0) && diffLa < 0.00003 && diffLo < 0.00003) {
+      if (mesmoSegundoUtc || ((diffT < 500 || diffT === 0) && diffLa < 0.00003 && diffLo < 0.00003)) {
         return;
       }
     }
@@ -542,11 +558,11 @@ class GpsTrackerService {
     const precisaoConfiavel = precisaoSatelite <= 45 || (precisaoSatelite <= 65 && tempoSemFixMs > 12000);
     const isDeslocamentoReal = (velocidadeKmH >= 2.0) && (distFromLastMove >= 4) && precisaoConfiavel;
 
-    // 1. Armazena na fila offline (IndexedDB, SQLite nativo e memória) apenas se houver deslocamento real (>= 5m e >= 2.0 km/h)
-    if (isDeslocamentoReal) {
+    // 1. Persiste na fila/historico apenas quando este serviço é o emissor principal
+    // (evita duplo disparo concorrente com PainelCondutorNativo, que já calcula odômetro e distância Haversine)
+    if (!this.desativarPersistenciaHistorico && isDeslocamentoReal) {
       this.queue.push(ponto);
       this.salvarFilaLocal();
-      telemetriaQueue.enfileirarPonto(ponto).catch(e => console.warn('[GpsTrackerService] Erro ao enfileirar no IndexedDB:', e));
 
       // Persistência imediata blindada no SQLite nativo local (pontos_trajeto)
       if (this.sessaoId) {
@@ -566,9 +582,8 @@ class GpsTrackerService {
 
     this.notify();
 
-    // Sincroniza imediatamente se houver deslocamento real OU se houver fila acumulada
-    // Garante transmissão contínua de status (inclusive 'Parado Ligado' com RPM da ECU)
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
+    // Sincroniza apenas quando a persistência deste serviço estiver habilitada
+    if (!this.desativarPersistenciaHistorico && typeof navigator !== 'undefined' && navigator.onLine) {
       if ((isDeslocamentoReal || this.queue.length >= 1) && !this.syncInProgress) {
         this.sincronizarFila();
       }
