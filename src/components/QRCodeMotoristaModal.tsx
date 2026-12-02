@@ -30,7 +30,9 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
 }) => {
   const { tenantAtivo, tenantAtual, departamentos } = useStore();
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
+  const [qrCodeCrachaDataUrl, setQrCodeCrachaDataUrl] = useState<string>('');
   const [copiado, setCopiado] = useState(false);
+  const [tokenCopiado, setTokenCopiado] = useState(false);
 
   const activeTenant = tenantAtivo || tenantAtual;
   const token = motorista?.token_acesso || (motorista as any)?.token || (motorista?.id ? `tok-${motorista.id}` : '');
@@ -38,13 +40,14 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://frotas360.vercel.app';
   const urlDownloadApk = `${origin}/download/frotas360.apk`;
   const urlAtual = urlDownloadApk;
+  const urlCrachaAcesso = token ? `${origin}/condutor?token=${encodeURIComponent(token)}` : '';
 
   const depto = departamentos.find(d => String(d.id) === String(motorista?.departamento_id));
 
   useEffect(() => {
     if (isOpen && motorista) {
       QRCode.toDataURL(urlAtual, {
-        width: 320,
+        width: 280,
         margin: 2,
         color: {
           dark: '#042f2e',
@@ -52,9 +55,24 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
         }
       })
       .then(url => setQrCodeDataUrl(url))
-      .catch(err => console.error('Erro ao gerar QR Code do motorista:', err));
+      .catch(err => console.error('Erro ao gerar QR Code de download do APK:', err));
+
+      if (urlCrachaAcesso) {
+        QRCode.toDataURL(urlCrachaAcesso, {
+          width: 280,
+          margin: 2,
+          color: {
+            dark: '#0f172a',
+            light: '#ffffff'
+          }
+        })
+        .then(url => setQrCodeCrachaDataUrl(url))
+        .catch(err => console.error('Erro ao gerar QR Code do crachá:', err));
+      } else {
+        setQrCodeCrachaDataUrl('');
+      }
     }
-  }, [isOpen, motorista, token, urlAtual]);
+  }, [isOpen, motorista, token, urlAtual, urlCrachaAcesso]);
 
   if (!isOpen || !motorista) return null;
 
@@ -65,6 +83,17 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
       setTimeout(() => setCopiado(false), 2500);
     } catch (e) {
       console.warn('Falha ao copiar link:', e);
+    }
+  };
+
+  const handleCopiarToken = async () => {
+    if (!token) return;
+    try {
+      await navigator.clipboard.writeText(token);
+      setTokenCopiado(true);
+      setTimeout(() => setTokenCopiado(false), 2500);
+    } catch (e) {
+      console.warn('Falha ao copiar token:', e);
     }
   };
 
@@ -142,24 +171,53 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
               </div>
             </div>
 
-            {/* QR Code Central */}
-            <div className="my-5 flex flex-col items-center justify-center">
-              <div className="p-3 bg-white border-2 border-slate-900 rounded-2xl shadow-inner">
-                {qrCodeDataUrl ? (
-                  <img 
-                    src={qrCodeDataUrl} 
-                    alt={`QR Code para ${motorista.nome}`}
-                    className="w-56 h-56 object-contain"
-                  />
-                ) : (
-                  <div className="w-56 h-56 flex items-center justify-center bg-slate-100 rounded-lg text-xs text-slate-400">
-                    Gerando QR Code...
-                  </div>
-                )}
+            {/* QR Codes claramente rotulados: Download do APK vs. Crachá / Token de Acesso */}
+            <div className="my-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* 1. QR Code de Download do APK */}
+              <div className="flex flex-col items-center justify-between p-3 bg-teal-50/60 border border-teal-200 rounded-2xl">
+                <span className="mb-2 px-2.5 py-0.5 rounded-full bg-teal-700 text-white text-[10px] font-bold uppercase tracking-wider">
+                  1. QR Code • Download APK
+                </span>
+                <div className="p-2 bg-white border-2 border-teal-800 rounded-xl shadow-inner">
+                  {qrCodeDataUrl ? (
+                    <img 
+                      src={qrCodeDataUrl} 
+                      alt={`QR Code de Download do APK para ${motorista.nome}`}
+                      className="w-36 h-36 object-contain"
+                    />
+                  ) : (
+                    <div className="w-36 h-36 flex items-center justify-center bg-slate-100 rounded-lg text-[11px] text-slate-400">
+                      Gerando...
+                    </div>
+                  )}
+                </div>
+                <p className="mt-2 text-[11px] text-center text-slate-600 font-medium leading-tight">
+                  Instalação do <strong className="text-teal-800">APK Android Nativo</strong> (OBD2 Bluetooth)
+                </p>
               </div>
-              <p className="mt-2.5 text-xs text-center text-slate-500 font-medium">
-                <span>Aponte a câmera para <strong className="text-teal-700">Baixar o APK Android Nativo</strong> (OBD2 Bluetooth Serial)</span>
-              </p>
+
+              {/* 2. QR Code / Token do Crachá de Acesso */}
+              <div className="flex flex-col items-center justify-between p-3 bg-slate-50 border border-slate-300 rounded-2xl">
+                <span className="mb-2 px-2.5 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-bold uppercase tracking-wider">
+                  2. QR Code • Crachá / Acesso
+                </span>
+                <div className="p-2 bg-white border-2 border-slate-900 rounded-xl shadow-inner">
+                  {qrCodeCrachaDataUrl ? (
+                    <img 
+                      src={qrCodeCrachaDataUrl} 
+                      alt={`QR Code do Crachá de Acesso para ${motorista.nome}`}
+                      className="w-36 h-36 object-contain"
+                    />
+                  ) : (
+                    <div className="w-36 h-36 flex items-center justify-center bg-slate-100 rounded-lg text-[11px] text-slate-400">
+                      Gerando...
+                    </div>
+                  )}
+                </div>
+                <p className="mt-2 text-[11px] text-center text-slate-600 font-medium leading-tight">
+                  Escaneie no app ou use o <strong className="text-slate-900">Token do Crachá</strong> para entrar
+                </p>
+              </div>
             </div>
 
             {/* Dados do Condutor */}
@@ -189,11 +247,22 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-1 border-t border-slate-200/80">
-                <span className="text-slate-500 font-medium">Token ID:</span>
-                <code className="bg-slate-200/80 px-2 py-0.5 rounded text-[11px] font-mono text-slate-700">
-                  {token}
-                </code>
+              <div className="flex items-center justify-between pt-1 border-t border-slate-200/80 gap-2">
+                <span className="text-slate-600 font-semibold">Token do Crachá (Acesso):</span>
+                <div className="flex items-center gap-1.5">
+                  <code className="bg-slate-200/90 px-2 py-0.5 rounded text-[11px] font-mono font-bold text-slate-800 select-all">
+                    {token}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={handleCopiarToken}
+                    className="print:hidden px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 text-white rounded text-[10px] font-semibold inline-flex items-center gap-1 transition"
+                    title="Copiar Token do Crachá"
+                  >
+                    {tokenCopiado ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    <span>{tokenCopiado ? 'Copiado' : 'Copiar'}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center justify-between pt-1 text-[10px] text-slate-500">
