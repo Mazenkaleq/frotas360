@@ -2765,44 +2765,152 @@ export class SupabaseApiClient {
     const t = (token || '').trim();
     if (!t) return null;
 
-    if (this.isConfigured) {
+    const temPrefixoTok = t.toLowerCase().startsWith('tok-');
+    const idSemPrefixo = temPrefixoTok ? t.slice(4).trim() : t;
+    const tokenComPrefixo = temPrefixoTok ? t : `tok-${t}`;
+
+    const isMotoristaAtivo = (r: any): boolean => {
+      if (!r) return false;
+      if (r.ativo === false || r.ativo === 0) return false;
+      if (String(r.status || '').toLowerCase() === 'inativo') return false;
+      return (
+        r.ativo === true ||
+        r.ativo === 1 ||
+        String(r.status || '').toLowerCase() === 'ativo' ||
+        r.ativo === null ||
+        r.ativo === undefined
+      );
+    };
+
+    const mapearMotorista = (r: any, deptoNome?: string, deptoSigla?: string): Motorista => {
+      const deptoJoin = Array.isArray(r.unidades_departamentos)
+        ? r.unidades_departamentos[0]
+        : r.unidades_departamentos;
+      const nomeDepto = deptoNome || deptoJoin?.nome || r.departamento_nome || '';
+      const siglaDepto = deptoSigla || deptoJoin?.sigla || r.departamento_sigla || '';
+
+      return {
+        id: r.id,
+        tenant_id: r.tenant_id,
+        departamento_id: r.departamento_id || null,
+        nome: r.nome || r.nome_completo || 'Sem Nome',
+        cpf: r.cpf || '',
+        cnh_numero: r.cnh_numero || r.cnh || '',
+        cnh_categoria: r.cnh_categoria || r.categoria_cnh || 'B',
+        cnh_validade: r.cnh_validade || '',
+        rfid_tag: r.rfid_tag || r.tag_rfid || '',
+        telefone: r.telefone || '',
+        token_acesso: r.token_acesso || r.token_autenticacao || r.token || tokenComPrefixo,
+        status: (r.status || (r.ativo === false || r.ativo === 0 ? 'inativo' : 'ativo')) as any,
+        ativo: r.ativo === true ? 1 : (r.ativo ?? 1),
+        foto_url: r.foto_url || undefined,
+        departamento_nome: nomeDepto,
+        departamento_sigla: siglaDepto,
+        secretaria_nome: nomeDepto,
+        criado_em: r.criado_em || new Date().toISOString()
+      };
+    };
+
+    if (isSupabaseConfigured && supabase) {
       try {
-        const sql = `
-          SELECT m.*, d.nome AS departamento_nome, d.sigla AS departamento_sigla
-          FROM motoristas m
-          LEFT JOIN unidades_departamentos d ON m.departamento_id = d.id
-          WHERE (m.token_acesso = ? OR m.id = ?) AND (m.ativo = 1 OR m.status = 'ativo' OR m.ativo IS NULL)
-          LIMIT 1;
-        `;
-        const res = await this.executeD1Http<any>(sql, [t, t]);
-        if (res.success && res.results && res.results.length > 0) {
-          const r = res.results[0];
-          return {
-            id: r.id,
-            tenant_id: r.tenant_id,
-            departamento_id: r.departamento_id || null,
-            nome: r.nome || r.nome_completo || 'Sem Nome',
-            cpf: r.cpf || '',
-            cnh_numero: r.cnh_numero || r.cnh || '',
-            cnh_categoria: r.cnh_categoria || r.categoria_cnh || 'B',
-            cnh_validade: r.cnh_validade || '',
-            rfid_tag: r.rfid_tag || r.tag_rfid || '',
-            telefone: r.telefone || '',
-            token_acesso: r.token_acesso || t,
-            status: (r.status || (r.ativo ? 'ativo' : 'inativo')) as any,
-            ativo: r.ativo ?? 1,
-            foto_url: r.foto_url || undefined,
-            departamento_nome: r.departamento_nome || '',
-            departamento_sigla: r.departamento_sigla || '',
-            secretaria_nome: r.departamento_nome || '',
-            criado_em: r.criado_em || new Date().toISOString()
-          };
+        const candidatosTexto = Array.from(new Set([t, idSemPrefixo, tokenComPrefixo].filter(Boolean)));
+        const filtrosOrCompleto = [
+          ...candidatosTexto.map(v => `token_acesso.eq.${v}`),
+          ...candidatosTexto.map(v => `token_autenticacao.eq.${v}`),
+          ...(idSemPrefixo ? [`id.eq.${idSemPrefixo}`] : []),
+          ...(t !== idSemPrefixo ? [`id.eq.${t}`] : [])
+        ].join(',');
+
+        let registros: any[] | null = null;
+
+        // 1. Tenta consulta direta com join em unidades_departamentos e todos os campos de token/id
+        const resJoin = await supabase
+          .from('motoristas')
+          .select('*, unidades_departamentos(nome, sigla)')
+          .or(filtrosOrCompleto)
+          .limit(5);
+
+        if (!resJoin.error && resJoin.data) {
+          registros = resJoin.data;
+        } else {
+          // 2. Fallback resiliente caso coluna token_autenticacao ou FK de join não exista no schema
+          const filtrosOrBase = [
+            ...candidatosTexto.map(v => `token_acesso.eq.${v}`),
+            ...(idSemPrefixo ? [`id.eq.${idSemPrefixo}`] : [])
+          ].join(',');
+
+          const resBase = await supabase
+            .from('motoristas')
+            .select('*')
+            .or(filtrosOrBase)
+            .limit(5);
+
+          if (!resBase.error && resBase.data) {
+            registros = resBase.data;
+          } else {
+            // 3. Fallback individual por coluna (protege contra cast de tipo em id UUID/bigint)
+            const consultas = [
+              supabase.from('motoristas').select('*').in('token_acesso', candidatosTexto).limit(5),
+              supabase.from('motoristas').select('*').in('token_autenticacao', candidatosTexto).limit(5),
+              ...(idSemPrefixo ? [supabase.from('motoristas').select('*').eq('id', idSemPrefixo).limit(5)] : [])
+            ];
+
+            for (const q of consultas) {
+              const r = await q;
+              if (!r.error && r.data && r.data.length > 0) {
+                registros = r.data;
+                break;
+              }
+            }
+          }
+        }
+
+        const encontrado = (registros || []).find(isMotoristaAtivo);
+        if (encontrado) {
+          let deptoNome: string | undefined;
+          let deptoSigla: string | undefined;
+
+          const deptoJoin = Array.isArray(encontrado.unidades_departamentos)
+            ? encontrado.unidades_departamentos[0]
+            : encontrado.unidades_departamentos;
+
+          if (!deptoJoin && encontrado.departamento_id) {
+            try {
+              const { data: deptoData } = await supabase
+                .from('unidades_departamentos')
+                .select('nome, sigla')
+                .eq('id', String(encontrado.departamento_id))
+                .maybeSingle();
+              if (deptoData) {
+                deptoNome = deptoData.nome;
+                deptoSigla = deptoData.sigla;
+              }
+            } catch {}
+          }
+
+          return mapearMotorista(encontrado, deptoNome, deptoSigla);
         }
       } catch (e) {
-        console.warn('[SupabaseApiClient] Falha ao buscar motorista por token no Supabase/Cache:', e);
+        console.warn('[SupabaseApiClient] Falha ao buscar motorista por token no Supabase, tentando fallback local:', e);
       }
     }
-    return localDb.buscarMotoristaPorToken(t);
+
+    // Fallback para localDb (offline/falha de rede ou sem retorno no Supabase) com a mesma normalização
+    const candidatosSet = new Set([t, idSemPrefixo, tokenComPrefixo].filter(Boolean));
+    const localMatch = localDb.getMotoristas().find((m: any) => {
+      const bateIdentificador =
+        candidatosSet.has(String(m.token_acesso || '').trim()) ||
+        candidatosSet.has(String(m.token_autenticacao || '').trim()) ||
+        candidatosSet.has(String(m.token || '').trim()) ||
+        candidatosSet.has(String(m.id || '').trim());
+      return bateIdentificador && isMotoristaAtivo(m);
+    });
+
+    if (localMatch) {
+      return mapearMotorista(localMatch);
+    }
+
+    return localDb.buscarMotoristaPorToken(t) || (idSemPrefixo !== t ? localDb.buscarMotoristaPorToken(idSemPrefixo) : null);
   }
 
   public async iniciarSessaoViatura(sessao: SessaoViatura): Promise<SessaoViatura> {
