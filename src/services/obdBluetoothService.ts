@@ -359,6 +359,8 @@ class ObdBluetoothService {
       this.telemetria.conectado = true;
       this.telemetria.status = 'conectado_bluetooth';
       this.telemetria.dispositivoNome = target.name || 'OBD2 Serial SPP';
+      this.reconnectBackoffMs = 2000;
+      this.tentativasReconexaoLoop = 0;
       this.notify();
 
       console.log('[OBD Nativo SPP] Conectado com sucesso via RFCOMM! Iniciando Handshake AT...');
@@ -461,6 +463,8 @@ class ObdBluetoothService {
       this.telemetria.conectado = true;
       this.telemetria.status = 'conectado_bluetooth';
       this.telemetria.dispositivoNome = device.name || 'OBD2 Universal';
+      this.reconnectBackoffMs = 2000;
+      this.tentativasReconexaoLoop = 0;
       this.notify();
 
       console.log('[OBD Bluetooth] Conectado e canais configurados com sucesso!');
@@ -584,6 +588,7 @@ class ObdBluetoothService {
         this.telemetria.status = 'conectado_bluetooth';
         this.telemetria.dispositivoNome = target.name || 'OBD2 Serial SPP';
         this.reconnectBackoffMs = 2000;
+        this.tentativasReconexaoLoop = 0;
         this.notify();
 
         const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
@@ -647,16 +652,29 @@ class ObdBluetoothService {
       this.telemetria.status = 'conectado_bluetooth';
       this.telemetria.dispositivoNome = targetDevice.name || 'OBD2 Conectado';
       this.reconnectBackoffMs = 2000;
+      this.tentativasReconexaoLoop = 0;
       this.notify();
 
       console.log('[OBD Auto] Reconexão em background concluída com sucesso!');
       await this.inicializarChipELM();
       this.iniciarKeepAliveLoop();
-      this.isReconnecting = false;
       return true;
+    } catch (err: any) {
+      console.warn('[OBD Reconexão] Falha na tentativa silenciosa:', err?.message || err);
+      if (!this.isConnected && this.telemetria.status === 'conectando') {
+        this.telemetria.status = 'desconectado';
+        this.telemetria.conectado = false;
+        this.notify();
+      }
+      return false;
     } finally {
       clearTimeout(timeoutReconexaoTimer);
       this.isReconnecting = false;
+      if (!this.isConnected && this.telemetria.status === 'conectando') {
+        this.telemetria.status = 'desconectado';
+        this.telemetria.conectado = false;
+        this.notify();
+      }
     }
   }
 
@@ -707,6 +725,7 @@ class ObdBluetoothService {
 
     if (this.isConnected) {
       this.reconnectBackoffMs = 2000;
+      this.tentativasReconexaoLoop = 0;
       return;
     }
 
@@ -716,10 +735,18 @@ class ObdBluetoothService {
     this.reconnectTimeoutTimer = setTimeout(async () => {
       this.reconnectTimeoutTimer = null;
       if (!this.isConnected && !this.isReconnecting) {
-        const sucesso = await this.tentarReconexaoSilenciosa();
+        let sucesso = false;
+        try {
+          sucesso = await this.tentarReconexaoSilenciosa();
+        } catch (err: any) {
+          console.warn('[OBD Backoff] Erro tratado na reconexão silenciosa:', err?.message || err);
+          sucesso = false;
+        }
+
         if (sucesso) {
-          // Reset imediato para 1500–2000 ms assim que o adaptador responder
+          // Reset imediato ao conectar com sucesso
           this.reconnectBackoffMs = 2000;
+          this.tentativasReconexaoLoop = 0;
         } else {
           // Passo curto: 2000ms -> 3000ms -> 4000ms (teto máximo 4000ms)
           if (this.reconnectBackoffMs < 3000) {
@@ -1189,7 +1216,7 @@ class ObdBluetoothService {
       console.warn(`[OBD Loop] Erro na leitura serial: ${msg}`);
       if (msg.includes('not connected') || msg.includes('device') || msg.includes('closed') || msg.includes('broken pipe') || msg.includes('timeout') || msg.includes('busy')) {
         this.tentativasReconexaoLoop++;
-        console.warn(`[OBD Loop] Instabilidade no socket RFCOMM Bluetooth (falha ${this.tentativasReconexaoLoop}/15: ${msg})...`);
+        console.warn(`[OBD Loop] Instabilidade no socket RFCOMM Bluetooth (falha ${this.tentativasReconexaoLoop}/4: ${msg})...`);
         
         // Em falhas graves de socket ou busy, força desconexão limpa
         if (msg.includes('closed') || msg.includes('broken pipe') || msg.includes('busy')) {
@@ -1201,14 +1228,11 @@ class ObdBluetoothService {
           } catch (e) {}
         }
 
-        // Tolerância e debounce ampliados para até 15 ciclos consecutivos de falha antes de resetar enlace
-        // Garante que oscilações temporárias em paradas ou segundo plano não derrubem a corrida ativa
-        if (this.tentativasReconexaoLoop >= 15) {
-          console.warn('[OBD Loop] Limite de tolerância atingido (15 falhas consecutivas). Resetando enlace e agendando reconexão...');
+        // Tolerância máxima de 4 falhas consecutivas antes de encerrar enlace e iniciar reconexão real
+        if (this.tentativasReconexaoLoop >= 4) {
+          console.warn('[OBD Loop] Limite de 4 falhas consecutivas atingido. Resetando enlace e agendando reconexão...');
+          this.isConnected = false;
           this.desconectar(true);
-        } else {
-          // Tenta reconexão silenciosa transparente em background com backoff progressivo
-          this.agendarProximaReconexao();
         }
       }
     } finally {
@@ -1405,7 +1429,15 @@ class ObdBluetoothService {
       clearTimeout(this.desconexaoAgendadaTimer);
       this.desconexaoAgendadaTimer = null;
     }
+    if (!tentarReconectarAutomaticamente && this.reconnectTimeoutTimer) {
+      clearTimeout(this.reconnectTimeoutTimer);
+      this.reconnectTimeoutTimer = null;
+    }
     this.tentativasReconexaoLoop = 0;
+    this.falhasRpmConsecutivas = 0;
+    this.bufferResposta = '';
+    this.ultimoTimestampVelocidade = 0;
+    this.reconnectBackoffMs = 2000;
     this.pararKeepAliveLoop();
     this.pararLoopLeitura();
 

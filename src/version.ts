@@ -1,6 +1,6 @@
 export const APP_VERSION = '1.3.0';
-export const APP_BUILD_DATE = '2026-12-01';
-export const APP_BUILD_ID = 'build-296';
+export const APP_BUILD_DATE = '2026-12-02';
+export const APP_BUILD_ID = 'build-297';
 
 export function getFullVersionString(): string {
   return `v${APP_VERSION} (${APP_BUILD_ID}) - Nativo Zero-Touch`;
