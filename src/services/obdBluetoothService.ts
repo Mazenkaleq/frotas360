@@ -61,6 +61,10 @@ class ObdBluetoothService {
   private pollInterval: any = null;
   private isPolling: boolean = false;
   private falhasRpmConsecutivas: number = 0;
+  private ultimoRpmValido: number = 0;
+  private ultimoRpmValidoTime: number = 0;
+  private ultimaVelocidadeValida: number = 0;
+  private ultimaVelocidadeValidaTime: number = 0;
   private cicloContador: number = 0;
   private listeners: Set<ObdListener> = new Set();
   private bufferResposta: string = '';
@@ -1254,13 +1258,25 @@ class ObdBluetoothService {
 
     const upper = raw.toUpperCase();
 
-    // Se a ECU retornar NO DATA / UNABLE TO CONNECT no comando de RPM, contabiliza motor possivelmente desligado
+    // Se a ECU retornar NO DATA / UNABLE TO CONNECT no comando de RPM, aplica tolerância antes de zerar
+    // para evitar que microquedas transitórias em modo offline derrubem bruscamente RPM e velocidade
     if (comandoEnviado === '010C' && (upper.includes('NO DATA') || upper.includes('UNABLE TO CONNECT') || upper.includes('ERROR'))) {
       this.falhasRpmConsecutivas++;
-      if (this.falhasRpmConsecutivas >= 2) {
+      const tempoDesdeUltimoRpmValidoMs = this.ultimoRpmValidoTime > 0 ? (Date.now() - this.ultimoRpmValidoTime) : 999999;
+      const retencaoAtiva = this.isConnected && this.ultimoRpmValido > 0 && tempoDesdeUltimoRpmValidoMs < 6000;
+
+      if (this.falhasRpmConsecutivas >= 6 && !retencaoAtiva) {
         this.telemetria.rpm = 0;
         this.telemetria.velocidade = 0;
         this.notify();
+      } else if (retencaoAtiva) {
+        // Preserva últimos valores válidos recentes durante oscilação curta do adaptador
+        if (this.telemetria.rpm === 0 && this.ultimoRpmValido > 0) {
+          this.telemetria.rpm = this.ultimoRpmValido;
+        }
+        if (this.telemetria.velocidade === 0 && this.ultimaVelocidadeValida > 0 && (Date.now() - this.ultimaVelocidadeValidaTime < 6000)) {
+          this.telemetria.velocidade = this.ultimaVelocidadeValida;
+        }
       }
     }
 
@@ -1298,6 +1314,13 @@ class ObdBluetoothService {
       if (!isNaN(rpm) && rpm >= 0 && rpm <= 16383) {
         this.falhasRpmConsecutivas = 0;
         this.telemetria.rpm = rpm;
+        if (rpm > 0) {
+          this.ultimoRpmValido = rpm;
+          this.ultimoRpmValidoTime = Date.now();
+        } else {
+          this.ultimoRpmValido = 0;
+          this.ultimoRpmValidoTime = 0;
+        }
         this.notify();
       }
     }
@@ -1318,6 +1341,13 @@ class ObdBluetoothService {
         }
         this.ultimoTimestampVelocidade = agora;
         this.telemetria.velocidade = vel;
+        if (vel > 0) {
+          this.ultimaVelocidadeValida = vel;
+          this.ultimaVelocidadeValidaTime = agora;
+        } else {
+          this.ultimaVelocidadeValida = 0;
+          this.ultimaVelocidadeValidaTime = 0;
+        }
         this.telemetria.distanciaAcumuladaMetros = this.distanciaAcumuladaMetros;
         this.notify();
       }
@@ -1435,6 +1465,10 @@ class ObdBluetoothService {
     }
     this.tentativasReconexaoLoop = 0;
     this.falhasRpmConsecutivas = 0;
+    this.ultimoRpmValido = 0;
+    this.ultimoRpmValidoTime = 0;
+    this.ultimaVelocidadeValida = 0;
+    this.ultimaVelocidadeValidaTime = 0;
     this.bufferResposta = '';
     this.ultimoTimestampVelocidade = 0;
     this.reconnectBackoffMs = 2000;

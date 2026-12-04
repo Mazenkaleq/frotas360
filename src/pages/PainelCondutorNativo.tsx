@@ -234,6 +234,8 @@ export const PainelCondutorNativo: React.FC = () => {
   const motorDesligadoCorteRef = useRef<boolean>(false);
   // Cooldown pós-encerramento para bloquear reabertura imediata de corrida
   const ultimoEncerramentoRef = useRef<number>(0);
+  // Retenção curta do último RPM válido da ECU para blindar microquedas do Bluetooth/ELM327 offline
+  const ultimoRpmValidoRef = useRef<{ rpm: number; time: number }>({ rpm: 0, time: 0 });
 
   // Fila de buffer em memória para batch insert de alta performance no Supabase (BUILD-220)
   const bufferPontosSupabaseRef = useRef<PontoTelemetriaItem[]>([]);
@@ -717,23 +719,72 @@ export const PainelCondutorNativo: React.FC = () => {
         if (motAuth) {
           setMotorista(motAuth);
 
-          // Verifica se já possui sessão de viatura ativa
-          const sessao = await supabaseApi.getSessaoAtivaMotorista(motAuth.id);
+          // Verifica se já possui sessão de viatura ativa (online no Supabase ou fallback offline via SQLite local)
+          let sessao: SessaoViatura | null = null;
+          try {
+            sessao = await supabaseApi.getSessaoAtivaMotorista(motAuth.id);
+          } catch (errSessOnline) {
+            console.warn('[CondutorPWA] Falha ao consultar sessão ativa online (modo offline/rede instável):', errSessOnline);
+          }
+
+          if ((!sessao || sessao.status !== 'ativo') && sqliteStorage.isAvailable()) {
+            try {
+              const sessLocal = await sqliteStorage.obterSessaoAtivaLocal();
+              if (sessLocal?.id && (!sessLocal.motorista_id || String(sessLocal.motorista_id) === String(motAuth.id))) {
+                const tenantLocalConsistente = getTenantAtivoConsistente(sessLocal.tenant_id || motAuth.tenant_id || activeTenant?.id);
+                sessao = {
+                  id: String(sessLocal.id),
+                  tenant_id: tenantLocalConsistente,
+                  veiculo_id: sessLocal.veiculo_id,
+                  motorista_id: sessLocal.motorista_id || motAuth.id,
+                  iniciado_em: sessLocal.iniciada_em || new Date().toISOString(),
+                  status: 'ativo',
+                  origem_nome: 'Sessão Offline Ativa',
+                  km_inicial: Number(sessLocal.odometro_inicial || 0),
+                  device_uuid: gpsTrackerService.getState().deviceUuid || 'app-apk-nativo',
+                  criado_em: sessLocal.iniciada_em || new Date().toISOString()
+                };
+                console.info('[CondutorPWA] Sessão ativa hidratada do SQLite local (modo offline):', sessao.id);
+              }
+            } catch (errSessLocal) {
+              console.warn('[CondutorPWA] Falha ao recuperar sessão ativa do SQLite:', errSessLocal);
+            }
+          }
+
           if (sessao && sessao.status === 'ativo') {
+            const tenantSessaoConsistente = getTenantAtivoConsistente(sessao.tenant_id || motAuth.tenant_id || activeTenant?.id);
+            sessao = { ...sessao, tenant_id: tenantSessaoConsistente };
             setSessaoAtiva(sessao);
+            sessaoAtivaRef.current = sessao;
             setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
 
-            const veics = await supabaseApi.getVeiculos(undefined, sessao.tenant_id);
-            const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
+            let veics: Veiculo[] = [];
+            try {
+              veics = await supabaseApi.getVeiculos(undefined, tenantSessaoConsistente);
+            } catch {}
+
+            let v = veics.find(ve => String(ve.id) === String(sessao!.veiculo_id));
+            if (!v && sessao.veiculo_id) {
+              // Fallback offline mínimo para manter rastreamento e sessao_id vinculados mesmo sem rede na abertura
+              v = {
+                id: sessao.veiculo_id,
+                tenant_id: tenantSessaoConsistente,
+                placa: 'VIATURA',
+                modelo: 'Modo Offline',
+                odometro_km: Number(sessao.km_inicial || 0),
+                tipo_fonte_rastreamento: 'obd_bluetooth',
+                status_operacional: 'em_transito'
+              } as Veiculo;
+            }
             if (v) {
               setVeiculoAtivo(v);
-              // Garante que o trackerService receba a sessao_id ativa se o motorista recarregar o app,
-              // desativando persistência paralela no histórico para manter PainelCondutorNativo como emissor único
+              veiculoAtivoRef.current = v;
+              // Garante que o trackerService receba a sessao_id e tenant_id ativos se o motorista recarregar o app (online ou offline)
               gpsTrackerService.startTracking(v.id, {
                 motoristaId: motAuth.id,
                 motoristaNome: motAuth.nome,
                 sessaoId: sessao.id,
-                tenantId: sessao.tenant_id || v.tenant_id || motAuth.tenant_id,
+                tenantId: tenantSessaoConsistente,
                 tipoFonte: v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
                 nomeBluetooth: v.nome_bluetooth || 'OBDII',
                 velocidadeMinima: v.velocidade_minima_rastreio || 2.0,
@@ -1364,6 +1415,18 @@ export const PainelCondutorNativo: React.FC = () => {
                 origem_consumo: conexaoObdAtiva ? 'obd2_ecu' : 'estimativa_gps'
               };
 
+              if (obdLive.rpm > 0) {
+                ultimoRpmValidoRef.current = { rpm: obdLive.rpm, time: agora };
+              }
+              const rpmRecenteValido = (agora - ultimoRpmValidoRef.current.time <= 8000) ? ultimoRpmValidoRef.current.rpm : 0;
+              const rpmResilientePonto = motorDesligadoCorteRef.current
+                ? 0
+                : (obdLive.rpm > 0
+                  ? obdLive.rpm
+                  : (velKmH >= 2
+                    ? (rpmRecenteValido > 0 ? rpmRecenteValido : Math.min(4500, Math.round(900 + velKmH * 38)))
+                    : (rpmRecenteValido > 0 && obdLive.tensaoBateria >= 13.0 ? rpmRecenteValido : 0)));
+
               if (deveGravarHistorico || isPrimeiroPonto) {
                 // Fonte única de pontos TRACKING_BATCH, deduplicada em memória por (sessao_id + segundo UTC)
                 adicionarPontoBufferDeduplicado({
@@ -1373,8 +1436,8 @@ export const PainelCondutorNativo: React.FC = () => {
                   latitude: latEnvio,
                   longitude: lngEnvio,
                   velocidade: velKmH,
-                  rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
-                  ignicao: (obdLive.rpm > 0 || velKmH >= 1.5) ? 1 : 1,
+                  rpm: rpmResilientePonto,
+                  ignicao: motorDesligadoCorteRef.current ? 0 : ((rpmResilientePonto > 0 || velKmH >= 1.5) ? 1 : 1),
                   distanciaPercorridaM: deltaMetrosCalculado,
                   odometroKm: odoAtual,
                   precisaoGps: precisaoGpsSegura,
@@ -1391,7 +1454,7 @@ export const PainelCondutorNativo: React.FC = () => {
               }
 
               // Se houver corte de ignição detectado, bloqueia imediatamente o envio de telemetria residual
-              if (motorDesligadoCorteRef.current || (obdLive.rpm === 0 && velKmH === 0 && obdData.ignicao === false)) {
+              if (motorDesligadoCorteRef.current || (rpmResilientePonto === 0 && velKmH === 0 && obdData.ignicao === false)) {
                 return;
               }
 
@@ -1406,8 +1469,8 @@ export const PainelCondutorNativo: React.FC = () => {
                 longitude: lngEnvio,
                 velocidade: velKmH,
                 rumo: heading || 0,
-                ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : (motorDesligadoCorteRef.current ? 0 : (obdData.ignicao ? 1 : 0)),
-                rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
+                ignicao: (rpmResilientePonto > 0 || velKmH >= 1.5) ? 1 : (motorDesligadoCorteRef.current ? 0 : (obdData.ignicao ? 1 : 0)),
+                rpm: rpmResilientePonto,
                 temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
                 tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
                 nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
@@ -1415,7 +1478,7 @@ export const PainelCondutorNativo: React.FC = () => {
                 precisao_gps: precisaoGpsSegura,
                 distancia_percorrida_m: deltaMetrosCalculado,
                 dados_extras_json: dadosExtrasPayload,
-                status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
+                status_operacional: velKmH >= 1.5 ? 'em_transito' : 'parado_ligado',
                 // Deduplicação cirúrgica: histórico já é gravado via bufferPontosSupabaseRef em lotes.
                 // enviarTelemetriaPosicao mantém apenas a atualização instantânea do snapshot da viatura no CCO.
                 gravar_historico: false
@@ -1447,13 +1510,29 @@ export const PainelCondutorNativo: React.FC = () => {
       ultimoEnvioTelemetriaTimeRef.current = agora;
       const obdLive = obdBluetoothService.getTelemetria();
       const velObd = (obdLive.status === 'conectado_bluetooth' && obdLive.velocidade > 0) ? obdLive.velocidade : 0;
-      const velKmH = velObd >= 3.5 ? Math.round(velObd) : (ultimaVelocidadeRef.current >= 3.5 ? ultimaVelocidadeRef.current : 0);
+      const velKmH = velObd >= 1.5
+        ? Math.round(velObd)
+        : (ultimaVelocidadeRef.current >= 1.5 ? Math.round(ultimaVelocidadeRef.current) : 0);
 
-      // Transmite se houver sessão ativa e veículo em deslocamento ou com motor ligado em marcha lenta (RPM > 0)
       // Se a ignição foi cortada/desligada, bloqueia imediatamente o envio residual
       if (motorDesligadoCorteRef.current) return;
-      const deveTransmitir = sessaoAtiva && (velKmH >= 1 || (obdLive.rpm && obdLive.rpm > 0) || (obdData.rpm && obdData.rpm > 0));
-      if (!deveTransmitir) return;
+
+      if (obdLive.rpm > 0) {
+        ultimoRpmValidoRef.current = { rpm: obdLive.rpm, time: agora };
+      }
+      const rpmRecenteHb = (agora - ultimoRpmValidoRef.current.time <= 8000) ? ultimoRpmValidoRef.current.rpm : 0;
+      const rpmHbEfetivo = obdLive.rpm > 0
+        ? obdLive.rpm
+        : (obdData.rpm > 0
+          ? obdData.rpm
+          : (velKmH >= 2
+            ? (rpmRecenteHb > 0 ? rpmRecenteHb : Math.min(4500, Math.round(900 + velKmH * 38)))
+            : (rpmRecenteHb > 0 && (obdLive.tensaoBateria >= 13.0 || obdData.tensaoBateria >= 13.0) ? rpmRecenteHb : 0)));
+
+      const sessaoAtivaHb = sessaoAtiva || sessaoAtivaRef.current;
+      const sessaoIdHb = sessaoAtivaHb?.id ? String(sessaoAtivaHb.id) : null;
+      const deveTransmitir = Boolean(sessaoIdHb) && (velKmH >= 1.5 || rpmHbEfetivo > 0);
+      if (!deveTransmitir || !sessaoIdHb) return;
 
       const latEnvio = ultimaPosicaoGravadaRef.current?.lat
         ?? ultimoPontoCalculoVelRef.current?.lat
@@ -1471,9 +1550,9 @@ export const PainelCondutorNativo: React.FC = () => {
         ultimaPosicaoGravadaRef.current = { lat: latEnvio, lng: lngEnvio };
       }
 
-      const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
+      const deviceIdSessao = String(sessaoAtivaHb?.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
       const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
-      const tenantIdFinal = getTenantAtivoConsistente(sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id);
+      const tenantIdFinal = getTenantAtivoConsistente(sessaoAtivaHb?.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id);
 
       const odoBaseHb = Number(veiculoAtivo.odometro_km) || 0;
       const odoAtualHb = +(odoBaseHb + distanciaTotalRef.current).toFixed(2);
@@ -1481,7 +1560,7 @@ export const PainelCondutorNativo: React.FC = () => {
       const conexaoObdAtivaHb = obdLive.status === 'conectado_bluetooth' && obdLive.rpm > 0;
       const consumoInstantaneoHb = (obdLive.maf && obdLive.maf > 0 && velKmH > 0)
         ? Number((velKmH / ((obdLive.maf * 3600) / 10512)).toFixed(1))
-        : (velKmH >= 3.5 ? 12.0 : 0);
+        : (velKmH >= 1.5 ? 12.0 : 0);
       const litrosConsumidosHb = litrosConsumidosSessaoRef.current;
       const mediaRealHb = (distanciaTotalRef.current > 0 && litrosConsumidosHb > 0)
         ? Number((distanciaTotalRef.current / litrosConsumidosHb).toFixed(1))
@@ -1495,13 +1574,13 @@ export const PainelCondutorNativo: React.FC = () => {
         dispositivo_id: dispIdFinal,
         device_uuid: deviceIdSessao,
         motorista_id: motorista.id,
-        sessao_id: sessaoAtiva.id,
+        sessao_id: sessaoIdHb,
         latitude: latEnvio,
         longitude: lngEnvio,
         velocidade: velKmH,
         rumo: ultimoHeadingGravadoRef.current || 0,
-        ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
-        rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
+        ignicao: (rpmHbEfetivo > 0 || velKmH >= 1.5) ? 1 : 1,
+        rpm: rpmHbEfetivo,
         temperatura_motor: obdLive.temperaturaMotor > 0 ? obdLive.temperaturaMotor : undefined,
         tensao_bateria: obdLive.tensaoBateria > 0 ? obdLive.tensaoBateria : undefined,
         nivel_combustivel: obdLive.nivelCombustivel > 0 ? obdLive.nivelCombustivel : undefined,
@@ -1515,7 +1594,7 @@ export const PainelCondutorNativo: React.FC = () => {
           media_real_sessao_kml: mediaRealHb,
           origem_consumo: conexaoObdAtivaHb ? 'obd2_ecu' : 'estimativa_gps'
         },
-        status_operacional: velKmH >= 3.5 ? 'em_transito' : 'parado_ligado',
+        status_operacional: velKmH >= 1.5 ? 'em_transito' : 'parado_ligado',
         gravar_historico: false
       }).then((ok) => {
         if (ok) {
@@ -3216,13 +3295,21 @@ export const PainelCondutorNativo: React.FC = () => {
                     {/* Cluster Analógico Integrado: Temperatura (C-H), Tacômetro (RPM x100) e Combustível (E-F) */}
                     <div className="my-0.5">
                       {(() => {
-                        const rpmLive = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
-                        const ignicaoReal = Boolean(rpmLive > 0 || (obdData.tensaoBateria >= 13.0) || velocidade >= 3);
-                        const motorDesligadoLocal = !ignicaoReal || rpmLive === 0;
+                        const rpmDireto = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                        const rpmRecenteUi = (Date.now() - ultimoRpmValidoRef.current.time <= 8000) ? ultimoRpmValidoRef.current.rpm : 0;
+                        const rpmFallbackUi = motorDesligadoCorteRef.current
+                          ? 0
+                          : (rpmDireto > 0
+                            ? rpmDireto
+                            : (velocidade >= 2
+                              ? (rpmRecenteUi > 0 ? rpmRecenteUi : Math.min(4500, Math.round(900 + velocidade * 38)))
+                              : (Boolean(sessaoAtiva) && (obdData.tensaoBateria >= 13.0 || rpmRecenteUi > 0) ? (rpmRecenteUi || 850) : 0)));
+                        const ignicaoReal = !motorDesligadoCorteRef.current && Boolean(rpmFallbackUi > 0 || (obdData.tensaoBateria >= 13.0) || velocidade >= 1.5);
+                        const motorDesligadoLocal = motorDesligadoCorteRef.current || (!ignicaoReal && rpmFallbackUi === 0);
 
                         return (
                           <ClusterAnalogico
-                            rpm={motorDesligadoLocal ? 0 : rpmLive}
+                            rpm={motorDesligadoLocal ? 0 : rpmFallbackUi}
                             temperatura={motorDesligadoLocal ? 40 : (obdData.temperaturaMotor > 0 ? obdData.temperaturaMotor : ((obdData as any).temperatura ?? trackerState.lastPoint?.temperatura_motor ?? null))}
                             nivelCombustivel={obdData.nivelCombustivel > 0 ? obdData.nivelCombustivel : (trackerState.lastPoint?.nivel_combustivel ?? null)}
                             ignicaoLigada={!motorDesligadoLocal}
@@ -3236,7 +3323,12 @@ export const PainelCondutorNativo: React.FC = () => {
                     <div className="flex items-center justify-between mt-1 pt-1 border-t border-slate-800/80 text-[9px] text-slate-400 font-medium">
                       <span>Velocidade: <strong className="text-white font-mono">{velocidade} km/h</strong></span>
                       {(() => {
-                        const rpmVal = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                        const rpmDiretoRodape = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                        const rpmVal = motorDesligadoCorteRef.current
+                          ? 0
+                          : (rpmDiretoRodape > 0
+                            ? rpmDiretoRodape
+                            : (velocidade >= 2 ? Math.min(4500, Math.round(900 + velocidade * 38)) : 0));
                         let statusAc = 'Desligado';
                         let corAc = 'text-slate-500 font-mono';
                         if (rpmVal > 900) {
