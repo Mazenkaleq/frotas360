@@ -2925,13 +2925,30 @@ export class SupabaseApiClient {
     const supabaseAction = async () => {
       if (!isSupabaseConfigured || !supabase) return;
       try {
+        const agoraIso = sessao.iniciado_em || new Date().toISOString();
+        const sessaoIdStr = String(sessao.id);
+
+        // Fecha eventuais sessões residuais abertas do mesmo veículo com ID diferente para evitar sessões órfãs
+        await supabase
+          .from('sessoes_viatura')
+          .update({
+            status: 'finalizado',
+            status_sessao: 'finalizada',
+            finalizado_em: agoraIso,
+            encerrado_em: agoraIso
+          })
+          .eq('veiculo_id', String(sessao.veiculo_id))
+          .neq('id', sessaoIdStr)
+          .in('status_sessao', ['em_andamento', 'ativo', 'ativa', 'aberta']);
+
         const payloadSupabase = {
-          id: String(sessao.id),
+          id: sessaoIdStr,
           tenant_id: tenantConsistente,
           veiculo_id: String(sessao.veiculo_id),
           motorista_id: sessao.motorista_id ? String(sessao.motorista_id) : null,
-          iniciado_em: sessao.iniciado_em || new Date().toISOString(),
+          iniciado_em: agoraIso,
           hodometro_inicial: Number(sessao.hodometro_inicial || sessao.km_inicial || 0),
+          status: 'ativo',
           status_sessao: 'em_andamento',
           distancia_gps_m: 0,
           distancia_obd_m: 0,
@@ -5142,22 +5159,31 @@ export class SupabaseApiClient {
       try {
         const agoraIso = new Date().toISOString();
         if (targetSessaoId) {
+          const distGpsCalc = dadosFinais?.distancia_gps_m !== undefined && dadosFinais?.distancia_gps_m !== null
+            ? Math.round(Number(dadosFinais.distancia_gps_m))
+            : 0;
+          const distObdCalc = dadosFinais?.distancia_obd_m !== undefined && dadosFinais?.distancia_obd_m !== null
+            ? Math.round(Number(dadosFinais.distancia_obd_m))
+            : 0;
           const distKmCalc = dadosFinais?.distancia_final_m !== undefined && dadosFinais?.distancia_final_m !== null
             ? Number((Number(dadosFinais.distancia_final_m) / 1000).toFixed(2))
-            : (dadosFinais?.distancia_km ? Number(dadosFinais.distancia_km) : null);
+            : (dadosFinais?.distancia_km ? Number(dadosFinais.distancia_km) : Number((Math.max(distGpsCalc, distObdCalc) / 1000).toFixed(2)));
           const distMCalc = dadosFinais?.distancia_final_m !== undefined && dadosFinais?.distancia_final_m !== null
             ? Math.round(Number(dadosFinais.distancia_final_m))
-            : (distKmCalc ? Math.round(distKmCalc * 1000) : 0);
+            : (distKmCalc ? Math.round(distKmCalc * 1000) : Math.max(distGpsCalc, distObdCalc));
+          const encerradoEmCalc = dadosFinais?.encerrado_em || dadosFinais?.finalizado_em || agoraIso;
 
           await supabase.from('sessoes_viatura').update({
+            ...(dadosFinais || {}),
             status: 'finalizado',
             status_sessao: 'finalizada',
-            finalizado_em: agoraIso,
-            encerrado_em: agoraIso,
+            finalizado_em: encerradoEmCalc,
+            encerrado_em: encerradoEmCalc,
+            distancia_gps_m: distGpsCalc,
+            distancia_obd_m: distObdCalc,
             distancia_final_m: distMCalc,
             distancia_total_km: distKmCalc,
-            distancia_km: distKmCalc,
-            ...(dadosFinais || {})
+            distancia_km: distKmCalc
           }).eq('id', String(targetSessaoId));
         }
 

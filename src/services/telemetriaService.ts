@@ -92,6 +92,7 @@ const PROPRIEDADES_COMBUSTIVEL: Record<string, { razaoEstequiometrica: number; d
  * Criação e Abertura de Sessão 100% Nativa no Supabase
  */
 export async function iniciarSessaoSupabase(dados: {
+  sessaoId?: string | number | null;
   veiculoId: string | number;
   motoristaId?: string | number | null;
   tenantId?: string | number | null;
@@ -107,10 +108,12 @@ export async function iniciarSessaoSupabase(dados: {
   }
 
   const agoraIso = new Date().toISOString();
-  const sessaoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
+  const sessaoId = dados.sessaoId
+    ? String(dados.sessaoId)
+    : (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`);
   const tenantIdFinal = getTenantAtivoConsistente(dados.tenantId);
 
-  // 1. Fechar qualquer sessão anterior aberta para a viatura
+  // 1. Fechar qualquer sessão anterior aberta para a viatura (exceto o mesmo sessaoId em criação)
   try {
     await supabase
       .from('sessoes_viatura')
@@ -121,12 +124,13 @@ export async function iniciarSessaoSupabase(dados: {
         encerrado_em: agoraIso
       })
       .eq('veiculo_id', String(dados.veiculoId))
-      .in('status_sessao', ['em_andamento', 'ativo']);
+      .neq('id', sessaoId)
+      .in('status_sessao', ['em_andamento', 'ativo', 'ativa', 'aberta']);
   } catch (e) {
     console.warn('[iniciarSessaoSupabase] Falha ao fechar sessões residuais:', e);
   }
 
-  // 2. Inserir nova sessão ativa no Supabase
+  // 2. Inserir/atualizar sessão única ativa no Supabase (upsert por id evita duplicidade/órfãs)
   const payloadNovaSessao = {
     id: sessaoId,
     veiculo_id: String(dados.veiculoId),
@@ -145,7 +149,7 @@ export async function iniciarSessaoSupabase(dados: {
 
   const { data: novaSessao, error } = await supabase
     .from('sessoes_viatura')
-    .insert([payloadNovaSessao])
+    .upsert([payloadNovaSessao], { onConflict: 'id' })
     .select()
     .single();
 
@@ -1011,17 +1015,31 @@ export async function encerrarSessaoCompleta(
       }
     }
 
+    const distGpsM = dadosExtras?.distancia_gps_m !== undefined && dadosExtras?.distancia_gps_m !== null
+      ? Math.round(Number(dadosExtras.distancia_gps_m))
+      : 0;
+    const distObdM = dadosExtras?.distancia_obd_m !== undefined && dadosExtras?.distancia_obd_m !== null
+      ? Math.round(Number(dadosExtras.distancia_obd_m))
+      : 0;
+    const distFinalEfetivaM = dadosExtras?.distancia_final_m !== undefined && dadosExtras?.distancia_final_m !== null
+      ? Math.round(Number(dadosExtras.distancia_final_m))
+      : (distM > 0 ? distM : Math.max(distGpsM, distObdM));
+    const distFinalEfetivaKm = Number((distFinalEfetivaM / 1000).toFixed(2));
+    const encerradoEmFinal = dadosExtras?.encerrado_em || dadosExtras?.finalizado_em || agoraIso;
+
     const payloadSessao: Record<string, any> = {
+      ...(dadosExtras || {}),
       status: 'finalizado',
       status_sessao: 'finalizada',
-      finalizado_em: agoraIso,
-      encerrado_em: agoraIso,
-      distancia_final_m: distM,
-      distancia_total_km: distKm,
-      distancia_km: distKm,
+      finalizado_em: encerradoEmFinal,
+      encerrado_em: encerradoEmFinal,
+      distancia_gps_m: distGpsM,
+      distancia_obd_m: distObdM,
+      distancia_final_m: distFinalEfetivaM,
+      distancia_total_km: distFinalEfetivaKm,
+      distancia_km: distFinalEfetivaKm,
       tempo_movimento_segundos: dadosExtras?.tempoMovimento || dadosExtras?.tempo_movimento_segundos || 0,
-      tempo_parado_segundos: dadosExtras?.tempoParado || dadosExtras?.tempo_parado_segundos || 0,
-      ...(dadosExtras || {})
+      tempo_parado_segundos: dadosExtras?.tempoParado || dadosExtras?.tempo_parado_segundos || 0
     };
 
     if (idParaFechar) {
@@ -1040,10 +1058,13 @@ export async function encerrarSessaoCompleta(
         .update({
           status: 'finalizado',
           status_sessao: 'finalizada',
-          finalizado_em: agoraIso,
-          encerrado_em: agoraIso,
-          distancia_final_m: distM,
-          distancia_total_km: distKm
+          finalizado_em: encerradoEmFinal,
+          encerrado_em: encerradoEmFinal,
+          distancia_gps_m: distGpsM,
+          distancia_obd_m: distObdM,
+          distancia_final_m: distFinalEfetivaM,
+          distancia_total_km: distFinalEfetivaKm,
+          distancia_km: distFinalEfetivaKm
         })
         .eq('veiculo_id', String(veiculoId))
         .in('status_sessao', ['em_andamento', 'ativo']);
