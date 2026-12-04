@@ -13,6 +13,7 @@ export class TelemetriaQueueService {
   private sincronizando: boolean = false;
   private syncInterval: any = null;
   private migracaoConcluida: boolean = false;
+  private sessoesConfirmadasSupabase: Set<string> = new Set();
 
   private constructor() {
     this.init();
@@ -236,6 +237,204 @@ export class TelemetriaQueueService {
   }
 
   /**
+   * Faz upsert de uma sessão local/offline em `sessoes_viatura` preservando distâncias maiores já gravadas no Supabase
+   * e garantindo `distancia_gps_m`, `distancia_obd_m`, `distancia_final_m` e `encerrado_em`.
+   */
+  private async upsertSessaoOfflineNoSupabase(
+    sessao: {
+      id: string;
+      veiculo_id?: string | number | null;
+      motorista_id?: string | number | null;
+      tenant_id?: string | number | null;
+      iniciada_em?: string | null;
+      encerrada_em?: string | null;
+      odometro_inicial?: number | null;
+      odometro_final?: number | null;
+      distancia_gps_m?: number | null;
+      distancia_obd_m?: number | null;
+      distancia_final_m?: number | null;
+      status?: string | null;
+    },
+    distanciaPontosFilaM: number = 0
+  ): Promise<boolean> {
+    if (!isSupabaseConfigured || !supabase || !sessao?.id) return false;
+
+    const sessaoIdStr = String(sessao.id);
+    const tenantFinal = getTenantAtivoConsistente(sessao.tenant_id);
+    const ehFinalizada = String(sessao.status || '').toUpperCase() === 'FINALIZADA' || Boolean(sessao.encerrada_em);
+    const iniciadoIso = sessao.iniciada_em || new Date().toISOString();
+    const fimIso = ehFinalizada ? (sessao.encerrada_em || new Date().toISOString()) : null;
+
+    const odoIni = Number(sessao.odometro_inicial || 0);
+    const odoFim = sessao.odometro_final !== null && sessao.odometro_final !== undefined
+      ? Number(sessao.odometro_final)
+      : null;
+    const distDeltaOdoM = (odoFim !== null && odoFim > odoIni) ? Math.round((odoFim - odoIni) * 1000) : 0;
+    const distFilaM = Math.max(0, Math.round(Number(distanciaPontosFilaM || 0)));
+
+    let distGpsM = Math.max(Math.round(Number(sessao.distancia_gps_m || 0)), distDeltaOdoM, distFilaM);
+    let distObdM = Math.max(0, Math.round(Number(sessao.distancia_obd_m || 0)));
+    let distFinalM = Math.max(Math.round(Number(sessao.distancia_final_m || 0)), distObdM, distGpsM);
+
+    // Consulta existente no Supabase para nunca zerar distâncias já persistidas e preservar metadados obrigatórios
+    let existente: any = null;
+    try {
+      const { data } = await supabase
+        .from('sessoes_viatura')
+        .select('id, veiculo_id, motorista_id, tenant_id, iniciado_em, hodometro_inicial, distancia_gps_m, distancia_obd_m, distancia_final_m')
+        .eq('id', sessaoIdStr)
+        .maybeSingle();
+      existente = data || null;
+    } catch {}
+
+    if (existente) {
+      distGpsM = Math.max(distGpsM, Math.round(Number(existente.distancia_gps_m || 0)));
+      distObdM = Math.max(distObdM, Math.round(Number(existente.distancia_obd_m || 0)));
+      distFinalM = Math.max(distFinalM, Math.round(Number(existente.distancia_final_m || 0)), distObdM, distGpsM);
+    }
+
+    const veiculoIdFinal = sessao.veiculo_id
+      ? String(sessao.veiculo_id)
+      : (existente?.veiculo_id ? String(existente.veiculo_id) : null);
+
+    // Sem veiculo_id e sem registro prévio no Supabase, não é possível criar linha válida
+    if (!veiculoIdFinal) return false;
+
+    const distTotalKm = Number((distFinalM / 1000).toFixed(2));
+    const upsertPayload: Record<string, any> = {
+      id: sessaoIdStr,
+      tenant_id: existente?.tenant_id || tenantFinal,
+      veiculo_id: veiculoIdFinal,
+      motorista_id: sessao.motorista_id
+        ? String(sessao.motorista_id)
+        : (existente?.motorista_id ? String(existente.motorista_id) : null),
+      iniciado_em: existente?.iniciado_em || iniciadoIso,
+      hodometro_inicial: existente?.hodometro_inicial !== undefined && existente?.hodometro_inicial !== null
+        ? Number(existente.hodometro_inicial)
+        : odoIni,
+      status: ehFinalizada ? 'finalizado' : 'ativo',
+      status_sessao: ehFinalizada ? 'finalizada' : 'em_andamento',
+      distancia_gps_m: distGpsM,
+      distancia_obd_m: distObdM,
+      distancia_final_m: distFinalM,
+      distancia_total_km: distTotalKm,
+      distancia_km: distTotalKm
+    };
+
+    if (ehFinalizada && fimIso) {
+      upsertPayload.finalizado_em = fimIso;
+      upsertPayload.encerrado_em = fimIso;
+    }
+
+    if (odoFim !== null) {
+      upsertPayload.km_final = odoFim;
+      upsertPayload.hodometro_final = odoFim;
+    }
+
+    const { error: sessErr } = await supabase
+      .from('sessoes_viatura')
+      .upsert([upsertPayload], { onConflict: 'id' });
+
+    if (sessErr) {
+      const errDetail = sessErr?.message || JSON.stringify(sessErr);
+      console.warn(`[TelemetriaQueue] Falha no upsert da sessão ${sessaoIdStr} no Supabase: ${errDetail}`);
+      return false;
+    }
+
+    this.sessoesConfirmadasSupabase.add(sessaoIdStr);
+    if (this.sessoesConfirmadasSupabase.size > 500) {
+      const firstKey = this.sessoesConfirmadasSupabase.values().next().value;
+      if (firstKey) this.sessoesConfirmadasSupabase.delete(firstKey);
+    }
+    return true;
+  }
+
+  /**
+   * Garante que todas as sessões referenciadas nos lotes de pontos existam em `sessoes_viatura`
+   * ANTES de inserir registros em `historico_posicoes`.
+   */
+  private async garantirSessoesDosPontosNoSupabase(pontos: PontoOfflineFila[]): Promise<Map<string, number>> {
+    const somaDistPorSessao = new Map<string, number>();
+    const contextoPorSessao = new Map<string, {
+      id: string;
+      veiculo_id: string | number;
+      motorista_id?: string | number | null;
+      tenant_id?: string | number | null;
+      iniciada_em: string;
+      odometro_inicial?: number;
+      odometro_final?: number;
+    }>();
+
+    for (const p of pontos) {
+      if (!p.sessao_id) continue;
+      const sId = String(p.sessao_id);
+      const distItem = Number(p.distancia_percorrida_m || 0);
+      if (distItem > 0) {
+        somaDistPorSessao.set(sId, (somaDistPorSessao.get(sId) || 0) + distItem);
+      }
+
+      const odoItem = p.odometro_km !== undefined && p.odometro_km !== null ? Number(p.odometro_km) : undefined;
+      const atual = contextoPorSessao.get(sId);
+      if (!atual) {
+        contextoPorSessao.set(sId, {
+          id: sId,
+          veiculo_id: p.veiculo_id,
+          motorista_id: p.motorista_id || null,
+          tenant_id: p.tenant_id || undefined,
+          iniciada_em: p.capturado_em || new Date().toISOString(),
+          odometro_inicial: odoItem,
+          odometro_final: odoItem
+        });
+      } else {
+        if (odoItem !== undefined) {
+          if (atual.odometro_inicial === undefined) atual.odometro_inicial = odoItem;
+          atual.odometro_final = odoItem;
+        }
+        if (p.capturado_em && p.capturado_em < atual.iniciada_em) {
+          atual.iniciada_em = p.capturado_em;
+        }
+      }
+    }
+
+    if (!isSupabaseConfigured || !supabase) return somaDistPorSessao;
+
+    for (const [sId, ctx] of contextoPorSessao.entries()) {
+      if (this.sessoesConfirmadasSupabase.has(sId)) continue;
+
+      let sessaoLocal: any = null;
+      if (sqliteStorage.isAvailable()) {
+        try {
+          sessaoLocal = await sqliteStorage.obterSessaoLocalPorId(sId);
+        } catch {}
+      }
+
+      const ok = await this.upsertSessaoOfflineNoSupabase(
+        {
+          id: sId,
+          veiculo_id: sessaoLocal?.veiculo_id || ctx.veiculo_id,
+          motorista_id: sessaoLocal?.motorista_id || ctx.motorista_id || null,
+          tenant_id: sessaoLocal?.tenant_id || ctx.tenant_id,
+          iniciada_em: sessaoLocal?.iniciada_em || ctx.iniciada_em,
+          encerrada_em: sessaoLocal?.encerrada_em || null,
+          odometro_inicial: sessaoLocal?.odometro_inicial ?? ctx.odometro_inicial ?? 0,
+          odometro_final: sessaoLocal?.odometro_final ?? ctx.odometro_final ?? null,
+          distancia_gps_m: sessaoLocal?.distancia_gps_m ?? null,
+          distancia_obd_m: sessaoLocal?.distancia_obd_m ?? null,
+          distancia_final_m: sessaoLocal?.distancia_final_m ?? null,
+          status: sessaoLocal?.status || 'EM_ANDAMENTO'
+        },
+        somaDistPorSessao.get(sId) || 0
+      );
+
+      if (ok && sessaoLocal && sessaoLocal.sync_status === 'PENDING' && sqliteStorage.isAvailable()) {
+        await sqliteStorage.marcarSessaoSincronizada(sId).catch(() => {});
+      }
+    }
+
+    return somaDistPorSessao;
+  }
+
+  /**
    * Sincronizador em lote com o Supabase com preservação de ordem cronológica
    */
   public async descarregarParaSupabase(): Promise<boolean> {
@@ -245,35 +444,25 @@ export class TelemetriaQueueService {
     try {
       this.sincronizando = true;
 
-      // 1. Sincroniza sessoes finalizadas pendentes no SQLite nativo com o Supabase
-      if (sqliteStorage.isAvailable()) {
+      // Carrega previamente o próximo lote de pontos pendentes para somar distâncias por sessão e garantir
+      // que todas as sessões (abertas/finalizadas offline ou referenciadas pelos lotes) existam em sessoes_viatura ANTES de historico_posicoes
+      const pendentes = await this.obterPontosPendentes(50);
+      const somaDistPorSessao = await this.garantirSessoesDosPontosNoSupabase(pendentes || []);
+
+      // 1. Sincroniza todas as sessões locais pendentes (EM_ANDAMENTO e FINALIZADA) via upsert em sessoes_viatura
+      if (sqliteStorage.isAvailable() && isSupabaseConfigured && supabase) {
         try {
-          const sessoesPendentes = await sqliteStorage.obterSessoesFinalizadasPendentes();
-          if (sessoesPendentes && sessoesPendentes.length > 0 && isSupabaseConfigured && supabase) {
+          const sessoesPendentes = await sqliteStorage.obterSessoesPendentesSincronizacao();
+          if (sessoesPendentes && sessoesPendentes.length > 0) {
             for (const s of sessoesPendentes) {
-              const fimIso = s.encerrada_em || new Date().toISOString();
-              const updateData: Record<string, any> = {
-                status: 'finalizado',
-                status_sessao: 'finalizada',
-                finalizado_em: fimIso,
-                encerrado_em: fimIso
-              };
-              if (s.odometro_final !== null && s.odometro_final !== undefined) {
-                updateData.km_final = Number(s.odometro_final);
-                updateData.hodometro_final = Number(s.odometro_final);
-              }
+              const okSessao = await this.upsertSessaoOfflineNoSupabase(
+                s,
+                somaDistPorSessao.get(String(s.id)) || 0
+              );
 
-              const { error: sessErr } = await supabase
-                .from('sessoes_viatura')
-                .update(updateData)
-                .eq('id', String(s.id));
-
-              if (!sessErr) {
+              if (okSessao) {
                 await sqliteStorage.marcarSessaoSincronizada(s.id);
-                console.info(`[TelemetriaQueue] Sessão pendente ${s.id} sincronizada no Supabase.`);
-              } else {
-                const errDetail = sessErr?.message || JSON.stringify(sessErr);
-                console.warn(`[TelemetriaQueue] Falha ao sincronizar sessão ${s.id} no Supabase: ${errDetail}`);
+                console.info(`[TelemetriaQueue] Sessão offline ${s.id} sincronizada via upsert em sessoes_viatura.`);
               }
             }
           }
@@ -283,15 +472,32 @@ export class TelemetriaQueueService {
         }
       }
 
-      // 2. Sincroniza pontos pendentes de pontos_trajeto (se houver registros gravados offline)
+      // 2. Sincroniza pontos pendentes de pontos_trajeto (garantindo a sessão pai no Supabase antes de inserir)
       if (sqliteStorage.isAvailable() && isSupabaseConfigured && supabase) {
         try {
           const pontosTrajeto = await sqliteStorage.obterPontosTrajetoPendentes(50);
           if (pontosTrajeto && pontosTrajeto.length > 0) {
             const tenantAtivoFila = getTenantAtivoConsistente();
+
+            // Garante via upsert qualquer sessão referenciada por pontos_trajeto antes do batch insert
+            const sessoesTrajetoIds = Array.from(new Set(pontosTrajeto.map(pt => String(pt.sessao_id || '')).filter(Boolean)));
+            const veicPorSessao = new Map<string, string>();
+            for (const sId of sessoesTrajetoIds) {
+              const sessLocal = await sqliteStorage.obterSessaoLocalPorId(sId).catch(() => null);
+              if (sessLocal?.veiculo_id) {
+                veicPorSessao.set(sId, String(sessLocal.veiculo_id));
+                if (!this.sessoesConfirmadasSupabase.has(sId)) {
+                  const okSess = await this.upsertSessaoOfflineNoSupabase(sessLocal, somaDistPorSessao.get(sId) || 0);
+                  if (okSess && sessLocal.sync_status === 'PENDING') {
+                    await sqliteStorage.marcarSessaoSincronizada(sId).catch(() => {});
+                  }
+                }
+              }
+            }
+
             const trajetoBatch: PontoTelemetriaItem[] = pontosTrajeto.map(pt => ({
               sessaoId: pt.sessao_id,
-              veiculoId: pt.sessao_id, // Identificador de contexto
+              veiculoId: veicPorSessao.get(String(pt.sessao_id)) || pt.sessao_id,
               tenantId: tenantAtivoFila,
               latitude: Number(pt.latitude),
               longitude: Number(pt.longitude),
@@ -315,8 +521,7 @@ export class TelemetriaQueueService {
         }
       }
 
-      // 3. Sincroniza lote de posições pendentes da telemetria_queue
-      const pendentes = await this.obterPontosPendentes(50);
+      // 3. Sincroniza lote de posições pendentes da telemetria_queue (sessões já garantidas acima)
       if (!pendentes || pendentes.length === 0) return false;
 
       const ids = pendentes.map(p => p.id);

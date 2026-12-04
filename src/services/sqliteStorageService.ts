@@ -15,8 +15,10 @@ export interface ISqliteStorageService {
   contarPontosPendentes(): Promise<number>;
   limparTodaFila(): Promise<void>;
   salvarSessaoLocal(sessao: { id: string; veiculo_id: string | number; motorista_id: string | number; tenant_id: string | number; iniciada_em: string; odometro_inicial?: number }): Promise<void>;
-  encerrarSessaoLocal(id: string, encerrada_em?: string, odometro_final?: number): Promise<void>;
+  encerrarSessaoLocal(id: string, encerrada_em?: string, odometro_final?: number, distancias?: { distancia_gps_m?: number; distancia_obd_m?: number; distancia_final_m?: number }): Promise<void>;
   obterSessoesFinalizadasPendentes(): Promise<any[]>;
+  obterSessoesPendentesSincronizacao(): Promise<any[]>;
+  obterSessaoLocalPorId(id: string): Promise<any | null>;
   marcarSessaoSincronizada(id: string): Promise<void>;
   obterSessaoAtivaLocal(): Promise<any | null>;
   getConnection(): Promise<SQLiteDBConnection | null>;
@@ -148,6 +150,9 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
             encerrada_em TEXT,
             odometro_inicial REAL DEFAULT 0,
             odometro_final REAL,
+            distancia_gps_m REAL DEFAULT 0,
+            distancia_obd_m REAL DEFAULT 0,
+            distancia_final_m REAL DEFAULT 0,
             status TEXT CHECK(status IN ('EM_ANDAMENTO', 'FINALIZADA')) DEFAULT 'EM_ANDAMENTO',
             sync_status TEXT CHECK(sync_status IN ('PENDING', 'SYNCED')) DEFAULT 'PENDING'
           );
@@ -166,6 +171,13 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
         `;
 
         await this.db.execute(ddl);
+
+        // Migração idempotente para bancos SQLite locais pré-existentes sem colunas de distância
+        for (const col of ['distancia_gps_m', 'distancia_obd_m', 'distancia_final_m']) {
+          try {
+            await this.db.execute(`ALTER TABLE sessoes_locais ADD COLUMN ${col} REAL DEFAULT 0;`);
+          } catch {}
+        }
 
         // Tabela opcional de diagnóstico protegida contra falha
         try {
@@ -348,15 +360,36 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
     ]);
   }
 
-  public async encerrarSessaoLocal(id: string, encerrada_em?: string, odometro_final?: number): Promise<void> {
+  public async encerrarSessaoLocal(
+    id: string,
+    encerrada_em?: string,
+    odometro_final?: number,
+    distancias?: { distancia_gps_m?: number; distancia_obd_m?: number; distancia_final_m?: number }
+  ): Promise<void> {
     if (!this.isAvailable() || !this.db) return;
     const fimIso = encerrada_em || new Date().toISOString();
+    const distGps = distancias?.distancia_gps_m !== undefined ? Math.round(Number(distancias.distancia_gps_m)) : null;
+    const distObd = distancias?.distancia_obd_m !== undefined ? Math.round(Number(distancias.distancia_obd_m)) : null;
+    const distFinal = distancias?.distancia_final_m !== undefined ? Math.round(Number(distancias.distancia_final_m)) : null;
     const query = `
       UPDATE sessoes_locais 
-      SET status = 'FINALIZADA', encerrada_em = ?, odometro_final = ?, sync_status = 'PENDING'
+      SET status = 'FINALIZADA',
+          encerrada_em = ?,
+          odometro_final = COALESCE(?, odometro_final),
+          distancia_gps_m = COALESCE(?, distancia_gps_m),
+          distancia_obd_m = COALESCE(?, distancia_obd_m),
+          distancia_final_m = COALESCE(?, distancia_final_m),
+          sync_status = 'PENDING'
       WHERE id = ?;
     `;
-    await this.db.run(query, [fimIso, odometro_final !== undefined ? Number(odometro_final) : null, String(id)]);
+    await this.db.run(query, [
+      fimIso,
+      odometro_final !== undefined && odometro_final !== null ? Number(odometro_final) : null,
+      distGps,
+      distObd,
+      distFinal,
+      String(id)
+    ]);
   }
 
   public async atualizarStatusSessao(id: string, status: string = 'encerrado'): Promise<void> {
@@ -373,13 +406,40 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
   public async obterSessoesFinalizadasPendentes(): Promise<any[]> {
     if (!this.isAvailable() || !this.db) return [];
     const query = `
-      SELECT id, veiculo_id, motorista_id, tenant_id, iniciada_em, encerrada_em, odometro_inicial, odometro_final
+      SELECT id, veiculo_id, motorista_id, tenant_id, iniciada_em, encerrada_em,
+             odometro_inicial, odometro_final, distancia_gps_m, distancia_obd_m, distancia_final_m, status, sync_status
       FROM sessoes_locais
       WHERE status = 'FINALIZADA' AND sync_status = 'PENDING'
       ORDER BY encerrada_em ASC;
     `;
     const res = await this.db.query(query);
     return res.values || [];
+  }
+
+  public async obterSessoesPendentesSincronizacao(): Promise<any[]> {
+    if (!this.isAvailable() || !this.db) return [];
+    const query = `
+      SELECT id, veiculo_id, motorista_id, tenant_id, iniciada_em, encerrada_em,
+             odometro_inicial, odometro_final, distancia_gps_m, distancia_obd_m, distancia_final_m, status, sync_status
+      FROM sessoes_locais
+      WHERE sync_status = 'PENDING'
+      ORDER BY iniciada_em ASC;
+    `;
+    const res = await this.db.query(query);
+    return res.values || [];
+  }
+
+  public async obterSessaoLocalPorId(id: string): Promise<any | null> {
+    if (!this.isAvailable() || !this.db || !id) return null;
+    const query = `
+      SELECT id, veiculo_id, motorista_id, tenant_id, iniciada_em, encerrada_em,
+             odometro_inicial, odometro_final, distancia_gps_m, distancia_obd_m, distancia_final_m, status, sync_status
+      FROM sessoes_locais
+      WHERE id = ?
+      LIMIT 1;
+    `;
+    const res = await this.db.query(query, [String(id)]);
+    return res.values && res.values.length > 0 ? res.values[0] : null;
   }
 
   public async marcarSessaoSincronizada(id: string): Promise<void> {
