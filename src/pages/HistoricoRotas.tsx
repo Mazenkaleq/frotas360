@@ -1466,15 +1466,17 @@ const HistoricoRotas: React.FC = () => {
         let proximoSessaoIdx = 0;
 
         for (const seg of segmentosProcessados) {
-          let coordsSeg = (seg?.coordenadas || []).filter((c: any) => Array.isArray(c) && c.length >= 2);
+          let coordsSeg = (seg?.coordenadas || []).filter((c: any) => Array.isArray(c) && c.length >= 2 && !isNaN(Number(c[0])) && !isNaN(Number(c[1])) && (Number(c[0]) !== 0 || Number(c[1]) !== 0));
           if (coordsSeg.length < 2) continue;
 
-          // Se o segmento for 'original' (falha no matching OSRM ou trecho rural), aplica suavização Catmull-Rom para não cortar quarteirões
-          if (seg.tipo !== 'rua' && coordsSeg.length >= 2) {
+          // Se o segmento for 'original' (falha no matching OSRM ou trecho rural), aplica suavização Catmull-Rom apenas com >= 3 pontos
+          if (seg.tipo !== 'rua' && coordsSeg.length >= 3) {
             try {
               const coordsFormatadas = coordsSeg.map(c => ({ lat: c[0], lng: c[1] }));
               const suavizados = SnapToRoadService.suavizarCatmullRom(coordsFormatadas, 4);
-              coordsSeg = suavizados.map(p => [p.lat, p.lng] as [number, number]);
+              if (suavizados && suavizados.length >= 2) {
+                coordsSeg = suavizados.map(p => [p.lat, p.lng] as [number, number]);
+              }
             } catch (e) {
               console.warn('[HistoricoRotas] Falha ao suavizar segmento:', e);
             }
@@ -1518,6 +1520,82 @@ const HistoricoRotas: React.FC = () => {
               lineCap: 'round',
               lineJoin: 'round'
             }).addTo(routeLayerGroup);
+          }
+        }
+
+        // Garantia de renderização da polilinha (BUILD-303):
+        // Se segmentosProcessados descartou trechos curtos ou pontos sem sessao_id, desenha L.polyline diretamente
+        // sempre que existirem >= 2 pontos com coordenadas válidas no recorte exibido.
+        if (todasCoordenadas.length < 2 && historico.length >= 2) {
+          const pontosValidosMapa = historico.filter(
+            p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)) && (Number(p.latitude) !== 0 || Number(p.longitude) !== 0)
+          );
+
+          if (pontosValidosMapa.length >= 2) {
+            const gruposFallback = new Map<string, [number, number][]>();
+            pontosValidosMapa.forEach(p => {
+              const sKey = p.sessao_id && String(p.sessao_id).trim() && String(p.sessao_id) !== 'sem_sessao'
+                ? String(p.sessao_id).trim()
+                : 'sem_sessao';
+              if (!gruposFallback.has(sKey)) gruposFallback.set(sKey, []);
+              gruposFallback.get(sKey)!.push([Number(p.latitude), Number(p.longitude)]);
+            });
+
+            gruposFallback.forEach((coordsGrupo, sKey) => {
+              if (coordsGrupo.length < 2) return;
+              let coordsDesenho = coordsGrupo;
+              if (coordsGrupo.length >= 3) {
+                try {
+                  const suav = SnapToRoadService.suavizarCatmullRom(coordsGrupo.map(c => ({ lat: c[0], lng: c[1] })), 4);
+                  if (suav && suav.length >= 2) {
+                    coordsDesenho = suav.map(p => [p.lat, p.lng] as [number, number]);
+                  }
+                } catch {}
+              }
+
+              if (!sessaoIndexMap.has(sKey)) {
+                sessaoIndexMap.set(sKey, proximoSessaoIdx++);
+              }
+              const corPar = CORES_CORRIDAS[sessaoIndexMap.get(sKey)! % CORES_CORRIDAS.length];
+
+              L.polyline(coordsDesenho, {
+                color: corPar.glow,
+                weight: 7,
+                opacity: 0.3,
+                lineCap: 'round',
+                lineJoin: 'round'
+              }).addTo(routeLayerGroup);
+
+              L.polyline(coordsDesenho, {
+                color: corPar.principal,
+                weight: 4.5,
+                opacity: 0.95,
+                lineCap: 'round',
+                lineJoin: 'round'
+              }).addTo(routeLayerGroup);
+
+              totalPontosValidos += coordsDesenho.length;
+              if (!primeiroPonto) primeiroPonto = coordsDesenho[0];
+              ultimoPonto = coordsDesenho[coordsDesenho.length - 1];
+              coordsDesenho.forEach(c => todasCoordenadas.push(c));
+            });
+
+            // Fallback unificado caso pontos válidos do mesmo recorte tenham sessao_id misto/nulo com 1 ponto por grupo
+            if (todasCoordenadas.length < 2) {
+              const coordsUnificadas: [number, number][] = pontosValidosMapa.map(p => [Number(p.latitude), Number(p.longitude)]);
+              L.polyline(coordsUnificadas, {
+                color: '#0284c7',
+                weight: 4.5,
+                opacity: 0.95,
+                lineCap: 'round',
+                lineJoin: 'round'
+              }).addTo(routeLayerGroup);
+
+              totalPontosValidos += coordsUnificadas.length;
+              if (!primeiroPonto) primeiroPonto = coordsUnificadas[0];
+              ultimoPonto = coordsUnificadas[coordsUnificadas.length - 1];
+              coordsUnificadas.forEach(c => todasCoordenadas.push(c));
+            }
           }
         }
 

@@ -266,11 +266,13 @@ export const PainelCondutorNativo: React.FC = () => {
   const persistirLoteNaFilaOffline = async (lote: PontoTelemetriaItem[]) => {
     for (const p of lote) {
       const captIso = p.capturadoEm || new Date().toISOString();
+      const sessaoIdSeguro = p.sessaoId || sessaoAtivaRef.current?.id || null;
+      const tenantIdSeguro = getTenantAtivoConsistente(p.tenantId || sessaoAtivaRef.current?.tenant_id || veiculoAtivoRef.current?.tenant_id);
       const pontoFila: PontoOfflineFila = {
-        id: `${p.veiculoId}-${p.sessaoId || 'sem'}-${obterSegundoUtc(captIso)}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `${p.veiculoId}-${sessaoIdSeguro || 'sem'}-${obterSegundoUtc(captIso)}-${Math.random().toString(36).slice(2, 6)}`,
         veiculo_id: p.veiculoId,
-        tenant_id: p.tenantId || undefined,
-        sessao_id: p.sessaoId || null,
+        tenant_id: tenantIdSeguro,
+        sessao_id: sessaoIdSeguro,
         device_uuid: gpsTrackerService.getState().deviceUuid || 'app-condutor-apk',
         latitude: Number(p.latitude),
         longitude: Number(p.longitude),
@@ -731,6 +733,7 @@ export const PainelCondutorNativo: React.FC = () => {
                 motoristaId: motAuth.id,
                 motoristaNome: motAuth.nome,
                 sessaoId: sessao.id,
+                tenantId: sessao.tenant_id || v.tenant_id || motAuth.tenant_id,
                 tipoFonte: v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
                 nomeBluetooth: v.nome_bluetooth || 'OBDII',
                 velocidadeMinima: v.velocidade_minima_rastreio || 2.0,
@@ -1090,12 +1093,16 @@ export const PainelCondutorNativo: React.FC = () => {
           }
         }
 
-        // 1. Leitura bruta de velocidade do GPS e do OBD2 com Deadband (3.5 km/h) e Spike Filter (160 km/h)
-        const velGpsBruta = (speed !== null && !isNaN(speed) && speed >= 0) ? +(speed * 3.6).toFixed(1) : 0;
+        // 1. Leitura bruta de velocidade do GPS e do OBD2 + fallback amortecido via Haversine em modo offline
+        const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+        const speedGpsValido = speed !== null && speed !== undefined && !isNaN(speed) && speed >= 0;
+        const velGpsBruta = speedGpsValido ? +(speed * 3.6).toFixed(1) : 0;
         const obdLive = obdBluetoothService.getTelemetria();
         const velObd = (obdLive.status === 'conectado_bluetooth' && obdLive.velocidade > 0) ? obdLive.velocidade : 0;
 
-        // 2. Filtro contra Picos Absurdos de Velocidade (Spike Filter de Antena GPS)
+        let velFallbackHaversine = 0;
+
+        // 2. Filtro contra Picos Absurdos de Velocidade (Spike Filter de Antena GPS) + Fallback Haversine
         if (ultimoPontoCalculoVelRef.current) {
           const ultLat = ultimoPontoCalculoVelRef.current.lat;
           const ultLng = ultimoPontoCalculoVelRef.current.lng;
@@ -1106,33 +1113,43 @@ export const PainelCondutorNativo: React.FC = () => {
           if (dtSeg > 0 && dtSeg < 3) {
             const velCalculada = (distM / dtSeg) * 3.6;
             const deltaVelPorSeg = Math.abs(velGpsBruta - ultimaVelocidadeRef.current) / Math.max(0.5, dtSeg);
-            if (velGpsBruta > 130 || velCalculada > 130 || (velObd === 0 && deltaVelPorSeg > 35)) {
+            if (velGpsBruta > 130 || velCalculada > 130 || (velObd === 0 && speedGpsValido && deltaVelPorSeg > 35)) {
               console.warn('[CondutorPWA] Spike de GPS descartado (ruído de antena):', { velGpsBruta, velCalculada: Math.round(velCalculada), distM: Math.round(distM), dtSeg });
               return;
             }
           }
+
+          // Fallback amortecido via Haversine + deltaT quando coords.speed estiver ausente/negativo (ou zerado offline) e OBD2 sem velocidade
+          if (velObd <= 0 && (!speedGpsValido || (isOffline && velGpsBruta < 1.5)) && dtSeg >= 0.5 && dtSeg <= 15 && distM >= 2 && precisaoGps <= 80) {
+            const velHaversineBruta = Math.min(140, (distM / dtSeg) * 3.6);
+            velFallbackHaversine = ultimaVelocidadeRef.current > 0
+              ? +((velHaversineBruta * 0.65) + (ultimaVelocidadeRef.current * 0.35)).toFixed(1)
+              : +velHaversineBruta.toFixed(1);
+          }
+
           ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
         } else {
           ultimoPontoCalculoVelRef.current = { lat: latitude, lng: longitude, time: agora };
         }
 
-        // 3. Velocidade Mínima de Corte (Deadband < 4.0 km/h) e Prioridade OBD2 (BUILD-151/152):
+        // 3. Velocidade Resiliente com Prioridade OBD2 e Deadband reduzido (>= 1.5 km/h em movimento real):
+        const velGpsEfetiva = (speedGpsValido && velGpsBruta >= 1.5) ? velGpsBruta : Math.max(velGpsBruta, velFallbackHaversine);
         let velKmH = 0;
         if (velObd > 0) {
           velKmH = Math.round(velObd);
-        } else if (velGpsBruta < 4) {
+        } else if (velGpsEfetiva < 1.5) {
           velKmH = 0;
         } else {
-          velKmH = Math.round(velGpsBruta);
+          velKmH = Math.round(velGpsEfetiva);
         }
 
-        if (velKmH >= 4 && velKmH <= 160 && velKmH > picoVelocidadeRef.current) {
+        if (velKmH >= 2 && velKmH <= 160 && velKmH > picoVelocidadeRef.current) {
           picoVelocidadeRef.current = velKmH;
         }
 
         ultimaVelocidadeRef.current = velKmH;
 
-        // Atualização imediata do velocímetro na interface (60 FPS isolado de IO)
+        // Atualização imediata e suave do velocímetro na interface (ClusterAnalogico) mesmo totalmente offline
         setVelocidade(velKmH);
 
         // Calcula deslocamento em relação ao último ponto gravado no traçado
@@ -1148,8 +1165,11 @@ export const PainelCondutorNativo: React.FC = () => {
           distanciaMetros = 999; // Primeiro ponto do turno (origem)
         }
 
-        const emMovimentoReal = velKmH >= 2.0 && distanciaMetros >= 5;
-        const statusOperacional = velKmH >= 2.0 ? 'em_transito' : 'parado_ligado';
+        const precisaoMaxTrajeto = isOffline ? 80 : 50;
+        const emMovimentoReal = isOffline
+          ? ((velKmH >= 1.5 && distanciaMetros >= 3) || (distanciaMetros >= 3 && precisaoGps <= 80))
+          : (velKmH >= 1.5 && distanciaMetros >= 5);
+        const statusOperacional = velKmH >= 1.5 ? 'em_transito' : 'parado_ligado';
 
         // Atualiza a viatura ativa na memória da tela
         setVeiculoAtivo(prev => prev ? {
@@ -1163,7 +1183,7 @@ export const PainelCondutorNativo: React.FC = () => {
         } : null);
 
         // 4. Acúmulo de distância percorrida na corrida atual com Trava Estrita de Odômetro Parado
-        if (velKmH >= 2.0) {
+        if (velKmH >= 1.5) {
           if (ultimaPosicaoOdometroRef.current) {
             const distMetrosOdo = calcularDistanciaMetros(
               ultimaPosicaoOdometroRef.current.lat,
@@ -1171,9 +1191,11 @@ export const PainelCondutorNativo: React.FC = () => {
               latitude,
               longitude
             );
+            const distMinOdo = isOffline ? 3 : 5;
+            const precMaxOdoIntermediaria = isOffline ? 80 : 50;
 
             // Rejeição estrita de pontos GPS com baixa precisão (> 25m) para odometria pura
-            if (distMetrosOdo >= 5 && distMetrosOdo <= 300 && precisaoGps <= 25) {
+            if (distMetrosOdo >= distMinOdo && distMetrosOdo <= 300 && precisaoGps <= 25) {
               distanciaGpsMetrosRef.current += Math.round(distMetrosOdo);
 
               // Odometria OBD2 integrada da ECU (Modalidade B)
@@ -1195,8 +1217,8 @@ export const PainelCondutorNativo: React.FC = () => {
               distanciaTotalRef.current = novaDistKm;
               setDistanciaTotal(novaDistKm);
               ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
-            } else if (distMetrosOdo >= 5 && distMetrosOdo <= 300 && precisaoGps <= 50) {
-              // Permite avanço em condições intermediárias caso já tenha GPS consolidado
+            } else if (distMetrosOdo >= distMinOdo && distMetrosOdo <= 300 && precisaoGps <= precMaxOdoIntermediaria) {
+              // Permite avanço em condições intermediárias ou offline caso já tenha GPS consolidado
               distanciaGpsMetrosRef.current += Math.round(distMetrosOdo);
               const obdAcum = obdBluetoothService.getDistanciaAcumuladaMetros();
               if (obdAcum > 0) distanciaObdMetrosRef.current = obdAcum;
@@ -1209,20 +1231,22 @@ export const PainelCondutorNativo: React.FC = () => {
               setDistanciaTotal(novaDistKm);
               ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
             }
-          } else if (precisaoGps <= 25) {
+          } else if (precisaoGps <= (isOffline ? 80 : 25)) {
             ultimaPosicaoOdometroRef.current = { lat: latitude, lng: longitude };
           }
         }
 
-        // NÃO registra novo ponto no traçado local se estiver parado ou deslocamento < 15 metros
-        if (emMovimentoReal && precisaoGps <= 50) {
+        // Registra ponto no traçado local
+        if (emMovimentoReal && precisaoGps <= precisaoMaxTrajeto) {
           setCoordenadasTrajeto(prev => [...prev, [latitude, longitude]]);
         }
 
-        // 5. Gravação de Trajeto vs Parada Real:
-        // Só insere novo ponto em historico_posicoes no ponto inicial ou se houve movimento real (vel >= 3.0 km/h e dist >= 10m)
+        // 5. Gravação de Trajeto vs Parada Real (com registro periódico 8-10s em modo offline para rota contínua):
         const isPrimeiroPonto = !ultimaPosicaoGravadaRef.current;
-        const deveGravarHistorico = isPrimeiroPonto || (emMovimentoReal && precisaoGps <= 50);
+        const tempoDesdeUltGravacaoMs = agora - (ultimaGravacaoHistoricoTimeRef.current || 0);
+        const ignicaoAtivaOffline = velKmH >= 1.5 || obdLive.rpm > 0 || obdLive.ignicao !== false;
+        const heartbeatOfflineRota = isOffline && tempoDesdeUltGravacaoMs >= 8000 && ignicaoAtivaOffline && precisaoGps <= 80;
+        const deveGravarHistorico = isPrimeiroPonto || (emMovimentoReal && precisaoGps <= precisaoMaxTrajeto) || heartbeatOfflineRota;
 
         const tempoDesdeUltimoEnvio = agora - (ultimoEnvioTelemetriaTimeRef.current || 0);
         const deveEnviarD1 = deveGravarHistorico || (tempoDesdeUltimoEnvio >= 4000);
@@ -1243,6 +1267,34 @@ export const PainelCondutorNativo: React.FC = () => {
             const deviceIdSessao = String(sessaoAtiva.device_uuid || gpsTrackerService.getState().deviceUuid || 'app-condutor-apk');
             const dispIdFinal = String(veiculoAtivo.dispositivo_id || deviceIdSessao || 'app-condutor-apk');
             const tenantIdFinal = getTenantAtivoConsistente(sessaoAtiva.tenant_id || veiculoAtivo.tenant_id || motorista.tenant_id);
+
+            // Garante sessao_id válido antes de enfileirar/gravar qualquer ponto (recupera ou cria sessão local no SQLite se ausente)
+            let sessaoIdGarantido = (sessaoAtiva?.id && String(sessaoAtiva.id).trim() && String(sessaoAtiva.id) !== 'sem_sessao')
+              ? String(sessaoAtiva.id)
+              : (sessaoAtivaRef.current?.id ? String(sessaoAtivaRef.current.id) : '');
+
+            if (!sessaoIdGarantido) {
+              try {
+                const sessLocal = sqliteStorage.isAvailable() ? await sqliteStorage.obterSessaoAtivaLocal() : null;
+                if (sessLocal?.id) {
+                  sessaoIdGarantido = String(sessLocal.id);
+                } else {
+                  sessaoIdGarantido = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sess-${agora}`;
+                  if (sqliteStorage.isAvailable()) {
+                    await sqliteStorage.salvarSessaoLocal({
+                      id: sessaoIdGarantido,
+                      veiculo_id: veiculoAtivo.id,
+                      motorista_id: motorista.id,
+                      tenant_id: tenantIdFinal,
+                      iniciada_em: new Date(agora).toISOString(),
+                      odometro_inicial: Number(veiculoAtivo.odometro_km) || 0
+                    });
+                  }
+                }
+              } catch {
+                sessaoIdGarantido = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sess-${agora}`;
+              }
+            }
 
             // 0. Cálculo contínuo de Haversine em metros e anti-drift
             let deltaMetrosCalculado = 0;
@@ -1315,14 +1367,14 @@ export const PainelCondutorNativo: React.FC = () => {
               if (deveGravarHistorico || isPrimeiroPonto) {
                 // Fonte única de pontos TRACKING_BATCH, deduplicada em memória por (sessao_id + segundo UTC)
                 adicionarPontoBufferDeduplicado({
-                  sessaoId: sessaoAtiva.id,
+                  sessaoId: sessaoIdGarantido,
                   veiculoId: veiculoAtivo.id,
                   tenantId: tenantIdFinal,
                   latitude: latEnvio,
                   longitude: lngEnvio,
                   velocidade: velKmH,
                   rpm: obdLive.rpm > 0 ? obdLive.rpm : 0,
-                  ignicao: (obdLive.rpm > 0 || velKmH >= 2) ? 1 : 1,
+                  ignicao: (obdLive.rpm > 0 || velKmH >= 1.5) ? 1 : 1,
                   distanciaPercorridaM: deltaMetrosCalculado,
                   odometroKm: odoAtual,
                   precisaoGps: precisaoGpsSegura,
@@ -1332,8 +1384,8 @@ export const PainelCondutorNativo: React.FC = () => {
                   capturadoEm: new Date(agora).toISOString()
                 });
 
-                // Se o buffer atingir 3 pontos (ou for o primeiro ponto), dispara envio em lote imediatamente
-                if (bufferPontosSupabaseRef.current.length >= 3 || isPrimeiroPonto) {
+                // Se offline (persiste imediatamente na fila SQLite/IndexedDB), ou se atingir 3 pontos / 1º ponto, descarrega buffer
+                if (isOffline || bufferPontosSupabaseRef.current.length >= 3 || isPrimeiroPonto) {
                   descarregarBufferSupabase().catch(() => {});
                 }
               }
@@ -1349,7 +1401,7 @@ export const PainelCondutorNativo: React.FC = () => {
                 dispositivo_id: dispIdFinal,
                 device_uuid: deviceIdSessao,
                 motorista_id: motorista.id,
-                sessao_id: sessaoAtiva.id,
+                sessao_id: sessaoIdGarantido,
                 latitude: latEnvio,
                 longitude: lngEnvio,
                 velocidade: velKmH,
@@ -2164,6 +2216,7 @@ export const PainelCondutorNativo: React.FC = () => {
         motoristaId: motorista.id,
         motoristaNome: motorista.nome,
         sessaoId: novaSessao.id,
+        tenantId: novaSessao.tenant_id || veiculo.tenant_id || motorista.tenant_id,
         deviceUuid: novaSessao.device_uuid || 'app-apk-nativo',
         tipoFonte: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
         nomeBluetooth: veiculo.nome_bluetooth || 'OBDII',
