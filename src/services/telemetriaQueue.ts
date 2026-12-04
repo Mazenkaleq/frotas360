@@ -11,6 +11,7 @@ export class TelemetriaQueueService {
   private static instance: TelemetriaQueueService;
   private dbPromise: Promise<IDBDatabase> | null = null;
   private sincronizando: boolean = false;
+  private drenandoLotes: boolean = false;
   private syncInterval: any = null;
   private migracaoConcluida: boolean = false;
   private sessoesConfirmadasSupabase: Set<string> = new Set();
@@ -473,6 +474,7 @@ export class TelemetriaQueueService {
       }
 
       // 2. Sincroniza pontos pendentes de pontos_trajeto (garantindo a sessão pai no Supabase antes de inserir)
+      let sincronizouPontosTrajeto = false;
       if (sqliteStorage.isAvailable() && isSupabaseConfigured && supabase) {
         try {
           const pontosTrajeto = await sqliteStorage.obterPontosTrajetoPendentes(50);
@@ -482,8 +484,12 @@ export class TelemetriaQueueService {
             // Garante via upsert qualquer sessão referenciada por pontos_trajeto antes do batch insert
             const sessoesTrajetoIds = Array.from(new Set(pontosTrajeto.map(pt => String(pt.sessao_id || '')).filter(Boolean)));
             const veicPorSessao = new Map<string, string>();
+            const tenantPorSessao = new Map<string, string>();
             for (const sId of sessoesTrajetoIds) {
               const sessLocal = await sqliteStorage.obterSessaoLocalPorId(sId).catch(() => null);
+              if (sessLocal?.tenant_id) {
+                tenantPorSessao.set(sId, String(sessLocal.tenant_id));
+              }
               if (sessLocal?.veiculo_id) {
                 veicPorSessao.set(sId, String(sessLocal.veiculo_id));
                 if (!this.sessoesConfirmadasSupabase.has(sId)) {
@@ -495,23 +501,27 @@ export class TelemetriaQueueService {
               }
             }
 
-            const trajetoBatch: PontoTelemetriaItem[] = pontosTrajeto.map(pt => ({
-              sessaoId: pt.sessao_id,
-              veiculoId: veicPorSessao.get(String(pt.sessao_id)) || pt.sessao_id,
-              tenantId: tenantAtivoFila,
-              latitude: Number(pt.latitude),
-              longitude: Number(pt.longitude),
-              velocidade: 0,
-              rpm: 0,
-              ignicao: 1,
-              eventoTipo: 'TRAJETO_OFFLINE',
-              capturadoEm: pt.criado_em
-            }));
+            const trajetoBatch: PontoTelemetriaItem[] = pontosTrajeto.map(pt => {
+              const sKey = String(pt.sessao_id || '');
+              return {
+                sessaoId: pt.sessao_id,
+                veiculoId: veicPorSessao.get(sKey) || pt.sessao_id,
+                tenantId: tenantPorSessao.get(sKey) || tenantAtivoFila,
+                latitude: Number(pt.latitude),
+                longitude: Number(pt.longitude),
+                velocidade: 0,
+                rpm: 0,
+                ignicao: 1,
+                eventoTipo: 'TRAJETO_OFFLINE',
+                capturadoEm: pt.criado_em
+              };
+            });
 
             const okTrajeto = await gravarLoteTelemetriaSupabase(trajetoBatch);
             if (okTrajeto) {
               const trajetoIds = pontosTrajeto.map(p => Number(p.id));
               await sqliteStorage.marcarPontosTrajetoSincronizados(trajetoIds);
+              sincronizouPontosTrajeto = true;
               console.info(`[TelemetriaQueue] ${trajetoIds.length} pontos de pontos_trajeto sincronizados e purgados com sucesso.`);
             }
           }
@@ -522,7 +532,7 @@ export class TelemetriaQueueService {
       }
 
       // 3. Sincroniza lote de posições pendentes da telemetria_queue (sessões já garantidas acima)
-      if (!pendentes || pendentes.length === 0) return false;
+      if (!pendentes || pendentes.length === 0) return sincronizouPontosTrajeto;
 
       const ids = pendentes.map(p => p.id);
 
@@ -591,20 +601,66 @@ export class TelemetriaQueueService {
   }
 
   /**
-   * Inicia sincronizador em background contínuo
+   * Drena múltiplos lotes sequencialmente (até maxLotes por ciclo) sem aguardar intervalo de 5s entre cada lote.
+   * Quando reabilitarErros=true, restaura itens em ERROR/SYNCING para PENDING com tentativas=0 antes de drenar.
+   */
+  public async drenarTodosOsLotes(reabilitarErros: boolean = false, maxLotes: number = 20): Promise<void> {
+    if (this.drenandoLotes) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    this.drenandoLotes = true;
+    try {
+      if (reabilitarErros && sqliteStorage.isAvailable() && !this.sincronizando) {
+        try {
+          await sqliteStorage.reabilitarPontosComErro();
+        } catch (errReab) {
+          console.warn('[TelemetriaQueue] Falha ao reabilitar pontos em ERROR no SQLite:', errReab);
+        }
+      }
+
+      let lotesProcessados = 0;
+      while (lotesProcessados < maxLotes) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+        const enviouLote = await this.descarregarParaSupabase();
+        if (!enviouLote) break;
+        lotesProcessados++;
+      }
+    } finally {
+      this.drenandoLotes = false;
+    }
+  }
+
+  /**
+   * Acionado imediatamente ao reconectar rede ou retornar ao primeiro plano online
+   */
+  public async drenarFilaCompletaAoReconectar(): Promise<void> {
+    return this.drenarTodosOsLotes(true, 20);
+  }
+
+  /**
+   * Inicia sincronizador em background contínuo com gatilhos imediatos de reconexão e retorno ao primeiro plano
    */
   public iniciarSincronizadorBackground(): void {
     if (this.syncInterval) return;
 
     if (typeof window !== 'undefined') {
       window.addEventListener('online', () => {
-        console.log('[TelemetriaQueue] Conexão restabelecida. Descarregando fila offline para o Supabase...');
-        this.descarregarParaSupabase().catch(() => {});
+        console.log('[TelemetriaQueue] Conexão restabelecida. Reabilitando erros e drenando fila offline para o Supabase...');
+        this.drenarFilaCompletaAoReconectar().catch(() => {});
+      });
+    }
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine)) {
+          console.log('[TelemetriaQueue] App em primeiro plano online. Disparando drenagem de fila offline...');
+          this.drenarFilaCompletaAoReconectar().catch(() => {});
+        }
       });
     }
 
     this.syncInterval = setInterval(() => {
-      this.descarregarParaSupabase().catch(() => {});
+      this.drenarTodosOsLotes(false, 20).catch(() => {});
     }, 5000);
   }
 

@@ -11,6 +11,7 @@ export interface ISqliteStorageService {
   obterPontosPendentes(limite?: number): Promise<PontoOfflineFila[]>;
   marcarComoSincronizando(ids: (string | number)[]): Promise<void>;
   marcarComoErro(ids: (string | number)[], erro: string): Promise<void>;
+  reabilitarPontosComErro(): Promise<void>;
   deletarPontosSincronizados(ids: (string | number)[]): Promise<void>;
   contarPontosPendentes(): Promise<number>;
   limparTodaFila(): Promise<void>;
@@ -319,6 +320,15 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       WHERE id IN (${placeholders});
     `;
     await this.db.run(query, [erro, ...ids.map(String)]);
+  }
+
+  public async reabilitarPontosComErro(): Promise<void> {
+    if (!this.isAvailable() || !this.db) return;
+    await this.db.execute(`
+      UPDATE telemetria_queue
+      SET sync_status = 'PENDING', tentativas = 0
+      WHERE sync_status = 'ERROR' OR sync_status = 'SYNCING';
+    `);
   }
 
   public async deletarPontosSincronizados(ids: (string | number)[]): Promise<void> {

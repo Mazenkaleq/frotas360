@@ -1,7 +1,7 @@
 import { PontoOfflineFila, TipoFonteRastreamento } from '../types';
 import { supabaseApi } from './supabaseApi';
 import { obdBluetoothService } from './obdBluetoothService';
-import { telemetriaService, filtrarPontoValido, calcularHaversineMetros } from './telemetriaService';
+import { telemetriaService, filtrarPontoValido, calcularHaversineMetros, getTenantAtivoConsistente } from './telemetriaService';
 import { telemetriaQueue } from './telemetriaQueue';
 import { sqliteStorage } from './sqliteStorageService';
 import { SnapToRoadService } from './snapToRoadService';
@@ -31,6 +31,7 @@ export interface StartTrackingOptions {
   motoristaId?: string | number | null;
   motoristaNome?: string | null;
   sessaoId?: string | number | null;
+  tenantId?: string | number | null;
   deviceUuid?: string;
   tipoFonte?: TipoFonteRastreamento;
   nomeBluetooth?: string;
@@ -93,6 +94,8 @@ class GpsTrackerService {
   private motoristaId: string | number | null = null;
   private motoristaNome: string | null = null;
   private sessaoId: string | number | null = null;
+  private tenantId: string | number | null = null;
+  private lastOfflineEnqueueTime: number = 0;
   private deviceUuid: string = getOrCreateDeviceUuid();
   private fonteDado: 'celular' | 'obd_bluetooth' = 'celular';
   private bluetoothConnected: boolean = false;
@@ -141,16 +144,30 @@ class GpsTrackerService {
   private setupNetworkListeners(): void {
     if (typeof window === 'undefined') return;
 
-    window.addEventListener('online', () => {
-      console.log('🌐 [GpsTrackerService] Conexão restabelecida. Disparando auto-sync...');
+    const dispararDrenagemReconexao = (origem: string) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      console.log(`🌐 [GpsTrackerService] Reconexão/retorno detectado (${origem}). Disparando sincronização imediata...`);
       this.notify();
-      this.sincronizarFila();
+      this.sincronizarFila().catch(() => {});
+      telemetriaQueue.drenarFilaCompletaAoReconectar().catch(() => {});
+    };
+
+    window.addEventListener('online', () => {
+      dispararDrenagemReconexao('evento online');
     });
 
     window.addEventListener('offline', () => {
       console.warn('⚠️ [GpsTrackerService] Dispositivo offline. Acumulando posições na fila...');
       this.notify();
     });
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine)) {
+          dispararDrenagemReconexao('visibilitychange visible');
+        }
+      });
+    }
   }
 
   private setupObdListeners(): void {
@@ -281,6 +298,8 @@ class GpsTrackerService {
     this.motoristaId = options?.motoristaId || null;
     this.motoristaNome = options?.motoristaNome || null;
     this.sessaoId = options?.sessaoId || null;
+    this.tenantId = options?.tenantId || getTenantAtivoConsistente();
+    this.lastOfflineEnqueueTime = 0;
     this.deviceUuid = options?.deviceUuid || getOrCreateDeviceUuid();
     this.velocidadeMinima = options?.velocidadeMinima ?? 2.0;
     this.desativarPersistenciaHistorico = Boolean(options?.desativarPersistenciaHistorico);
@@ -371,6 +390,8 @@ class GpsTrackerService {
     this.motoristaId = null;
     this.motoristaNome = null;
     this.sessaoId = null;
+    this.tenantId = null;
+    this.lastOfflineEnqueueTime = 0;
     this.bluetoothConnected = false;
     this.bluetoothDeviceName = null;
     this.gpsError = null;
@@ -524,9 +545,12 @@ class GpsTrackerService {
       }
     }
 
+    const tenantIdConsistente = getTenantAtivoConsistente(this.tenantId);
+    const precisaoArredondada = Math.round(pos.coords.accuracy);
     const ponto: PontoOfflineFila = {
       id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
       veiculo_id: this.veiculoId,
+      tenant_id: tenantIdConsistente,
       motorista_id: this.motoristaId,
       motorista_nome: this.motoristaNome,
       sessao_id: this.sessaoId,
@@ -535,7 +559,8 @@ class GpsTrackerService {
       longitude: pos.coords.longitude,
       velocidade: velocidadeKmH,
       rumo: pos.coords.heading || 0,
-      precisao: Math.round(pos.coords.accuracy),
+      precisao: precisaoArredondada,
+      precisao_gps: precisaoArredondada,
       ignicao: ignicaoReal,
       temperatura_motor: tempMotor ?? (ignicaoReal === 1 ? 85 : 0),
       rpm: rpm ?? 0,
@@ -550,19 +575,29 @@ class GpsTrackerService {
 
     this.lastPoint = ponto;
 
-    // Filtro Cinemático de Localização (BUILD-260):
-    // Suporta acurácia horizontal variável (h_accuracy até 55m em túneis/garagens) e evita descartar
-    // rastreamento se o intervalo de tempo sem pontos válidos ultrapassar 12 segundos
+    // Filtro Cinemático de Localização (Online vs Modo Offline Resiliente - BUILD-302):
+    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
     const precisaoSatelite = Number(pos.coords.accuracy) || 999;
     const tempoSemFixMs = now - (this.lastMovementTime || now);
-    const precisaoConfiavel = precisaoSatelite <= 45 || (precisaoSatelite <= 65 && tempoSemFixMs > 12000);
-    const isDeslocamentoReal = (velocidadeKmH >= 2.0) && (distFromLastMove >= 4) && precisaoConfiavel;
+    const precisaoConfiavel = isOffline
+      ? precisaoSatelite <= 80
+      : (precisaoSatelite <= 45 || (precisaoSatelite <= 65 && tempoSemFixMs > 12000));
+    const heartbeatOfflineAtivo = isOffline && Boolean(this.sessaoId) && (now - this.lastOfflineEnqueueTime >= 10000);
+    const isDeslocamentoReal = isOffline
+      ? (((velocidadeKmH >= 1.0) || (distFromLastMove >= 2)) && precisaoConfiavel) || (heartbeatOfflineAtivo && precisaoConfiavel)
+      : ((velocidadeKmH >= 2.0) && (distFromLastMove >= 4) && precisaoConfiavel);
 
-    // 1. Persiste na fila/historico apenas quando este serviço é o emissor principal
-    // (evita duplo disparo concorrente com PainelCondutorNativo, que já calcula odômetro e distância Haversine)
+    // 1. Persiste na fila/SQLite quando este serviço é o emissor principal OU em heartbeat offline resiliente
     if (!this.desativarPersistenciaHistorico && isDeslocamentoReal) {
+      if (isOffline) {
+        this.lastOfflineEnqueueTime = now;
+      }
       this.queue.push(ponto);
       this.salvarFilaLocal();
+
+      if (isOffline) {
+        telemetriaQueue.enfileirarPonto(ponto).catch(e => console.warn('[GpsTrackerService] Erro ao enfileirar offline na telemetriaQueue:', e));
+      }
 
       // Persistência imediata blindada no SQLite nativo local (pontos_trajeto)
       if (this.sessaoId) {
@@ -570,9 +605,20 @@ class GpsTrackerService {
           sessaoId: String(this.sessaoId),
           lat: ponto.latitude,
           lng: ponto.longitude,
-          timestamp: Date.now()
+          timestamp: now
         }).catch(() => {});
       }
+    } else if (this.desativarPersistenciaHistorico && isOffline && isDeslocamentoReal && this.sessaoId) {
+      // Quando PainelCondutorNativo é o emissor principal online, garante captura offline resiliente
+      // na telemetriaQueue/SQLite (deduplicada por sessao_id + segundo UTC mantendo registros mais completos)
+      this.lastOfflineEnqueueTime = now;
+      telemetriaQueue.enfileirarPonto(ponto).catch(() => {});
+      sqliteStorage.salvarPontoOfflineSeguro({
+        sessaoId: String(this.sessaoId),
+        lat: ponto.latitude,
+        lng: ponto.longitude,
+        timestamp: now
+      }).catch(() => {});
     }
 
     // 2. Dispara callback para atualização instantânea no CCO
