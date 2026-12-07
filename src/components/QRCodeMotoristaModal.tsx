@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { Motorista } from '../types';
 import { useStore } from '../store/useStore';
-import { APP_BUILD_ID, getFullVersionString } from '../version';
+import { APP_VERSION, APP_BUILD_ID, getFullVersionString } from '../version';
 
 interface QRCodeMotoristaModalProps {
   isOpen: boolean;
@@ -34,15 +34,41 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const [copiado, setCopiado] = useState(false);
   const [tokenCopiado, setTokenCopiado] = useState(false);
 
+  const defaultApkUrl = `https://github.com/Mazenkaleq/frotas360/releases/download/v${APP_VERSION}-${APP_BUILD_ID}/frotas360.apk`;
+  const [urlDownloadApk, setUrlDownloadApk] = useState<string>(defaultApkUrl);
+
   const activeTenant = tenantAtivo || tenantAtual;
   const token = motorista?.token_acesso || (motorista as any)?.token || (motorista?.id ? `tok-${motorista.id}` : '');
   
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://frotas360.vercel.app';
-  const urlDownloadApk = 'https://github.com/Mazenkaleq/frotas360/releases/download/v1.3.0-build-308/frotas360.apk';
   const urlAtual = urlDownloadApk;
   const urlCrachaAcesso = token ? `${origin}/condutor?token=${encodeURIComponent(token)}` : '';
 
   const depto = departamentos.find(d => String(d.id) === String(motorista?.departamento_id));
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let ativo = true;
+
+    fetch(`/version.json?nocache=${Date.now()}`, { cache: 'no-store' })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!ativo) return;
+        const apkUrlRemota = typeof data?.apkUrl === 'string' ? data.apkUrl.trim() : '';
+        if (apkUrlRemota) {
+          setUrlDownloadApk(apkUrlRemota);
+        } else {
+          setUrlDownloadApk(defaultApkUrl);
+        }
+      })
+      .catch(() => {
+        if (ativo) setUrlDownloadApk(defaultApkUrl);
+      });
+
+    return () => {
+      ativo = false;
+    };
+  }, [isOpen, defaultApkUrl]);
 
   useEffect(() => {
     if (isOpen && motorista) {
