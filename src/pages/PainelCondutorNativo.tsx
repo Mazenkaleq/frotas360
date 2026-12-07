@@ -620,7 +620,8 @@ export const PainelCondutorNativo: React.FC = () => {
       }
 
       if (telemetria.velocidade > 0) {
-        setVelocidade(telemetria.velocidade);
+        ultimaVelocidadeRef.current = Math.round(telemetria.velocidade);
+        setVelocidade(Math.round(telemetria.velocidade));
         if (telemetria.velocidade > picoVelocidadeRef.current) {
           picoVelocidadeRef.current = telemetria.velocidade;
         }
@@ -633,6 +634,7 @@ export const PainelCondutorNativo: React.FC = () => {
       }
       if (telemetria.rpm > 0) {
         const r = telemetria.rpm;
+        ultimoRpmValidoRef.current = { rpm: r, time: Date.now() };
         if (picoRpmRef.current === null || r > picoRpmRef.current) {
           picoRpmRef.current = r;
         }

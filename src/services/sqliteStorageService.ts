@@ -22,6 +22,9 @@ export interface ISqliteStorageService {
   obterSessaoLocalPorId(id: string): Promise<any | null>;
   marcarSessaoSincronizada(id: string): Promise<void>;
   obterSessaoAtivaLocal(): Promise<any | null>;
+  enfileirarEventoSessao(evento: { evento_id: string; tipo: 'INICIO_SESSAO' | 'FIM_SESSAO'; sessao_id: string; payload_json: string; criado_em: string }): Promise<void>;
+  obterEventosSessaoPendentes(): Promise<Array<{ evento_id: string; tipo: 'INICIO_SESSAO' | 'FIM_SESSAO'; sessao_id: string; payload_json: string; criado_em: string }>>;
+  deletarEventoSessaoSincronizado(eventoId: string): Promise<void>;
   getConnection(): Promise<SQLiteDBConnection | null>;
   salvarPontoOfflineSeguro(ponto: { sessaoId: string; lat: number; lng: number; timestamp?: number }): Promise<void>;
   obterUltimosDiagnosticos(limite?: number): Promise<any[]>;
@@ -130,9 +133,12 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
             precisao_gps REAL DEFAULT 0,
             tensao_bateria REAL DEFAULT 0,
             temperatura_motor REAL DEFAULT 0,
+            consumo_lh REAL DEFAULT 0,
+            km_l REAL DEFAULT 0,
             rumo REAL DEFAULT 0,
             fonte_dado TEXT DEFAULT 'obd2',
             capturado_em TEXT NOT NULL,
+            sessao_segundo_utc TEXT,
             sync_status TEXT CHECK(sync_status IN ('PENDING', 'SYNCING', 'SYNCED', 'ERROR')) DEFAULT 'PENDING',
             tentativas INTEGER DEFAULT 0,
             ultimo_erro TEXT,
@@ -141,6 +147,18 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
 
           CREATE INDEX IF NOT EXISTS idx_telemetria_sync_status ON telemetria_queue (sync_status, capturado_em);
           CREATE INDEX IF NOT EXISTS idx_telemetria_sessao ON telemetria_queue (sessao_id);
+          CREATE INDEX IF NOT EXISTS idx_telemetria_sessao_seg ON telemetria_queue (sessao_segundo_utc);
+
+          CREATE TABLE IF NOT EXISTS eventos_sessao_queue (
+            evento_id TEXT PRIMARY KEY,
+            tipo TEXT CHECK(tipo IN ('INICIO_SESSAO', 'FIM_SESSAO')) NOT NULL,
+            sessao_id TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            criado_em TEXT NOT NULL,
+            sync_status TEXT CHECK(sync_status IN ('PENDING', 'SYNCED')) DEFAULT 'PENDING'
+          );
+
+          CREATE INDEX IF NOT EXISTS idx_eventos_sessao_sync ON eventos_sessao_queue (sync_status, criado_em);
 
           CREATE TABLE IF NOT EXISTS sessoes_locais (
             id TEXT PRIMARY KEY,
@@ -173,10 +191,18 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
 
         await this.db.execute(ddl);
 
-        // Migração idempotente para bancos SQLite locais pré-existentes sem colunas de distância
-        for (const col of ['distancia_gps_m', 'distancia_obd_m', 'distancia_final_m']) {
+        // Migração idempotente para bancos SQLite locais pré-existentes
+        for (const alterSql of [
+          `ALTER TABLE sessoes_locais ADD COLUMN distancia_gps_m REAL DEFAULT 0;`,
+          `ALTER TABLE sessoes_locais ADD COLUMN distancia_obd_m REAL DEFAULT 0;`,
+          `ALTER TABLE sessoes_locais ADD COLUMN distancia_final_m REAL DEFAULT 0;`,
+          `ALTER TABLE telemetria_queue ADD COLUMN consumo_lh REAL DEFAULT 0;`,
+          `ALTER TABLE telemetria_queue ADD COLUMN km_l REAL DEFAULT 0;`,
+          `ALTER TABLE telemetria_queue ADD COLUMN sessao_segundo_utc TEXT;`,
+          `CREATE INDEX IF NOT EXISTS idx_telemetria_sessao_seg ON telemetria_queue (sessao_segundo_utc);`
+        ]) {
           try {
-            await this.db.execute(`ALTER TABLE sessoes_locais ADD COLUMN ${col} REAL DEFAULT 0;`);
+            await this.db.execute(alterSql);
           } catch {}
         }
 
@@ -219,24 +245,58 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       throw new Error('SQLite nativo indisponível');
     }
 
-    // Garante que o ID seja sempre único e determinístico
-    const pontoId = (ponto.id && String(ponto.id).trim().length > 0)
+    const capturadoIso = ponto.capturado_em || new Date().toISOString();
+    const timeMs = new Date(capturadoIso).getTime();
+    const segundoUtc = Math.floor((Number.isFinite(timeMs) ? timeMs : Date.now()) / 1000);
+    const sessaoStr = String(ponto.sessao_id || '');
+    const veicStr = String(ponto.veiculo_id || '');
+    const sessaoSegundoKey = sessaoStr ? `sess_${sessaoStr}_${segundoUtc}` : `veic_${veicStr}_${segundoUtc}`;
+
+    // Deduplicação estrita no SQLite por (sessao_id + segundo UTC de capturado_em),
+    // mantendo sempre o registro mais completo (odometro_km > 0 / distancia_percorrida_m > 0)
+    let pontoId = (ponto.id && String(ponto.id).trim().length > 0)
       ? String(ponto.id)
       : `pt-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+
+    try {
+      const existingRes = await this.db.query(
+        `SELECT id, odometro_km, distancia_percorrida_m, velocidade, rpm FROM telemetria_queue WHERE sessao_segundo_utc = ? LIMIT 1;`,
+        [sessaoSegundoKey]
+      );
+      if (existingRes.values && existingRes.values.length > 0) {
+        const ex = existingRes.values[0];
+        const pesoExistente =
+          (Number(ex.odometro_km || 0) > 0 ? 10 : 0) +
+          (Number(ex.distancia_percorrida_m || 0) > 0 ? 5 : 0) +
+          (Number(ex.velocidade || 0) > 0 ? 2 : 0) +
+          (Number(ex.rpm || 0) > 0 ? 1 : 0);
+        const pesoNovo =
+          (Number(ponto.odometro_km || 0) > 0 ? 10 : 0) +
+          (Number(ponto.distancia_percorrida_m || 0) > 0 ? 5 : 0) +
+          (Number(ponto.velocidade || 0) > 0 ? 2 : 0) +
+          (Number(ponto.rpm || 0) > 0 ? 1 : 0);
+
+        if (pesoNovo <= pesoExistente) {
+          return;
+        }
+        // Substitui a cópia menos completa mantendo 1 única linha por (sessao_id + segundo UTC)
+        pontoId = String(ex.id);
+      }
+    } catch {}
 
     const query = `
       INSERT OR REPLACE INTO telemetria_queue (
         id, sessao_id, veiculo_id, tenant_id, latitude, longitude,
         velocidade, rpm, ignicao, distancia_percorrida_m, odometro_km,
-        precisao_gps, tensao_bateria, temperatura_motor, rumo,
-        fonte_dado, capturado_em, sync_status, tentativas
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0);
+        precisao_gps, tensao_bateria, temperatura_motor, consumo_lh, km_l, rumo,
+        fonte_dado, capturado_em, sessao_segundo_utc, sync_status, tentativas
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0);
     `;
 
     const params = [
       pontoId,
-      ponto.sessao_id || '',
-      ponto.veiculo_id || '',
+      sessaoStr,
+      veicStr,
       ponto.tenant_id || (typeof localStorage !== 'undefined' ? (localStorage.getItem('frotas360_condutor_tenant_id') || localStorage.getItem('frotas360_tenant_ativo_id') || localStorage.getItem('frotas360_tenant_id')) : null) || 'tenant-pmcv',
       ponto.latitude || 0,
       ponto.longitude || 0,
@@ -248,9 +308,12 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       ponto.precisao_gps || ponto.precisao || 0,
       ponto.tensao_bateria || 0,
       ponto.temperatura_motor || 0,
+      ponto.consumo_lh || 0,
+      ponto.km_l || 0,
       ponto.rumo || 0,
       ponto.fonte_dado || 'obd2',
-      ponto.capturado_em || new Date().toISOString()
+      capturadoIso,
+      sessaoSegundoKey
     ];
 
     await this.db.run(query, params);
@@ -258,9 +321,9 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
     // Log estruturado de persistência local SQLite
     try {
       const pendentesCount = await this.contarPontosPendentes();
-      console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${ponto.sessao_id || 'sem_sessao'} | lat=${ponto.latitude} | lng=${ponto.longitude} | pendentes=${pendentesCount}`);
+      console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${sessaoStr || 'sem_sessao'} | vel=${ponto.velocidade || 0} | rpm=${ponto.rpm || 0} | pendentes=${pendentesCount}`);
     } catch {
-      console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${ponto.sessao_id || 'sem_sessao'} | lat=${ponto.latitude} | lng=${ponto.longitude}`);
+      console.info(`[Frotas360_SQLite] Ponto gravado localmente | sessao=${sessaoStr || 'sem_sessao'} | lat=${ponto.latitude} | lng=${ponto.longitude}`);
     }
   }
 
@@ -271,7 +334,7 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
     const query = `
       SELECT id, sessao_id, veiculo_id, tenant_id, latitude, longitude,
              velocidade, rpm, ignicao, distancia_percorrida_m, odometro_km,
-             precisao_gps, tensao_bateria, temperatura_motor, rumo,
+             precisao_gps, tensao_bateria, temperatura_motor, consumo_lh, km_l, rumo,
              fonte_dado, capturado_em, sync_status
       FROM telemetria_queue
       WHERE sync_status = 'PENDING' OR (sync_status = 'ERROR' AND tentativas < 5)
@@ -297,6 +360,8 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       precisao_gps: Number(row.precisao_gps || 0),
       tensao_bateria: Number(row.tensao_bateria || 0),
       temperatura_motor: Number(row.temperatura_motor || 0),
+      consumo_lh: Number(row.consumo_lh || 0),
+      km_l: Number(row.km_l || 0),
       rumo: Number(row.rumo || 0),
       fonte_dado: (row.fonte_dado as 'celular' | 'obd_bluetooth' | 'obd2') || 'obd2',
       capturado_em: row.capturado_em,
@@ -472,6 +537,43 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       return res.values[0];
     }
     return null;
+  }
+
+  public async enfileirarEventoSessao(evento: {
+    evento_id: string;
+    tipo: 'INICIO_SESSAO' | 'FIM_SESSAO';
+    sessao_id: string;
+    payload_json: string;
+    criado_em: string;
+  }): Promise<void> {
+    if (!this.isAvailable() || !this.db) return;
+    await this.db.run(
+      `INSERT OR REPLACE INTO eventos_sessao_queue (evento_id, tipo, sessao_id, payload_json, criado_em, sync_status)
+       VALUES (?, ?, ?, ?, ?, 'PENDING');`,
+      [evento.evento_id, evento.tipo, evento.sessao_id, evento.payload_json, evento.criado_em]
+    );
+  }
+
+  public async obterEventosSessaoPendentes(): Promise<Array<{
+    evento_id: string;
+    tipo: 'INICIO_SESSAO' | 'FIM_SESSAO';
+    sessao_id: string;
+    payload_json: string;
+    criado_em: string;
+  }>> {
+    if (!this.isAvailable() || !this.db) return [];
+    const res = await this.db.query(`
+      SELECT evento_id, tipo, sessao_id, payload_json, criado_em
+      FROM eventos_sessao_queue
+      WHERE sync_status = 'PENDING'
+      ORDER BY criado_em ASC, CASE WHEN tipo = 'INICIO_SESSAO' THEN 0 ELSE 1 END ASC;
+    `);
+    return (res.values || []) as any[];
+  }
+
+  public async deletarEventoSessaoSincronizado(eventoId: string): Promise<void> {
+    if (!this.isAvailable() || !this.db || !eventoId) return;
+    await this.db.run(`DELETE FROM eventos_sessao_queue WHERE evento_id = ?;`, [String(eventoId)]);
   }
 
   public async getConnection(): Promise<SQLiteDBConnection | null> {
