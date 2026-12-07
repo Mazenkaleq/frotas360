@@ -38,7 +38,7 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const token = motorista?.token_acesso || (motorista as any)?.token || (motorista?.id ? `tok-${motorista.id}` : '');
   
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://frotas360.vercel.app';
-  const urlDownloadApk = `${origin}/download/frotas360.apk`;
+  const urlDownloadApk = 'https://github.com/Mazenkaleq/frotas360/releases/download/v1.3.0-build-308/frotas360.apk';
   const urlAtual = urlDownloadApk;
   const urlCrachaAcesso = token ? `${origin}/condutor?token=${encodeURIComponent(token)}` : '';
 
@@ -135,6 +135,8 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
 
           <a
             href={urlDownloadApk}
+            target="_blank"
+            rel="noopener noreferrer"
             download="frotas360.apk"
             className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-bold transition shrink-0"
             title="Download direto do arquivo frotas360.apk"
@@ -308,6 +310,8 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
           <div className="flex items-center gap-2">
             <a
               href={urlDownloadApk}
+              target="_blank"
+              rel="noopener noreferrer"
               download="frotas360.apk"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border border-teal-500/30 font-bold transition shadow-sm"
               title="Baixar APK Android para scanner Bluetooth Clássico"
