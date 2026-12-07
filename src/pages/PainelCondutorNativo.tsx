@@ -191,7 +191,16 @@ export const PainelCondutorNativo: React.FC = () => {
 
   const [trackerState, setTrackerState] = useState<TrackerState>(gpsTrackerService.getState());
   const [obdData, setObdData] = useState<ObdTelemetria>(obdBluetoothService.getTelemetria());
+  const obdDataRef = useRef<ObdTelemetria>(obdData);
+  useEffect(() => {
+    obdDataRef.current = obdData;
+  }, [obdData]);
   const [velocidade, setVelocidade] = useState<number>(0);
+  const velocidadeRef = useRef<number>(velocidade);
+  useEffect(() => {
+    velocidadeRef.current = velocidade;
+  }, [velocidade]);
+  const [motorDesligadoUi, setMotorDesligadoUi] = useState<boolean>(false);
   const [distanciaTotal, setDistanciaTotal] = useState<number>(0);
   const distanciaTotalRef = useRef<number>(0);
   const distanciaGpsMetrosRef = useRef<number>(0);
@@ -225,6 +234,8 @@ export const PainelCondutorNativo: React.FC = () => {
   const inicioRepousoRef = useRef<number | null>(null);
   const inicioCorteIgnicaoRef = useRef<number | null>(null);
   const ciclosRpmZeroConsecutivosRef = useRef<number>(0);
+  const ciclosSemMotorIgnicaoRef = useRef<number>(0);
+  const teveLeituraObdNaSessaoRef = useRef<boolean>(false);
   const inicioInatividadeParadoRef = useRef<number | null>(null);
   const ultimaPosicaoWatchdogRef = useRef<{ lat: number; lng: number } | null>(null);
   const encerrandoRef = useRef<boolean>(false);
@@ -372,84 +383,153 @@ export const PainelCondutorNativo: React.FC = () => {
   const wakeLockRef = useRef<any>(null);
 
   /**
+   * Zera imediatamente os indicadores visuais e estados de telemetria no painel/ponteiros
+   * quando o motor é desligado ou o corte de ignição é confirmado.
+   */
+  const zerarIndicadoresTelemetriaUi = () => {
+    ultimoRpmValidoRef.current = { rpm: 0, time: 0 };
+    ultimaVelocidadeRef.current = 0;
+    velocidadeRef.current = 0;
+    setVelocidade(0);
+    const obdZerado: ObdTelemetria = {
+      rpm: 0,
+      velocidade: 0,
+      temperaturaMotor: 0,
+      tensaoBateria: 0.0,
+      maf: 0,
+      nivelCombustivel: 0,
+      distanciaAcumuladaMetros: 0,
+      status: 'desconectado',
+      conectado: false,
+      ignicao: false,
+      dispositivoNome: null,
+      atualizadoEm: new Date().toISOString()
+    };
+    obdDataRef.current = obdZerado;
+    setObdData(obdZerado);
+  };
+
+  /**
    * Executado autonomamente quando o motor é desligado em campo
    */
-  const processarEncerramentoAutomaticoTurno = async (sessaoId: string) => {
-    console.log('[FROTAS 360] Motor desligado detectado. Iniciando limpeza e encerramento de turno...');
+  const processarEncerramentoAutomaticoTurno = async (
+    sessaoId: string,
+    contexto?: {
+      sessaoSnapshot?: SessaoViatura | null;
+      veiculoSnapshot?: Veiculo | null;
+      motivoToast?: string;
+    }
+  ) => {
+    if (!sessaoId) return;
+    console.log('[FROTAS 360] Motor desligado detectado. Iniciando limpeza e encerramento automático de turno...', sessaoId);
+
+    const sessaoSnapshot = contexto?.sessaoSnapshot || sessaoAtivaRef.current || sessaoAtiva;
+    const veiculoSnapshot = contexto?.veiculoSnapshot || veiculoAtivoRef.current || veiculoAtivo;
+    const distTotalKmSnapshot = +(distanciaTotalRef.current || distanciaTotal || 0).toFixed(2);
+    const distGpsMSnapshot = Math.round(distanciaGpsMetrosRef.current || (distTotalKmSnapshot * 1000));
+    const distObdMSnapshot = Math.round(obdBluetoothService.getDistanciaAcumuladaMetros() || distanciaObdMetrosRef.current || 0);
+    const distanciasSnapshot = {
+      distTotalKm: distTotalKmSnapshot,
+      distGpsM: distGpsMSnapshot,
+      distObdM: distObdMSnapshot
+    };
+    const tipoFonte = veiculoSnapshot?.tipo_fonte_rastreamento || 'celular';
+    const distFinalMSnapshot = distObdMSnapshot > 0 && (tipoFonte === 'obd_bluetooth' || tipoFonte === 'obd_4g' || tipoFonte === 'hibrido')
+      ? distObdMSnapshot
+      : distGpsMSnapshot;
+    const kmFinalSnapshot = +((Number(veiculoSnapshot?.odometro_km) || 0) + Number((distFinalMSnapshot / 1000).toFixed(2))).toFixed(2);
+    const timestampFim = new Date().toISOString();
 
     try {
-      // 1. Zera imediatamente as variáveis visuais no painel do condutor
+      // Registra timestamp de encerramento e trava imediata de corte de ignição
+      ultimoEncerramentoRef.current = Date.now();
+      motorDesligadoCorteRef.current = true;
+      setMotorDesligadoUi(true);
+      inicioCorteIgnicaoRef.current = null;
+      inicioRepousoRef.current = null;
+      emParadaTemporariaModoARef.current = false;
+      ciclosRpmZeroConsecutivosRef.current = 0;
+      ciclosSemMotorIgnicaoRef.current = 0;
+
+      // 1. Zera imediatamente sessão ativa e indicadores visuais no painel do condutor
+      setSessaoAtiva(null);
+      sessaoAtivaRef.current = null;
+      setVeiculoAtivo(null);
+      veiculoAtivoRef.current = null;
+      setModalConfirmarEncerramento(false);
       setDistanciaTotal(0);
       distanciaTotalRef.current = 0;
       distanciaGpsMetrosRef.current = 0;
       distanciaObdMetrosRef.current = 0;
-      setVelocidade(0);
       setTempoParado(0);
       setDuracaoTurno('00:00:00');
       setCoordenadasTrajeto([]);
-      setObdData({
-        rpm: 0,
-        velocidade: 0,
-        temperaturaMotor: 0,
-        tensaoBateria: 0.0,
-        maf: 0,
-        nivelCombustivel: 0,
-        distanciaAcumuladaMetros: 0,
-        status: 'desconectado',
-        conectado: false,
-        dispositivoNome: null,
-        atualizadoEm: new Date().toISOString()
-      });
+      zerarIndicadoresTelemetriaUi();
 
-      // 2. Persistência local SQLite e PATCH no Supabase
+      localStorage.removeItem('frotas360_sessao_ativa');
+      localStorage.removeItem('frotas360_turno_ativo');
+      sessionStorage.removeItem('frotas360_pending_veiculo_id');
+
+      audioFeedback.tocarFimCorrida();
+      gerenciarNotificacaoPersistente(false);
+      setToastNotificacao(contexto?.motivoToast || 'Motor desligado. Corrida finalizada e distâncias salvas com sucesso.');
+      setTimeout(() => setToastNotificacao(null), 4000);
+
+      // 2. Persistência local imediata no SQLite (funciona 100% offline)
       if (sqliteStorage.isAvailable()) {
         try {
           await sqliteStorage.atualizarStatusSessao(sessaoId, 'encerrado');
-          await sqliteStorage.encerrarSessaoLocal(sessaoId);
+          await sqliteStorage.encerrarSessaoLocal(sessaoId, timestampFim, kmFinalSnapshot, {
+            distancia_gps_m: distGpsMSnapshot,
+            distancia_obd_m: distObdMSnapshot,
+            distancia_final_m: distFinalMSnapshot
+          });
         } catch (sqlErr) {
           console.warn('[SQLite] Erro ao registrar encerramento local:', sqlErr);
         }
       }
 
-      if (supabase) {
-        const timestampFim = new Date().toISOString();
+      // 3. Consolidação completa (fila FIM_SESSAO + Supabase quando houver rede + parada de sensores/WakeLock)
+      if (veiculoSnapshot) {
+        await handleEncerrarTurno(
+          true,
+          false,
+          sessaoId,
+          veiculoSnapshot,
+          sessaoSnapshot,
+          distanciasSnapshot
+        );
+      } else if (supabase && (typeof navigator === 'undefined' || navigator.onLine)) {
         const { error } = await supabase
           .from('sessoes_viatura')
           .update({
             encerrado_em: timestampFim,
             finalizado_em: timestampFim,
             status_sessao: 'encerrado',
-            status: 'finalizado'
+            status: 'finalizado',
+            distancia_gps_m: distGpsMSnapshot,
+            distancia_obd_m: distObdMSnapshot,
+            distancia_final_m: distFinalMSnapshot
           })
           .eq('id', sessaoId);
 
         if (error) {
           console.warn('[Supabase] Aviso ao atualizar sessoes_viatura:', error);
-        }
-
-        if (veiculoAtivo?.id) {
-          await supabase
-            .from('veiculos')
-            .update({
-              status_operacional: 'desligado',
-              em_viagem: false,
-              motorista_id: null,
-              motorista_ativo_id: null,
-              ultima_velocidade: 0,
-              ultimo_rpm: 0,
-              ultima_ignicao: 0,
-              atualizado_em: timestampFim,
-              ultima_atualizacao: timestampFim
-            })
-            .eq('id', String(veiculoAtivo.id));
+        } else if (sqliteStorage.isAvailable()) {
+          await sqliteStorage.marcarSessaoSincronizada(sessaoId).catch(() => {});
         }
       }
 
-      console.log('[FROTAS 360] Turno encerrado e sincronizado com sucesso. Painel limpo.');
+      console.log('[FROTAS 360] Turno encerrado automaticamente e sincronizado com sucesso. Painel limpo.');
     } catch (err) {
       console.error('[FROTAS 360] Erro ao processar encerramento automático:', err);
+    } finally {
+      encerrandoRef.current = false;
     }
   };
+
+  const processarEncerramentoAutomaticoRef = useRef(processarEncerramentoAutomaticoTurno);
+  processarEncerramentoAutomaticoRef.current = processarEncerramentoAutomaticoTurno;
 
   const solicitarWakeLock = async () => {
     try {
@@ -606,7 +686,60 @@ export const PainelCondutorNativo: React.FC = () => {
       }
     });
     const unsubObd = obdBluetoothService.subscribe((telemetria) => {
-      setObdData(telemetria);
+      if (telemetria.status === 'conectado_bluetooth' || telemetria.conectado || telemetria.rpm > 0) {
+        teveLeituraObdNaSessaoRef.current = true;
+      }
+
+      // Se motor voltou a girar de verdade (>= 300 RPM) ou veículo está em movimento (>= 1.5 km/h),
+      // libera a trava de corte de ignição e retoma exibição normal dos ponteiros.
+      const motorReligouReal = telemetria.rpm >= 300 || telemetria.velocidade >= 1.5;
+      if (motorReligouReal && motorDesligadoCorteRef.current) {
+        motorDesligadoCorteRef.current = false;
+        setMotorDesligadoUi(false);
+        inicioCorteIgnicaoRef.current = null;
+        ciclosSemMotorIgnicaoRef.current = 0;
+      }
+
+      // Enquanto o corte de ignição estiver ativo e o motor continuar parado (rpm === 0, vel < 1.5),
+      // impede que pacotes residuais da ECU/ELM327 reescrevam temperatura/tensão antigas na UI.
+      if (motorDesligadoCorteRef.current && !motorReligouReal) {
+        const obdDesligado: ObdTelemetria = {
+          ...telemetria,
+          rpm: 0,
+          velocidade: 0,
+          temperaturaMotor: 0,
+          tensaoBateria: 0.0,
+          ignicao: false
+        };
+        obdDataRef.current = obdDesligado;
+        setObdData(obdDesligado);
+        ultimaVelocidadeRef.current = 0;
+        velocidadeRef.current = 0;
+        setVelocidade(0);
+        return;
+      }
+
+      // Se a ECU sinalizou explicitamente ignição desligada com RPM 0 e velocidade 0,
+      // limpa de imediato cache de RPM/velocidade para não travar ponteiros em valores antigos.
+      if (telemetria.ignicao === false && telemetria.rpm <= 0 && telemetria.velocidade < 1.5) {
+        ultimoRpmValidoRef.current = { rpm: 0, time: 0 };
+        ultimaVelocidadeRef.current = 0;
+        velocidadeRef.current = 0;
+        setVelocidade(0);
+        const obdDesligadoExplicito: ObdTelemetria = {
+          ...telemetria,
+          rpm: 0,
+          velocidade: 0,
+          temperaturaMotor: 0,
+          tensaoBateria: 0.0,
+          ignicao: false
+        };
+        obdDataRef.current = obdDesligadoExplicito;
+        setObdData(obdDesligadoExplicito);
+      } else {
+        obdDataRef.current = telemetria;
+        setObdData(telemetria);
+      }
 
       // Repasse em tempo real da telemetria OBD2 (RPM e ignição) para o serviço nativo Android
       if (typeof window !== 'undefined' && typeof (window as any).NativeForegroundService?.updateObdTelemetry === 'function') {
@@ -621,10 +754,15 @@ export const PainelCondutorNativo: React.FC = () => {
 
       if (telemetria.velocidade > 0) {
         ultimaVelocidadeRef.current = Math.round(telemetria.velocidade);
+        velocidadeRef.current = Math.round(telemetria.velocidade);
         setVelocidade(Math.round(telemetria.velocidade));
         if (telemetria.velocidade > picoVelocidadeRef.current) {
           picoVelocidadeRef.current = telemetria.velocidade;
         }
+      } else if (telemetria.velocidade === 0 && telemetria.rpm === 0) {
+        ultimaVelocidadeRef.current = 0;
+        velocidadeRef.current = 0;
+        setVelocidade(0);
       }
       if (telemetria.temperaturaMotor > 0) {
         const t = telemetria.temperaturaMotor;
@@ -950,42 +1088,98 @@ export const PainelCondutorNativo: React.FC = () => {
 
   // 4.1 Monitoramento de Ignição e Auto-Checkout sem Ação Humana (Fonte Única e Rápida)
   // Regra de Corrida Única: NÃO encerrar em paradas de semáforo com motor ligado (RPM > 0 ou marcha lenta).
-  // Centraliza o gatilho de encerramento por motor desligado: ignicao === false ou rpm === 0 com vel < 1.5
-  // (ou perda de leitura/conexão OBD2 por >= 3000ms com veículo parado).
-  // Zera imediatamente rpm, tensaoBateria, velocidade e reseta de imediato a corrida atual na UI (setSessaoAtiva(null)).
+  // Centraliza o gatilho de encerramento por motor desligado: ignicao === false, queda consistente de rpm === 0
+  // com velocidade < 1.5 sem deslocamento real, ou perda prolongada de sinal/resposta OBD2 durante sessão ativa.
+  // Zera imediatamente rpm, temperaturaMotor, tensaoBateria e velocidade no painel/ponteiros e dispara
+  // processarEncerramentoAutomaticoTurno ao cumprir a tolerância, mesmo quando o OBD2 para de emitir pacotes.
   useEffect(() => {
+    if (!sessaoAtiva?.id) {
+      inicioCorteIgnicaoRef.current = null;
+      ciclosSemMotorIgnicaoRef.current = 0;
+      return;
+    }
+
+    // Ao iniciar/retomar uma sessão ativa, garante estado limpo de detecção de ignição
+    motorDesligadoCorteRef.current = false;
+    setMotorDesligadoUi(false);
+    inicioCorteIgnicaoRef.current = null;
+    ciclosSemMotorIgnicaoRef.current = 0;
+    const obdInicial = obdBluetoothService.getTelemetria();
+    teveLeituraObdNaSessaoRef.current =
+      obdBluetoothService.isConnectedDevice() ||
+      obdInicial.status === 'conectado_bluetooth' ||
+      obdInicial.rpm > 0;
+
     const verificarEstadoIgnicao = async () => {
-      if (!sessaoAtiva || encerrandoRef.current) return;
+      const sessaoCorrente = sessaoAtivaRef.current;
+      const veiculoCorrente = veiculoAtivoRef.current;
+      if (!sessaoCorrente || encerrandoRef.current) return;
 
-      // REGRA DE OURO DA TELA BLOQUEADA / SEGUNDO PLANO:
-      // O bloqueio de tela NUNCA deve acionar encerramento de corrida nem considerar ignição desligada.
-      // Em segundo plano (visibilityState === 'hidden'), o sistema operacional pode suspender o polling Bluetooth.
-      // Portanto, o corte de ignição exige que a tela esteja ativa ou que haja confirmação explícita do OBD2.
-      const emSegundoPlano = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-      if (emSegundoPlano) {
-        inicioCorteIgnicaoRef.current = null;
-        return;
-      }
-
-      // Estado de ignição fornecido pelo OBD2 / telemetria viva
-      const telemetriaAtual = obdData;
+      // Leitura em tempo real direta do serviço e das refs (independente de novos eventos OBD2 ou re-renders)
       const telemetriaAoVivo = obdBluetoothService.getTelemetria();
+      const telemetriaAtual = obdDataRef.current;
       const tempoSemRespostaObdMs = Date.now() - obdBluetoothService.getUltimoPacoteRecebidoTime();
       const obdConectado = obdBluetoothService.isConnectedDevice() || telemetriaAoVivo.status === 'conectado_bluetooth';
-      
-      const rpmEfetivo = Number(telemetriaAoVivo.rpm || telemetriaAtual?.rpm || 0);
-      const velEfetiva = Math.max(Number(telemetriaAoVivo.velocidade || 0), Number(telemetriaAtual?.velocidade || 0), Number(velocidade || 0));
-      const tensaoEfetiva = Number(telemetriaAoVivo.tensaoBateria || telemetriaAtual?.tensaoBateria || 0);
+      const obdLeituraFresca = obdConectado && tempoSemRespostaObdMs < 10000;
 
-      // Proteção estrita: se motor estiver rodando (RPM > 0), alternador carregando (>= 13.2V) ou veículo se movendo (>= 1.5 km/h), NUNCA é corte de ignição
-      if (rpmEfetivo > 0 || tensaoEfetiva >= 13.2 || velEfetiva >= 1.5) {
+      // REGRA DE OURO DA TELA BLOQUEADA / SEGUNDO PLANO:
+      // Em segundo plano (visibilityState === 'hidden'), o sistema operacional pode suspender o polling Bluetooth.
+      // Não considera corte por silêncio em segundo plano, exceto se a ECU confirmou explicitamente ignicao === false.
+      const emSegundoPlano = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      const ignicaoExplicitamenteFalsa = telemetriaAoVivo.ignicao === false || telemetriaAtual?.ignicao === false;
+      if (emSegundoPlano && !ignicaoExplicitamenteFalsa) {
         inicioCorteIgnicaoRef.current = null;
-        motorDesligadoCorteRef.current = false;
         return;
       }
 
+      if (obdConectado || telemetriaAoVivo.rpm > 0) {
+        teveLeituraObdNaSessaoRef.current = true;
+      }
+
+      // Invalida leituras congeladas do OBD2 quando a conexão caiu ou a ECU parou de responder (>= 10s),
+      // evitando que valores antigos (ex.: RPM 850 ou tensão >= 13.2V) bloqueiem a detecção de motor desligado.
+      const rpmEfetivo = obdLeituraFresca ? Math.max(0, Number(telemetriaAoVivo.rpm ?? 0)) : 0;
+      const velObdEfetiva = obdLeituraFresca ? Math.max(0, Number(telemetriaAoVivo.velocidade ?? 0)) : 0;
+      const velGpsEfetiva = Math.max(Number(ultimaVelocidadeRef.current || 0), Number(velocidadeRef.current || 0));
+      const velEfetiva = Math.max(velObdEfetiva, velGpsEfetiva);
+      const semDeslocamentoReal = velEfetiva < 1.5;
+
+      // Proteção estrita para operação normal: motor rodando (RPM > 0) ou deslocamento real (>= 1.5 km/h)
+      // NUNCA é corte de ignição (não depende apenas de queda de tensão < 13.0V quando o motor efetivamente desliga).
+      if (rpmEfetivo > 0 || !semDeslocamentoReal) {
+        inicioCorteIgnicaoRef.current = null;
+        ciclosSemMotorIgnicaoRef.current = 0;
+        if (motorDesligadoCorteRef.current) {
+          motorDesligadoCorteRef.current = false;
+          setMotorDesligadoUi(false);
+        }
+        return;
+      }
+
+      // Identifica se a sessão está em contexto OBD2/ECU (evita falso positivo em veículo GPS-celular puro sem OBD2)
+      const veiculoUsaObd = Boolean(
+        veiculoCorrente?.tipo_fonte_rastreamento === 'obd_bluetooth' ||
+        veiculoCorrente?.tipo_fonte_rastreamento === 'obd2' ||
+        veiculoCorrente?.tipo_fonte_rastreamento === 'hibrido' ||
+        (veiculoCorrente as any)?.leitor_obd_id ||
+        (veiculoCorrente as any)?.id_obd
+      );
+      const contextoObdAtivo =
+        obdConectado ||
+        teveLeituraObdNaSessaoRef.current ||
+        veiculoUsaObd ||
+        ignicaoExplicitamenteFalsa;
+
+      if (!contextoObdAtivo) {
+        inicioCorteIgnicaoRef.current = null;
+        ciclosSemMotorIgnicaoRef.current = 0;
+        return;
+      }
+
+      ciclosSemMotorIgnicaoRef.current += 1;
+
       // Respeita tolerâncias configuradas em parametrizacao_sistema (tempo_tolerancia_desligado_minutos / tolerancia_parada_minutos),
-      // aplicando margem segura mínima de 15s caso esteja em 0 no modo automático para blindar microquedas OBD2/RPM/tensão.
+      // aplicando margem segura mínima de 15s no modo imediato para blindar microquedas OBD2/RPM.
       const configAtual = parametrizacaoRef.current;
       const rawTol =
         configAtual?.tempo_tolerancia_desligado_minutos ??
@@ -999,92 +1193,48 @@ export const PainelCondutorNativo: React.FC = () => {
         ? Math.max(15, Math.round(tolConfigMinutos * 60))
         : (modoEncerramento === 'MODO_A_PARADAS' ? 600 : 15);
 
-      // Critério estável de motor desligado (imune a microqueda de 1s ou reconexão curta Bluetooth):
-      const perdaLeituraObd = (!obdConectado && tempoSemRespostaObdMs >= 15000 && velEfetiva < 1.5);
-      const motorDesligado =
-        (rpmEfetivo === 0 && tensaoEfetiva < 13.2 && velEfetiva < 1.5 && (telemetriaAtual?.ignicao === false || telemetriaAoVivo.ignicao === false || tempoSemRespostaObdMs >= 4000)) ||
-        perdaLeituraObd;
+      // Critérios confiáveis de motor desligado (independentes de queda de tensão abaixo de 13.0V):
+      // 1) ECU/OBD sinalizou ignicao === false com RPM=0 e veículo parado (>= 2s)
+      // 2) Queda consistente de RPM=0 com velocidade=0 sem deslocamento real (>= 4s consecutivos)
+      // 3) Perda prolongada de sinal/resposta OBD2 (>= 10s) durante sessão ativa com veículo parado
+      const ignicaoExplicitaDesligada = ignicaoExplicitamenteFalsa && ciclosSemMotorIgnicaoRef.current >= 2;
+      const quedaConsistenteRpmZero = ciclosSemMotorIgnicaoRef.current >= 4;
+      const perdaProlongadaObd = (!obdConectado || tempoSemRespostaObdMs >= 10000) && tempoSemRespostaObdMs >= 10000 && ciclosSemMotorIgnicaoRef.current >= 3;
+      const motorDesligado = ignicaoExplicitaDesligada || quedaConsistenteRpmZero || perdaProlongadaObd;
 
       if (motorDesligado) {
+        // Zera imediatamente os indicadores e ponteiros do painel assim que o desligamento é confirmado
+        if (!motorDesligadoCorteRef.current) {
+          motorDesligadoCorteRef.current = true;
+          setMotorDesligadoUi(true);
+          zerarIndicadoresTelemetriaUi();
+        }
+
         if (!inicioCorteIgnicaoRef.current) {
           inicioCorteIgnicaoRef.current = Date.now();
         }
         const segundosDesligado = (Date.now() - inicioCorteIgnicaoRef.current) / 1000;
 
-        // Só confirma encerramento e limpa UI após cumprir integralmente a tolerância configurada / margem mínima de 15s
-        if (segundosDesligado >= toleranciaEfetivaSegundos && sessaoAtiva && !encerrandoRef.current) {
-          console.log(`[Zero-Touch] Motor desligado confirmado após ${Math.round(segundosDesligado)}s (tolerância=${toleranciaEfetivaSegundos}s). Persistindo distâncias e encerrando corrida...`);
-          inicioCorteIgnicaoRef.current = null;
-          motorDesligadoCorteRef.current = true;
+        // Ao cumprir a tolerância de desligamento com sessão ativa e sem encerramento em curso,
+        // dispara de forma confiável processarEncerramentoAutomaticoTurno.
+        if (segundosDesligado >= toleranciaEfetivaSegundos && sessaoCorrente && !encerrandoRef.current) {
+          console.log(`[Zero-Touch] Motor desligado confirmado após ${Math.round(segundosDesligado)}s (tolerância=${toleranciaEfetivaSegundos}s). Acionando processarEncerramentoAutomaticoTurno...`);
           encerrandoRef.current = true;
+          inicioCorteIgnicaoRef.current = null;
+          ciclosSemMotorIgnicaoRef.current = 0;
 
-          // Snapshot local da sessão, veículo e DISTÂNCIAS ACUMULADAS ANTES de zerar qualquer ref/UI
-          const sessaoIdParaEncerrar = sessaoAtiva.id;
-          const sessaoSnapshot = sessaoAtiva;
-          const veiculoSnapshot = veiculoAtivo;
-          const distTotalKmSnapshot = +(distanciaTotalRef.current || distanciaTotal || 0).toFixed(2);
-          const distGpsMSnapshot = Math.round(distanciaGpsMetrosRef.current || (distTotalKmSnapshot * 1000));
-          const distObdMSnapshot = Math.round(obdBluetoothService.getDistanciaAcumuladaMetros() || distanciaObdMetrosRef.current || 0);
-          const distanciasSnapshot = {
-            distTotalKm: distTotalKmSnapshot,
-            distGpsM: distGpsMSnapshot,
-            distObdM: distObdMSnapshot
-          };
-
-          try {
-            // Registra timestamp do encerramento para acionar o cooldown
-            ultimoEncerramentoRef.current = Date.now();
-
-            // 1. RESET DA CORRIDA ATUAL NA UI (após capturar o snapshot completo das distâncias)
-            setSessaoAtiva(null);
-            setVelocidade(0);
-            setDistanciaTotal(0);
-            distanciaTotalRef.current = 0;
-            distanciaGpsMetrosRef.current = 0;
-            distanciaObdMetrosRef.current = 0;
-            setTempoParado(0);
-            setDuracaoTurno('00:00:00');
-            setCoordenadasTrajeto([]);
-            setObdData({
-              rpm: 0,
-              velocidade: 0,
-              temperaturaMotor: 0,
-              tensaoBateria: 0.0,
-              maf: 0,
-              nivelCombustivel: 0,
-              distanciaAcumuladaMetros: 0,
-              status: 'desconectado',
-              conectado: false,
-              dispositivoNome: null,
-              atualizadoEm: new Date().toISOString()
-            });
-
-            // 2. Feedback sonoro e notificação persistente
-            audioFeedback.tocarFimCorrida();
-            gerenciarNotificacaoPersistente(false);
-            setToastNotificacao('Motor desligado. Corrida finalizada e distâncias salvas com sucesso.');
-            setTimeout(() => setToastNotificacao(null), 4000);
-
-            // 3. Executa a persistência de encerramento no SQLite local e no Supabase preservando o snapshot de distâncias
-            handleEncerrarTurno(true, false, sessaoIdParaEncerrar, veiculoSnapshot, sessaoSnapshot, distanciasSnapshot).then(() => {
-              console.log('[Zero-Touch] Turno e viatura encerrados e sincronizados com sucesso.');
-            }).catch(error => {
-              console.error('[Zero-Touch] Erro ao sincronizar encerramento do turno:', error);
-            });
-          } catch (error) {
-            console.error('[Zero-Touch] Erro ao disparar encerramento imediato:', error);
-            encerrandoRef.current = false;
-          }
+          await processarEncerramentoAutomaticoRef.current(String(sessaoCorrente.id), {
+            sessaoSnapshot: sessaoCorrente,
+            veiculoSnapshot: veiculoCorrente,
+            motivoToast: 'Motor desligado. Corrida finalizada e distâncias salvas com sucesso.'
+          });
         }
-      } else {
-        inicioCorteIgnicaoRef.current = null;
-        motorDesligadoCorteRef.current = false;
       }
     };
 
     const intervalo = setInterval(verificarEstadoIgnicao, 1000);
     return () => clearInterval(intervalo);
-  }, [obdData?.ignicao, obdData?.rpm, obdData?.velocidade, obdData?.tensaoBateria, velocidade, sessaoAtiva]);
+  }, [sessaoAtiva?.id]);
 
   // 5. Rastreamento e persistência contínua de telemetria no Supabase e CCO via watchPosition durante o turno
   useEffect(() => {
@@ -1442,7 +1592,7 @@ export const PainelCondutorNativo: React.FC = () => {
                   longitude: lngEnvio,
                   velocidade: velKmH,
                   rpm: rpmResilientePonto,
-                  ignicao: motorDesligadoCorteRef.current ? 0 : ((rpmResilientePonto > 0 || velKmH >= 1.5) ? 1 : 1),
+                  ignicao: motorDesligadoCorteRef.current ? 0 : ((rpmResilientePonto > 0 || velKmH >= 1.5) ? 1 : (obdLive.ignicao === false ? 0 : 1)),
                   distanciaPercorridaM: deltaMetrosCalculado,
                   odometroKm: odoAtual,
                   precisaoGps: precisaoGpsSegura,
@@ -1520,7 +1670,7 @@ export const PainelCondutorNativo: React.FC = () => {
         : (ultimaVelocidadeRef.current >= 1.5 ? Math.round(ultimaVelocidadeRef.current) : 0);
 
       // Se a ignição foi cortada/desligada, bloqueia imediatamente o envio residual
-      if (motorDesligadoCorteRef.current) return;
+      if (motorDesligadoCorteRef.current || (obdLive.ignicao === false && obdLive.rpm <= 0 && velKmH < 1.5)) return;
 
       if (obdLive.rpm > 0) {
         ultimoRpmValidoRef.current = { rpm: obdLive.rpm, time: agora };
@@ -1794,26 +1944,32 @@ export const PainelCondutorNativo: React.FC = () => {
           ciclosRpmZeroConsecutivosRef.current = 0;
         }
 
-        // Ciclos consecutivos confirmam pré-condição de motor em repouso (>= 6 ciclos de 1.5s = ~9s, imune a microquedas)
-        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 6;
-        const tensaoAoVivo = Number(telemetriaAoVivo.tensaoBateria || obdData.tensaoBateria || 0);
-
-        // O motor só é considerado desligado se o corte foi confirmado com RPM=0, tensão < 13.2V e Vel=0 de forma persistente,
-        // ou se houve desconexão total com veículo parado por >= 15 segundos contínuos.
-        const motorDesligado = !emDeslocamentoReal && veiculoParadoEstrito && !motorComprovadamenteLigado && tensaoAoVivo < 13.2 && (
-          (corteIgnicaoConfirmado && rpmReal === 0) ||
-          (obdDesconectado && tempoSemRespostaObdMs >= 15000)
+        // Ciclos consecutivos confirmam pré-condição de motor em repouso (>= 4 ciclos de 1.5s = ~6s, imune a microquedas)
+        const corteIgnicaoConfirmado = ciclosRpmZeroConsecutivosRef.current >= 4;
+        const veiculoUsaObdSync = Boolean(
+          veiculoAtivoRef.current?.tipo_fonte_rastreamento === 'obd_bluetooth' ||
+          veiculoAtivoRef.current?.tipo_fonte_rastreamento === 'obd2' ||
+          veiculoAtivoRef.current?.tipo_fonte_rastreamento === 'hibrido' ||
+          (veiculoAtivoRef.current as any)?.leitor_obd_id ||
+          (veiculoAtivoRef.current as any)?.id_obd
         );
+        const contextoObdSync = !obdDesconectado || teveLeituraObdNaSessaoRef.current || veiculoUsaObdSync || telemetriaAoVivo.ignicao === false;
 
-        // Não marca motorDesligadoCorteRef prematuramente antes da tolerância expirar
+        // O motor é considerado desligado sem depender apenas de queda de tensão < 13.0V:
+        // ignicao === false, queda consistente de RPM=0 parado, ou perda prolongada de resposta OBD2 (>= 10s).
+        const motorDesligado = contextoObdSync && !emDeslocamentoReal && veiculoParadoEstrito && !motorComprovadamenteLigado && (
+          telemetriaAoVivo.ignicao === false ||
+          (corteIgnicaoConfirmado && rpmReal === 0) ||
+          (obdDesconectado && tempoSemRespostaObdMs >= 10000)
+        );
 
         // Se estiver offline/sem internet mas com sessão ativa, garante que o timer de corte NÃO dispare se houver motor ligado
         if (estaSemConexaoInternet && (emDeslocamentoReal || motorComprovadamenteLigado)) {
           inicioCorteIgnicaoRef.current = null;
         }
 
-        // Se estiver em segundo plano, ou com comunicação recente, não interrompe a sessão por corte temporário
-        if (emSegundoPlano) {
+        // Se estiver em segundo plano sem confirmação explícita de ignicao === false, não interrompe a sessão
+        if (emSegundoPlano && telemetriaAoVivo.ignicao !== false) {
           inicioCorteIgnicaoRef.current = null;
         }
 
@@ -1827,7 +1983,11 @@ export const PainelCondutorNativo: React.FC = () => {
             // =====================================================================
             // MODO A: Rota Unificada (Agrupa paradas rápidas no mesmo Dossiê)
             // =====================================================================
-            inicioCorteIgnicaoRef.current = null;
+            if (!motorDesligadoCorteRef.current) {
+              motorDesligadoCorteRef.current = true;
+              setMotorDesligadoUi(true);
+              zerarIndicadoresTelemetriaUi();
+            }
             if (!inicioRepousoRef.current) {
               inicioRepousoRef.current = Date.now();
               console.log(`[Modo A - Parada Temporária] Motor desligado confirmado. Tolerância iniciada: ${tempoToleranciaMinutos} minutos.`);
@@ -1855,30 +2015,28 @@ export const PainelCondutorNativo: React.FC = () => {
             if (minutosRepouso >= tempoToleranciaMinutos && !encerrandoRef.current) {
               console.log(`[Modo A - Tolerância Expirada] Tempo de parada (${tempoToleranciaMinutos} min) esgotado sem religamento. Encerrando sessão...`);
               motorDesligadoCorteRef.current = true;
+              setMotorDesligadoUi(true);
               encerrandoRef.current = true;
               emParadaTemporariaModoARef.current = false;
 
-              // Snapshot das distâncias acumuladas ANTES de zerar as refs/UI
-              const distTotalKmModoA = +(distanciaTotalRef.current || distanciaTotal || 0).toFixed(2);
-              const distanciasSnapshotModoA = {
-                distTotalKm: distTotalKmModoA,
-                distGpsM: Math.round(distanciaGpsMetrosRef.current || (distTotalKmModoA * 1000)),
-                distObdM: Math.round(obdBluetoothService.getDistanciaAcumuladaMetros() || distanciaObdMetrosRef.current || 0)
-              };
-
-              audioFeedback.tocarFimCorrida();
-              gerenciarNotificacaoPersistente(false);
-              setToastNotificacao('Corrida e Turno encerrados automaticamente por tempo limite de parada (Modo A).');
-              handleEncerrarTurno(true, false, sessaoAtiva.id, veiculoAtivo, sessaoAtiva, distanciasSnapshotModoA).catch((err) => {
+              processarEncerramentoAutomaticoRef.current(String(sessaoAtiva.id), {
+                sessaoSnapshot: sessaoAtivaRef.current || sessaoAtiva,
+                veiculoSnapshot: veiculoAtivoRef.current || veiculoAtivo,
+                motivoToast: 'Corrida e Turno encerrados automaticamente por tempo limite de parada (Modo A).'
+              }).catch((err) => {
                 console.error('[Modo A] Falha ao encerrar turno após tolerância:', err);
                 encerrandoRef.current = false;
               });
               return;
             }
           }
-        } else if (sessaoAtiva && !motorDesligado) {
-          // Motor ligado / religado: cancela temporizadores de parada
+        } else if (sessaoAtiva && (motorComprovadamenteLigado || emDeslocamentoReal)) {
+          // Apenas quando o motor efetivamente religar/rodar cancela temporizadores de parada
           inicioCorteIgnicaoRef.current = null;
+          if (motorDesligadoCorteRef.current) {
+            motorDesligadoCorteRef.current = false;
+            setMotorDesligadoUi(false);
+          }
           if (inicioRepousoRef.current || emParadaTemporariaModoARef.current) {
             console.log('[Modo A - Retomada] Motor religado! Retomando sessão unificada corrente.');
             inicioRepousoRef.current = null;
@@ -2284,6 +2442,12 @@ export const PainelCondutorNativo: React.FC = () => {
       });
 
       setSessaoAtiva(novaSessao);
+      motorDesligadoCorteRef.current = false;
+      setMotorDesligadoUi(false);
+      inicioCorteIgnicaoRef.current = null;
+      inicioRepousoRef.current = null;
+      ciclosRpmZeroConsecutivosRef.current = 0;
+      ciclosSemMotorIgnicaoRef.current = 0;
       setVeiculoAtivo({
         ...veiculo,
         ultima_latitude: lat,
@@ -3315,7 +3479,7 @@ export const PainelCondutorNativo: React.FC = () => {
                   <div className="col-span-2 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 border border-emerald-500/30 rounded-2xl px-3 py-2 shadow-xl relative overflow-hidden">
                     <div className="flex items-center justify-between mb-0.5">
                       <span className="text-[9px] font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                        <span className={`w-1.5 h-1.5 rounded-full ${(obdData.rpm > 0 || velocidade >= 2) ? 'bg-emerald-400 animate-ping' : 'bg-slate-600'}`} />
+                        <span className={`w-1.5 h-1.5 rounded-full ${(!motorDesligadoUi && !motorDesligadoCorteRef.current && (obdData.rpm > 0 || velocidade >= 2)) ? 'bg-emerald-400 animate-ping' : 'bg-slate-600'}`} />
                         Tacômetro ECU • Giro do Motor
                       </span>
                       <span className="text-[8px] font-mono font-bold px-1.5 py-0.2 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
@@ -3326,24 +3490,31 @@ export const PainelCondutorNativo: React.FC = () => {
                     {/* Cluster Analógico Integrado: Temperatura (C-H), Tacômetro (RPM x100) e Combustível (E-F) */}
                     <div className="my-0.5">
                       {(() => {
-                        const rpmDireto = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
-                        const rpmRecenteUi = (Date.now() - ultimoRpmValidoRef.current.time <= 8000) ? ultimoRpmValidoRef.current.rpm : 0;
-                        const rpmFallbackUi = motorDesligadoCorteRef.current
+                        const motorCortado = motorDesligadoUi || motorDesligadoCorteRef.current || (obdData.ignicao === false && obdData.rpm <= 0 && velocidade < 1.5);
+                        const rpmDireto = motorCortado
+                          ? 0
+                          : (obdData.rpm > 0
+                            ? obdData.rpm
+                            : (obdData.status === 'conectado_bluetooth' || obdData.ignicao === false ? 0 : (trackerState.lastPoint?.rpm || 0)));
+                        const rpmRecenteUi = (!motorCortado && obdData.ignicao !== false && (Date.now() - ultimoRpmValidoRef.current.time <= 6000))
+                          ? ultimoRpmValidoRef.current.rpm
+                          : 0;
+                        const rpmFallbackUi = motorCortado
                           ? 0
                           : (rpmDireto > 0
                             ? rpmDireto
                             : (velocidade >= 2
                               ? (rpmRecenteUi > 0 ? rpmRecenteUi : Math.min(4500, Math.round(900 + velocidade * 38)))
-                              : (Boolean(sessaoAtiva) && (obdData.tensaoBateria >= 13.0 || rpmRecenteUi > 0) ? (rpmRecenteUi || 850) : 0)));
-                        const ignicaoReal = !motorDesligadoCorteRef.current && Boolean(rpmFallbackUi > 0 || (obdData.tensaoBateria >= 13.0) || velocidade >= 1.5);
-                        const motorDesligadoLocal = motorDesligadoCorteRef.current || (!ignicaoReal && rpmFallbackUi === 0);
+                              : (rpmRecenteUi > 0 ? rpmRecenteUi : 0)));
+                        const ignicaoReal = !motorCortado && Boolean(rpmFallbackUi > 0 || velocidade >= 1.5);
+                        const motorDesligadoLocal = motorCortado || (!ignicaoReal && rpmFallbackUi === 0);
 
                         return (
                           <ClusterAnalogico
                             rpm={motorDesligadoLocal ? 0 : rpmFallbackUi}
                             velocidade={motorDesligadoLocal ? 0 : velocidade}
                             temperatura={motorDesligadoLocal ? 40 : (obdData.temperaturaMotor > 0 ? obdData.temperaturaMotor : ((obdData as any).temperatura ?? trackerState.lastPoint?.temperatura_motor ?? null))}
-                            nivelCombustivel={obdData.nivelCombustivel > 0 ? obdData.nivelCombustivel : (trackerState.lastPoint?.nivel_combustivel ?? null)}
+                            nivelCombustivel={motorDesligadoLocal ? null : (obdData.nivelCombustivel > 0 ? obdData.nivelCombustivel : (trackerState.lastPoint?.nivel_combustivel ?? null))}
                             ignicaoLigada={!motorDesligadoLocal}
                             tamanho="md"
                           />
@@ -3353,10 +3524,13 @@ export const PainelCondutorNativo: React.FC = () => {
 
                     {/* Rodapé Interno com Velocidade e Ignição */}
                     <div className="flex items-center justify-between mt-1 pt-1 border-t border-slate-800/80 text-[9px] text-slate-400 font-medium">
-                      <span>Velocidade: <strong className="text-white font-mono">{velocidade} km/h</strong></span>
+                      <span>Velocidade: <strong className="text-white font-mono">{(motorDesligadoUi || motorDesligadoCorteRef.current) ? 0 : velocidade} km/h</strong></span>
                       {(() => {
-                        const rpmDiretoRodape = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
-                        const rpmVal = motorDesligadoCorteRef.current
+                        const motorCortadoRodape = motorDesligadoUi || motorDesligadoCorteRef.current || (obdData.ignicao === false && obdData.rpm <= 0 && velocidade < 1.5);
+                        const rpmDiretoRodape = motorCortadoRodape
+                          ? 0
+                          : (obdData.rpm > 0 ? obdData.rpm : (obdData.status === 'conectado_bluetooth' ? 0 : (trackerState.lastPoint?.rpm || 0)));
+                        const rpmVal = motorCortadoRodape
                           ? 0
                           : (rpmDiretoRodape > 0
                             ? rpmDiretoRodape
@@ -3423,7 +3597,11 @@ export const PainelCondutorNativo: React.FC = () => {
                       <span className="text-slate-500 text-lg font-bold">--</span>
                     ) : (
                       (() => {
-                        const rpmAtual = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                        const motorCortadoCard = motorDesligadoUi || motorDesligadoCorteRef.current || (obdData.ignicao === false && obdData.rpm <= 0 && velocidade < 1.5);
+                        if (motorCortadoCard) {
+                          return <span className="text-slate-500 text-lg font-bold">--</span>;
+                        }
+                        const rpmAtual = obdData.rpm > 0 ? obdData.rpm : (obdData.status === 'conectado_bluetooth' ? 0 : (trackerState.lastPoint?.rpm || 0));
                         const velAtual = obdData.velocidade > 0 ? obdData.velocidade : velocidade;
                         if (velAtual >= 2 && trackerState.lastPoint?.km_l && trackerState.lastPoint.km_l > 0) {
                           return (
@@ -3477,7 +3655,9 @@ export const PainelCondutorNativo: React.FC = () => {
                     {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) ? (
                       <span className="text-slate-500 font-bold">--</span>
                     ) : (
-                      obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm ?? 0)
+                      (motorDesligadoUi || motorDesligadoCorteRef.current || (obdData.ignicao === false && obdData.rpm <= 0 && velocidade < 1.5))
+                        ? 0
+                        : (obdData.rpm > 0 ? obdData.rpm : (obdData.status === 'conectado_bluetooth' ? 0 : (trackerState.lastPoint?.rpm ?? 0)))
                     )}
                   </div>
                   {(trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) && (
@@ -3497,7 +3677,11 @@ export const PainelCondutorNativo: React.FC = () => {
                       if (trackerState.fonteDado === 'celular' && obdData.status !== 'conectado_bluetooth' && !trackerState.bluetoothConnected) {
                         return <span className="text-slate-500 font-bold">--</span>;
                       }
-                      const rpmVal = obdData.rpm > 0 ? obdData.rpm : (trackerState.lastPoint?.rpm || 0);
+                      const motorCortadoBat = motorDesligadoUi || motorDesligadoCorteRef.current || (obdData.ignicao === false && obdData.rpm <= 0 && velocidade < 1.5);
+                      if (motorCortadoBat) {
+                        return '0.0 V';
+                      }
+                      const rpmVal = obdData.rpm > 0 ? obdData.rpm : (obdData.status === 'conectado_bluetooth' ? 0 : (trackerState.lastPoint?.rpm || 0));
                       const tensaoLida = obdData.tensaoBateria > 0 ? obdData.tensaoBateria : (trackerState.lastPoint?.tensao_bateria || 0);
                       
                       // Motor desligado (RPM = 0) ou desconectado:
