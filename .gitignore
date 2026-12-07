@@ -27,3 +27,5 @@ dist-ssr
 .env*
 
 public/download/frotas360.apk
+
+public/download/*.apk
