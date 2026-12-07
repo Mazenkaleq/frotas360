@@ -1202,6 +1202,9 @@ export const PainelCondutorNativo: React.FC = () => {
 
         // Atualização imediata e suave do velocímetro na interface (ClusterAnalogico) mesmo totalmente offline
         setVelocidade(velKmH);
+        if (velObd <= 0 && velKmH >= 1.5) {
+          obdBluetoothService.atualizarVelocidadeGpsFallback(velKmH);
+        }
 
         // Calcula deslocamento em relação ao último ponto gravado no traçado
         let distanciaMetros = 0;
@@ -2200,22 +2203,21 @@ export const PainelCondutorNativo: React.FC = () => {
       await supabaseApi.iniciarSessaoViatura(novaSessao);
       await supabaseApi.assumirViatura(veiculo.id, motorista.id, motorista.nome, novaSessao.device_uuid || 'app-apk-nativo');
 
-      // 3.1 Blindagem: Persistência local no motor SQLite nativo
-      if (sqliteStorage.isAvailable()) {
-        try {
-          await sqliteStorage.salvarSessaoLocal({
-            id: String(novaSessao.id),
-            veiculo_id: novaSessao.veiculo_id,
-            motorista_id: novaSessao.motorista_id,
-            tenant_id: novaSessao.tenant_id,
-            iniciada_em: novaSessao.iniciado_em,
-            odometro_inicial: novaSessao.km_inicial
-          });
-          console.log('[CondutorPWA] Sessão blindada localmente no SQLite nativo:', novaSessao.id);
-        } catch (sqlErr) {
-          console.warn('[CondutorPWA] Erro não-bloqueante ao gravar sessão no SQLite:', sqlErr);
+      // 3.1 Blindagem Offline-First: Persistência local no IndexedDB (fila_sessoes) e SQLite nativo
+      await telemetriaQueue.enfileirarEventoSessao({
+        tipo: 'INICIO_SESSAO',
+        sessao: {
+          id: String(novaSessao.id),
+          veiculo_id: novaSessao.veiculo_id,
+          motorista_id: novaSessao.motorista_id,
+          tenant_id: novaSessao.tenant_id,
+          iniciada_em: novaSessao.iniciado_em,
+          odometro_inicial: Number(novaSessao.km_inicial || 0),
+          status: 'EM_ANDAMENTO'
         }
-      }
+      }).catch((errSessQueue) => {
+        console.warn('[CondutorPWA] Erro não-bloqueante ao enfileirar INICIO_SESSAO:', errSessQueue);
+      });
 
       // Sincronização imediata na tabela 'veiculos'
       await supabaseApi.atualizarStatusVeiculo(veiculo.id, {
@@ -2586,6 +2588,29 @@ export const PainelCondutorNativo: React.FC = () => {
         await descarregarBufferSupabase();
       } catch (e) {}
 
+      // Encerramento seguro e persistência durável no IndexedDB (fila_sessoes) + SQLite nativo antes da rede
+      if (sessaoIdAtual) {
+        await telemetriaQueue.enfileirarEventoSessao({
+          tipo: 'FIM_SESSAO',
+          sessao: {
+            id: String(sessaoIdAtual),
+            veiculo_id: veiculoIdAtual,
+            motorista_id: motoristaIdAtual || null,
+            tenant_id: veiculoAlvo.tenant_id || motorista?.tenant_id,
+            iniciada_em: sessaoReferencia?.iniciado_em || null,
+            encerrada_em: dadosFechamento.encerrado_em || dadosFechamento.finalizado_em || new Date().toISOString(),
+            odometro_inicial: Number(sessaoReferencia?.km_inicial || veiculoAlvo.odometro_km || 0),
+            odometro_final: dadosFechamento.km_final ?? null,
+            distancia_gps_m: dadosFechamento.distancia_gps_m ?? 0,
+            distancia_obd_m: dadosFechamento.distancia_obd_m ?? 0,
+            distancia_final_m: dadosFechamento.distancia_final_m ?? 0,
+            status: 'FINALIZADA'
+          }
+        }).catch((errFimQueue) => {
+          console.warn('[CondutorPWA] Erro não-bloqueante ao enfileirar FIM_SESSAO:', errFimQueue);
+        });
+      }
+
       // Encerramento Atômico e Síncrono da Sessão no Supabase
       try {
         await encerrarSessaoCompleta(
@@ -2598,15 +2623,19 @@ export const PainelCondutorNativo: React.FC = () => {
         console.warn('[CondutorPWA] Erro no encerramento atômico da sessão:', e);
       }
 
-      // Encerramento seguro e marcação na persistência nativa SQLite
+      // Marca como sincronizada no SQLite apenas se online após encerramento
       if (sqliteStorage.isAvailable() && sessaoIdAtual) {
         try {
           await sqliteStorage.encerrarSessaoLocal(
-            String(sessaoIdAtual), 
-            dadosFechamento.encerrado_em || undefined, 
-            dadosFechamento.km_final
+            String(sessaoIdAtual),
+            dadosFechamento.encerrado_em || undefined,
+            dadosFechamento.km_final,
+            {
+              distancia_gps_m: dadosFechamento.distancia_gps_m,
+              distancia_obd_m: dadosFechamento.distancia_obd_m,
+              distancia_final_m: dadosFechamento.distancia_final_m
+            }
           );
-          // Se houver conexão ativa, marca como sincronizada
           if (typeof navigator !== 'undefined' && navigator.onLine) {
             await sqliteStorage.marcarSessaoSincronizada(String(sessaoIdAtual));
           }
@@ -3310,6 +3339,7 @@ export const PainelCondutorNativo: React.FC = () => {
                         return (
                           <ClusterAnalogico
                             rpm={motorDesligadoLocal ? 0 : rpmFallbackUi}
+                            velocidade={motorDesligadoLocal ? 0 : velocidade}
                             temperatura={motorDesligadoLocal ? 40 : (obdData.temperaturaMotor > 0 ? obdData.temperaturaMotor : ((obdData as any).temperatura ?? trackerState.lastPoint?.temperatura_motor ?? null))}
                             nivelCombustivel={obdData.nivelCombustivel > 0 ? obdData.nivelCombustivel : (trackerState.lastPoint?.nivel_combustivel ?? null)}
                             ignicaoLigada={!motorDesligadoLocal}

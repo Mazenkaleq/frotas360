@@ -236,9 +236,9 @@ export const Dashboard: React.FC = () => {
             } else {
               statusOperacional = 'disponivel';
             }
-          } else if (ignicaoLigada && velTratada >= 2.5) {
+          } else if (ignicaoLigada && (velTratada >= 1.5 || v.status_operacional === 'em_transito')) {
             statusOperacional = 'em_transito'; // 🟢 Verde (Em Trânsito)
-          } else if (ignicaoLigada && velTratada < 2.5) {
+          } else if (ignicaoLigada && velTratada < 1.5) {
             statusOperacional = 'parado_ligado'; // 🟡 Amarelo (Parado Ligado / Marcha Lenta)
           } else {
             statusOperacional = 'disponivel'; // 🔵 Azul / Disponível (Aguardando Ignição)

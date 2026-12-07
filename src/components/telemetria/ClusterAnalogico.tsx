@@ -2,6 +2,7 @@ import React from 'react';
 
 export interface ClusterAnalogicoProps {
   rpm: number;
+  velocidade?: number;
   temperatura?: number | null;
   nivelCombustivel?: number | null;
   ignicaoLigada?: boolean;
@@ -25,17 +26,25 @@ function describeArc(cx: number, cy: number, r: number, startAngle: number, endA
 
 export const ClusterAnalogico: React.FC<ClusterAnalogicoProps> = ({
   rpm,
+  velocidade = 0,
   temperatura = null,
   nivelCombustivel = null,
   ignicaoLigada = true,
   tamanho = 'md',
 }) => {
-  const motorDesligado = !ignicaoLigada || Number(rpm) <= 0;
+  const velAtual = Number(velocidade) || 0;
+  const emDeslocamento = velAtual >= 1.5;
+  const rpmEntrada = Number(rpm) || 0;
+  // Funciona 100% local/offline: se houver deslocamento GPS (vel >= 1.5) com ignição ativa, mantém ponteiros vivos
+  const motorDesligado = !ignicaoLigada || (rpmEntrada <= 0 && !emDeslocamento);
   const ativo = !motorDesligado;
 
   // RPM normalizado (0 a 8000 RPM => escala 0 a 80 x100)
-  // Se o motor estiver desligado, repousa estritamente no batente 0 RPM
-  const rpmSeguro = ativo ? Math.max(0, Math.min(8000, Number(rpm) || 0)) : 0;
+  // Se ECU não responder RPM durante deslocamento real, usa estimativa proporcional suave pela velocidade GPS
+  const rpmEfetivo = rpmEntrada > 0
+    ? rpmEntrada
+    : (emDeslocamento ? Math.min(4500, Math.round(900 + velAtual * 38)) : 0);
+  const rpmSeguro = ativo ? Math.max(0, Math.min(8000, rpmEfetivo)) : 0;
   // Ângulo do ponteiro central: -120° (0 RPM) a +120° (8000 RPM)
   const rpmAngulo = -120 + (rpmSeguro / 8000) * 240;
 

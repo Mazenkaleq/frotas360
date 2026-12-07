@@ -441,12 +441,26 @@ class GpsTrackerService {
 
     const now = Date.now();
     const rawSpeed = pos.coords.speed;
-    const speedGpsBruta = (rawSpeed !== null && !isNaN(rawSpeed) && rawSpeed > 0) 
+    const speedGpsBruta = (rawSpeed !== null && rawSpeed !== undefined && !isNaN(rawSpeed) && rawSpeed >= 0)
       ? +(rawSpeed * 3.6).toFixed(1)
       : 0;
 
-    // Corte de Ruído de Satélite no GPS: se inferior a 4 km/h (~1.1 m/s), trata como ruído de satélite parado (BUILD-151)
-    const velocidadeGpsTratada = speedGpsBruta < 4 ? 0 : speedGpsBruta;
+    // Fallback de velocidade via deslocamento Haversine / deltaT caso coords.speed venha ausente ou zerado em movimento
+    let velHaversineFallback = 0;
+    if (this.lastPoint && this.lastPoint.capturado_em) {
+      const prevMs = new Date(this.lastPoint.capturado_em).getTime();
+      const dtSeg = (now - prevMs) / 1000;
+      if (dtSeg >= 0.5 && dtSeg <= 15) {
+        const dM = calcularDistanciaMetros(Number(this.lastPoint.latitude), Number(this.lastPoint.longitude), currentLat, currentLng);
+        if (dM >= 2 && precisaoAtual <= 80) {
+          velHaversineFallback = Math.min(130, +((dM / dtSeg) * 3.6).toFixed(1));
+        }
+      }
+    }
+
+    // Corte suave de ruído de satélite (< 1.5 km/h); usa fallback Haversine se coords.speed estiver ausente/baixo
+    const velGpsCandidata = speedGpsBruta >= 1.5 ? speedGpsBruta : Math.max(speedGpsBruta, velHaversineFallback);
+    const velocidadeGpsTratada = velGpsCandidata < 1.5 ? 0 : velGpsCandidata;
 
     // Spike Filter: descarta leituras de antena acima de 130 km/h
     if (speedGpsBruta > 130) {
@@ -457,25 +471,20 @@ class GpsTrackerService {
     const isObdConectado = (obdCheck.status === 'conectado_bluetooth' || obdCheck.status === 'emulado');
     const velObdCheck = isObdConectado ? (obdCheck.velocidade || 0) : 0;
 
-    // Prioridade Absoluta: Sensor OBD2 da ECU (PID 010D) sobre o GPS
-    // Se o OBD2 indicar 0 km/h com o veículo parado, trava oscilações e ruídos cinemáticos do GPS
-    let velocidadeKmH = isObdConectado
+    // Prioriza OBD2 quando responder velocidade válida (> 0); se ECU não responder velocidade (0)
+    // mas o GPS indicar deslocamento real (>= 1.5 km/h), faz fallback imediato para GPS (coords.speed * 3.6 / Haversine)
+    let velocidadeKmH = velObdCheck > 0
       ? Math.round(velObdCheck)
       : Math.round(velocidadeGpsTratada);
-
-    // Trava de oscilações de GPS: se o leitor OBD2 reportar velocidade 0 km/h,
-    // o veículo está comprovadamente estacionado, forçando velocidade 0 e bloqueando falso avanço
-    if (isObdConectado && velObdCheck === 0) {
-      velocidadeKmH = 0;
-    }
 
     let distFromLastMove = 0;
     if (this.lastMovementLat !== null && this.lastMovementLng !== null) {
       distFromLastMove = calcularDistanciaMetros(this.lastMovementLat, this.lastMovementLng, currentLat, currentLng);
-      // Trava oscilação do GPS: se OBD2 estiver conectado indicando 0 km/h, distFromLastMove é forçada a 0
-      if (isObdConectado && velObdCheck === 0) {
+      // Só trava oscilação estática quando OBD2 reporta 0 E o GPS também não indica deslocamento real
+      if (isObdConectado && velObdCheck === 0 && velocidadeGpsTratada < 1.5 && distFromLastMove < 5) {
         distFromLastMove = 0;
-      } else if (distFromLastMove >= 5 && velocidadeKmH >= 2.0) {
+        velocidadeKmH = 0;
+      } else if (distFromLastMove >= 3 && velocidadeKmH >= 1.5) {
         this.lastMovementTime = now;
         this.lastMovementLat = currentLat;
         this.lastMovementLng = currentLng;

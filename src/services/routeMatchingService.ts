@@ -104,6 +104,22 @@ function suavizarMediana(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
  * Alinha as coordenadas gravadas à malha viária real, eliminando cortes de quarteirões e ruídos.
  */
 export class RouteMatchingService {
+  /**
+   * Estima velocidade real do trecho (km/h) quando o ponto histórico veio com velocidade == 0
+   * mas possui deslocamento real entre coordenadas consecutivas (delta_distancia / delta_tempo).
+   */
+  public static estimarVelocidadeTrechoKmh(velRegistrada: number, distMetros: number, deltaSec: number): number {
+    const velBase = Number(velRegistrada) || 0;
+    if (velBase >= 1.5) return velBase;
+    if (distMetros >= 3 && deltaSec > 0 && deltaSec <= 180) {
+      const velCalc = (distMetros / deltaSec) * 3.6;
+      if (velCalc >= 1.5 && velCalc <= 160) {
+        return Number(velCalc.toFixed(1));
+      }
+    }
+    return velBase;
+  }
+
   public static ordenarPontosCronologicamente(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
     if (!pontos || !Array.isArray(pontos) || pontos.length === 0) return [];
     return [...pontos].sort((a, b) => {
@@ -155,24 +171,22 @@ export class RouteMatchingService {
       const distMetros = calcularDistanciaMetros(latAnt, lngAnt, lat, lng);
 
       const velRegistrada = Number(p.velocidade) || 0;
+      const tAtual = parseTimestampMs(p.data_hora_gps || p.data_hora);
+      const tAnt = parseTimestampMs(anterior.data_hora_gps || anterior.data_hora);
+      const deltaSegundos = (!isNaN(tAtual) && !isNaN(tAnt) && tAtual > tAnt) ? (tAtual - tAnt) / 1000 : 0;
+      const velEfetiva = RouteMatchingService.estimarVelocidadeTrechoKmh(velRegistrada, distMetros, deltaSegundos);
 
-      // 2. Ruído estático de GPS parado: distância insignificante (< 8m) e velocidade baixa (< 2 km/h)
-      if (distMetros < 8 && velRegistrada < 2) {
+      // 2. Ruído estático de GPS parado: distância insignificante (< 8m) e velocidade efetiva baixa (< 2 km/h)
+      if (distMetros < 8 && velEfetiva < 2) {
         continue;
       }
 
       // 3. Salto de satélite / teletransporte fisicamente impossível (> 130 km/h calculado)
-      const tAtual = parseTimestampMs(p.data_hora_gps || p.data_hora);
-      const tAnt = parseTimestampMs(anterior.data_hora_gps || anterior.data_hora);
-
-      if (!isNaN(tAtual) && !isNaN(tAnt) && tAtual > tAnt) {
-        const deltaSegundos = (tAtual - tAnt) / 1000;
-        if (deltaSegundos > 0) {
-          const velCalculadaKmh = (distMetros / deltaSegundos) * 3.6;
-          if (distMetros > 50 && velCalculadaKmh > 130) {
-            // Salto irreal / ruído de antena/cache intercalado (Anti-Teletransporte)
-            continue;
-          }
+      if (deltaSegundos > 0) {
+        const velCalculadaKmh = (distMetros / deltaSegundos) * 3.6;
+        if (distMetros > 50 && velCalculadaKmh > 130) {
+          // Salto irreal / ruído de antena/cache intercalado (Anti-Teletransporte)
+          continue;
         }
       } else if (distMetros > 500) {
         // Se timestamps forem idênticos ou inválidos e a distância for superior a 500m, descarta
@@ -558,15 +572,16 @@ export class RouteMatchingService {
 
       if (!isNaN(t1) && !isNaN(t2) && t2 >= t1) {
         const deltaSec = (t2 - t1) / 1000;
-        const vel = Number(p2.velocidade) || 0;
+        const velRegistrada = Math.max(Number(p1.velocidade) || 0, Number(p2.velocidade) || 0);
+        const velEfetiva = RouteMatchingService.estimarVelocidadeTrechoKmh(velRegistrada, distEntrePontos, deltaSec);
 
         // Se intervalo for muito longo (> 180s) ou salto brusco (> 1500m), desconsidera salto entre corridas/pausas
         if (deltaSec > 180 || distEntrePontos > 1500) {
           tempoSemSinalSec += Math.min(deltaSec, 180); // Limita teto de ruído
         } else {
           distMetros += distEntrePontos; // Soma a distância contínua da rodovia
-          // Só conta tempo parado se estiver dentro da sessão operacional e não em salto de teletransporte
-          if (vel < 2) {
+          // Usa velocidade efetiva (com fallback delta_distancia / delta_tempo) para não classificar trajeto em movimento como Parado
+          if (velEfetiva < 2) {
             tempoParadoSec += deltaSec;
           } else {
             tempoTransitoSec += deltaSec;
@@ -675,6 +690,10 @@ export class RouteMatchingService {
           // Se o salto de posição calculada for > 195 km/h descartamos como ruído de GPS
           if (velCalculadaKmh > 195 && velPonto > 195) {
             continue;
+          }
+          // Fallback quando ponto histórico veio com velocidade == 0 mas houve deslocamento real
+          if (velPonto < 1.5 && distM >= 3 && deltaSegundos >= 1 && deltaSegundos <= 60 && velCalculadaKmh <= 160) {
+            velPonto = Number(velCalculadaKmh.toFixed(1));
           }
         }
       }

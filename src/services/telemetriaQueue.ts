@@ -1,11 +1,39 @@
 import { PontoOfflineFila } from '../types';
-import { gravarLoteTelemetriaSupabase, deduplicarPontosLoteEstrito, PontoTelemetriaItem, getTenantAtivoConsistente } from './telemetriaService';
+import {
+  gravarLoteTelemetriaSupabase,
+  deduplicarPontosLoteEstrito,
+  PontoTelemetriaItem,
+  getTenantAtivoConsistente,
+  telemetriaService,
+  calcularHaversineMetros
+} from './telemetriaService';
 import { sqliteStorage } from './sqliteStorageService';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
 const DB_NAME = 'frotas360_telemetria_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'fila_posicoes';
+const SESSOES_STORE_NAME = 'fila_sessoes';
+
+export interface EventoSessaoOffline {
+  evento_id: string;
+  tipo: 'INICIO_SESSAO' | 'FIM_SESSAO';
+  sessao: {
+    id: string;
+    veiculo_id?: string | number | null;
+    motorista_id?: string | number | null;
+    tenant_id?: string | number | null;
+    iniciada_em?: string | null;
+    encerrada_em?: string | null;
+    odometro_inicial?: number | null;
+    odometro_final?: number | null;
+    distancia_gps_m?: number | null;
+    distancia_obd_m?: number | null;
+    distancia_final_m?: number | null;
+    status?: string | null;
+  };
+  criado_em: string;
+}
 
 export class TelemetriaQueueService {
   private static instance: TelemetriaQueueService;
@@ -58,6 +86,9 @@ export class TelemetriaQueueService {
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           db.createObjectStore(STORE_NAME, { keyPath: 'id' });
         }
+        if (!db.objectStoreNames.contains(SESSOES_STORE_NAME)) {
+          db.createObjectStore(SESSOES_STORE_NAME, { keyPath: 'evento_id' });
+        }
       };
 
       request.onsuccess = () => resolve(request.result);
@@ -95,8 +126,125 @@ export class TelemetriaQueueService {
   }
 
   /**
+   * Enfileira eventos de ciclo de vida da sessão (INICIO_SESSAO / FIM_SESSAO) no IndexedDB e SQLite local
+   * para garantir criação/atualização em `sessoes_viatura` antes do flush de `historico_posicoes` ao reconectar.
+   */
+  public async enfileirarEventoSessao(params: {
+    tipo: 'INICIO_SESSAO' | 'FIM_SESSAO';
+    sessao: EventoSessaoOffline['sessao'];
+    criado_em?: string;
+  }): Promise<void> {
+    if (!params?.sessao?.id) return;
+    const agoraIso = params.criado_em || new Date().toISOString();
+    const sessaoIdStr = String(params.sessao.id);
+    const evento: EventoSessaoOffline = {
+      evento_id: `${params.tipo}_${sessaoIdStr}`,
+      tipo: params.tipo,
+      sessao: {
+        ...params.sessao,
+        id: sessaoIdStr,
+        tenant_id: getTenantAtivoConsistente(params.sessao.tenant_id),
+        status: params.tipo === 'FIM_SESSAO' ? 'FINALIZADA' : (params.sessao.status || 'EM_ANDAMENTO')
+      },
+      criado_em: agoraIso
+    };
+
+    // Garante também persistência no SQLite local quando disponível
+    if (sqliteStorage.isAvailable()) {
+      try {
+        if (params.tipo === 'INICIO_SESSAO' && params.sessao.veiculo_id) {
+          await sqliteStorage.salvarSessaoLocal({
+            id: sessaoIdStr,
+            veiculo_id: params.sessao.veiculo_id,
+            motorista_id: params.sessao.motorista_id || '',
+            tenant_id: getTenantAtivoConsistente(params.sessao.tenant_id),
+            iniciada_em: params.sessao.iniciada_em || agoraIso,
+            odometro_inicial: Number(params.sessao.odometro_inicial || 0)
+          });
+        } else if (params.tipo === 'FIM_SESSAO') {
+          await sqliteStorage.encerrarSessaoLocal(
+            sessaoIdStr,
+            params.sessao.encerrada_em || agoraIso,
+            params.sessao.odometro_final !== undefined && params.sessao.odometro_final !== null
+              ? Number(params.sessao.odometro_final)
+              : undefined,
+            {
+              distancia_gps_m: params.sessao.distancia_gps_m !== undefined && params.sessao.distancia_gps_m !== null
+                ? Number(params.sessao.distancia_gps_m)
+                : undefined,
+              distancia_obd_m: params.sessao.distancia_obd_m !== undefined && params.sessao.distancia_obd_m !== null
+                ? Number(params.sessao.distancia_obd_m)
+                : undefined,
+              distancia_final_m: params.sessao.distancia_final_m !== undefined && params.sessao.distancia_final_m !== null
+                ? Number(params.sessao.distancia_final_m)
+                : undefined
+            }
+          );
+        }
+      } catch (eSql) {
+        console.warn('[TelemetriaQueue] Falha não-bloqueante ao espelhar evento de sessão no SQLite:', eSql);
+      }
+    }
+
+    // Persistência durável no IndexedDB (`fila_sessoes`)
+    try {
+      if (!this.dbPromise) this.dbPromise = this.initIndexedDB();
+      const db = await this.dbPromise;
+      if (!db.objectStoreNames.contains(SESSOES_STORE_NAME)) return;
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(SESSOES_STORE_NAME, 'readwrite');
+        tx.objectStore(SESSOES_STORE_NAME).put(evento);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (err) {
+      console.warn('[TelemetriaQueue] Falha ao enfileirar evento de sessão no IndexedDB:', err);
+    }
+  }
+
+  private async obterEventosSessaoIndexedDb(): Promise<EventoSessaoOffline[]> {
+    try {
+      if (!this.dbPromise) this.dbPromise = this.initIndexedDB();
+      const db = await this.dbPromise;
+      if (!db.objectStoreNames.contains(SESSOES_STORE_NAME)) return [];
+      return await new Promise<EventoSessaoOffline[]>((resolve) => {
+        const tx = db.transaction(SESSOES_STORE_NAME, 'readonly');
+        const req = tx.objectStore(SESSOES_STORE_NAME).getAll();
+        req.onsuccess = () => {
+          const lista: EventoSessaoOffline[] = req.result || [];
+          lista.sort((a, b) => {
+            if (a.tipo !== b.tipo && a.sessao?.id === b.sessao?.id) {
+              return a.tipo === 'INICIO_SESSAO' ? -1 : 1;
+            }
+            return new Date(a.criado_em).getTime() - new Date(b.criado_em).getTime();
+          });
+          resolve(lista);
+        };
+        req.onerror = () => resolve([]);
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  private async deletarEventoSessaoIndexedDb(eventoId: string): Promise<void> {
+    try {
+      if (!this.dbPromise) return;
+      const db = await this.dbPromise;
+      if (!db.objectStoreNames.contains(SESSOES_STORE_NAME)) return;
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction(SESSOES_STORE_NAME, 'readwrite');
+        tx.objectStore(SESSOES_STORE_NAME).delete(eventoId);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch {}
+  }
+
+  /**
    * Adiciona um ou mais pontos à fila local (SQLite se disponível, ou IndexedDB como fallback)
-   * Aplica pré-filtro estrito por (sessao_id + segundo UTC) para descartar leituras redundantes ou zeradas
+   * Calcula métricas localmente (velocidade fallback, distância delta, odômetro, consumo) antes de persistir
+   * e aplica pré-filtro estrito por (sessao_id + segundo UTC).
    */
   private ultimoPontoEnfileirado: { timeMs: number; segundoUtc: number; lat: number; lng: number; vel: number; rpm: number; sessaoId?: string; odoKm?: number | null; distM?: number | null } | null = null;
 
@@ -105,11 +253,49 @@ export class TelemetriaQueueService {
     const segundoUtc = Math.floor((Number.isFinite(timeMs) ? timeMs : Date.now()) / 1000);
     const lat = Number(ponto.latitude);
     const lng = Number(ponto.longitude);
-    const vel = Number(ponto.velocidade || 0);
-    const rpm = Number(ponto.rpm || 0);
     const sessaoStr = String(ponto.sessao_id || '');
-    const odoKm = ponto.odometro_km !== undefined && ponto.odometro_km !== null ? Number(ponto.odometro_km) : null;
-    const distM = ponto.distancia_percorrida_m !== undefined && ponto.distancia_percorrida_m !== null ? Number(ponto.distancia_percorrida_m) : null;
+
+    let vel = Number(ponto.velocidade || 0);
+    let rpm = Number(ponto.rpm || 0);
+    let odoKm = ponto.odometro_km !== undefined && ponto.odometro_km !== null ? Number(ponto.odometro_km) : null;
+    let distM = ponto.distancia_percorrida_m !== undefined && ponto.distancia_percorrida_m !== null ? Number(ponto.distancia_percorrida_m) : null;
+
+    // Enriquecimento cinemático e cálculo local offline antes de gravar no IndexedDB/SQLite
+    if (this.ultimoPontoEnfileirado && String(this.ultimoPontoEnfileirado.sessaoId || '') === sessaoStr) {
+      const deltaMs = timeMs - this.ultimoPontoEnfileirado.timeMs;
+      const deltaSec = deltaMs / 1000;
+      const deltaDist = calcularHaversineMetros(this.ultimoPontoEnfileirado.lat, this.ultimoPontoEnfileirado.lng, lat, lng);
+
+      if ((distM === null || distM <= 0) && deltaDist >= 2 && deltaDist <= 1500) {
+        distM = Number(deltaDist.toFixed(2));
+      }
+
+      if (vel < 1.5 && deltaSec >= 0.5 && deltaSec <= 30 && deltaDist >= 2) {
+        const velEst = Math.min(140, (deltaDist / deltaSec) * 3.6);
+        if (velEst >= 1.5) {
+          vel = Math.round(velEst);
+        }
+      }
+
+      if ((odoKm === null || odoKm <= 0) && this.ultimoPontoEnfileirado.odoKm && this.ultimoPontoEnfileirado.odoKm > 0) {
+        const incKm = (distM && distM > 0) ? distM / 1000 : 0;
+        odoKm = Number((this.ultimoPontoEnfileirado.odoKm + incKm).toFixed(2));
+      }
+    }
+
+    if (rpm <= 0 && vel >= 2) {
+      rpm = Math.min(4500, Math.round(900 + vel * 38));
+    }
+
+    const metricasLocais = telemetriaService.calcularMetricas({
+      maf_gs: ponto.maf_gs && ponto.maf_gs > 0 ? ponto.maf_gs : undefined,
+      velocidade_kmh: vel,
+      rpm,
+      temperatura_motor: ponto.temperatura_motor && ponto.temperatura_motor > 0 ? ponto.temperatura_motor : undefined,
+      nivel_combustivel_pct: ponto.nivel_combustivel && ponto.nivel_combustivel > 0 ? ponto.nivel_combustivel : undefined,
+      tensao_bateria_v: ponto.tensao_bateria && ponto.tensao_bateria > 0 ? ponto.tensao_bateria : undefined,
+      ignicao: Boolean(ponto.ignicao) || vel >= 1.5 || rpm > 0
+    });
 
     // Descarte prévio por (sessao_id + segundo UTC) ou coordenada idêntica no mesmo segundo
     if (this.ultimoPontoEnfileirado) {
@@ -142,6 +328,13 @@ export class TelemetriaQueueService {
 
     const pontoComStatus: PontoOfflineFila = {
       ...ponto,
+      tenant_id: getTenantAtivoConsistente(ponto.tenant_id),
+      velocidade: vel,
+      rpm,
+      distancia_percorrida_m: distM !== null ? distM : 0,
+      odometro_km: odoKm !== null ? odoKm : ponto.odometro_km,
+      consumo_lh: ponto.consumo_lh ?? metricasLocais.consumo_lh,
+      km_l: ponto.km_l ?? metricasLocais.km_l,
       sync_status: ponto.sync_status || 'pendente'
     };
 
@@ -450,6 +643,30 @@ export class TelemetriaQueueService {
       const pendentes = await this.obterPontosPendentes(50);
       const somaDistPorSessao = await this.garantirSessoesDosPontosNoSupabase(pendentes || []);
 
+      // 0. Drena eventos de ciclo de vida de sessão (INICIO_SESSAO / FIM_SESSAO) do IndexedDB ANTES de historico_posicoes
+      let sincronizouSessaoIdb = false;
+      if (isSupabaseConfigured && supabase) {
+        try {
+          const eventosSessao = await this.obterEventosSessaoIndexedDb();
+          for (const ev of eventosSessao) {
+            const okEv = await this.upsertSessaoOfflineNoSupabase(
+              ev.sessao,
+              somaDistPorSessao.get(String(ev.sessao.id)) || 0
+            );
+            if (okEv) {
+              await this.deletarEventoSessaoIndexedDb(ev.evento_id);
+              if (sqliteStorage.isAvailable()) {
+                await sqliteStorage.marcarSessaoSincronizada(ev.sessao.id).catch(() => {});
+              }
+              sincronizouSessaoIdb = true;
+              console.info(`[TelemetriaQueue] Evento ${ev.tipo} da sessão ${ev.sessao.id} sincronizado do IndexedDB.`);
+            }
+          }
+        } catch (evErr: any) {
+          console.warn('[TelemetriaQueue] Aviso ao drenar eventos de sessão do IndexedDB:', evErr?.message || evErr);
+        }
+      }
+
       // 1. Sincroniza todas as sessões locais pendentes (EM_ANDAMENTO e FINALIZADA) via upsert em sessoes_viatura
       if (sqliteStorage.isAvailable() && isSupabaseConfigured && supabase) {
         try {
@@ -532,7 +749,7 @@ export class TelemetriaQueueService {
       }
 
       // 3. Sincroniza lote de posições pendentes da telemetria_queue (sessões já garantidas acima)
-      if (!pendentes || pendentes.length === 0) return sincronizouPontosTrajeto;
+      if (!pendentes || pendentes.length === 0) return sincronizouPontosTrajeto || sincronizouSessaoIdb;
 
       const ids = pendentes.map(p => p.id);
 

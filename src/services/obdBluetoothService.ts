@@ -1438,6 +1438,21 @@ class ObdBluetoothService {
   }
 
   /**
+   * Atualiza velocidade local de fallback via GPS quando a ECU não retornar PID 010D > 0,
+   * operando 100% offline/local sem depender de rede.
+   */
+  public atualizarVelocidadeGpsFallback(velKmh: number): void {
+    const velNum = Math.max(0, Math.round(Number(velKmh) || 0));
+    if (velNum <= 0) return;
+    const tempoDesdeUltVelObdMs = this.ultimaVelocidadeValidaTime > 0 ? (Date.now() - this.ultimaVelocidadeValidaTime) : 999999;
+    // Só aplica fallback se não houver resposta recente válida da ECU (> 2500ms) ou se velocidade atual estiver zerada
+    if (this.telemetria.velocidade <= 0 || tempoDesdeUltVelObdMs > 2500) {
+      this.telemetria.velocidade = velNum;
+      this.notify();
+    }
+  }
+
+  /**
    * Reseta a odometria integrada acumulada da ECU (início de nova corrida/sessão)
    */
   public resetOdometria(): void {

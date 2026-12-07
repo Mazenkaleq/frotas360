@@ -261,17 +261,33 @@ function detectarParadas(
   const lng = pontosOrdenados.map(p => Number(p?.longitude) || 0);
   const dist = (a: number, b: number) => calcularDistanciaMetros(lat[a], lng[a], lat[b], lng[b]);
 
+  // Calcula velocidade efetiva de cada ponto com fallback (delta_distancia / delta_tempo) quando velocidade == 0
+  const velEfetiva = pontosOrdenados.map((p, idx) => {
+    const vReg = Number(p.velocidade) || 0;
+    if (vReg >= velCorteKmh) return vReg;
+    let vEst = vReg;
+    if (idx > 0 && !isNaN(t[idx]) && !isNaN(t[idx - 1]) && t[idx] > t[idx - 1]) {
+      const dtSec = (t[idx] - t[idx - 1]) / 1000;
+      vEst = Math.max(vEst, RouteMatchingService.estimarVelocidadeTrechoKmh(vReg, dist(idx - 1, idx), dtSec));
+    }
+    if (idx + 1 < n && !isNaN(t[idx + 1]) && !isNaN(t[idx]) && t[idx + 1] > t[idx]) {
+      const dtSec = (t[idx + 1] - t[idx]) / 1000;
+      vEst = Math.max(vEst, RouteMatchingService.estimarVelocidadeTrechoKmh(vReg, dist(idx, idx + 1), dtSec));
+    }
+    return vEst;
+  });
+
   interface Cand { ini: number; fim: number; lat: number; lng: number; i0: number; i1: number }
   const cands: Cand[] = [];
 
   let i = 0;
   while (i < n) {
-    if (!isNaN(t[i]) && (Number(pontosOrdenados[i].velocidade) || 0) < velCorteKmh) {
+    if (!isNaN(t[i]) && velEfetiva[i] < velCorteKmh) {
       let j = i;
       while (
         j + 1 < n &&
         !isNaN(t[j + 1]) &&
-        (Number(pontosOrdenados[j + 1].velocidade) || 0) < velCorteKmh &&
+        velEfetiva[j + 1] < velCorteKmh &&
         dist(i, j + 1) <= raioMetros
       ) j++;
       cands.push({ ini: t[i], fim: t[j], lat: lat[i], lng: lng[i], i0: i, i1: j });
@@ -382,7 +398,9 @@ function estimarOciosidadeMin(pontos: HistoricoPosicao[]): number {
     const dt = parseTs(b.data_hora_gps || b.data_hora) - parseTs(a.data_hora_gps || a.data_hora);
     if (isNaN(dt) || dt <= 0) continue;
     const d = calcularDistanciaMetros(Number(a.latitude), Number(a.longitude), Number(b.latitude), Number(b.longitude));
-    const lento = Math.max(Number(a.velocidade) || 0, Number(b.velocidade) || 0) < VEL_PARADO_KMH;
+    const velBase = Math.max(Number(a.velocidade) || 0, Number(b.velocidade) || 0);
+    const velTrecho = RouteMatchingService.estimarVelocidadeTrechoKmh(velBase, d, dt / 1000);
+    const lento = velTrecho < VEL_PARADO_KMH;
     if (d <= RAIO_PARADA_METROS && (lento || dt >= 60000)) ms += dt;
   }
   return ms / 60000;
@@ -1866,10 +1884,19 @@ const HistoricoRotas: React.FC = () => {
         }
 
         // 2. Descarta saltos irreais de teletransporte (> 180 km/h = 50 m/s) em intervalos conhecidos
+        // e estima velocidade do trecho quando pontos históricos vierem com velocidade == 0
         if (!isNaN(t1) && !isNaN(t2) && t2 > t1) {
           const dtSec = (t2 - t1) / 1000;
           if (dtSec > 0 && dtSec <= 180 && (d / dtSec) > 50) {
             continue;
+          }
+          const velTrechoEst = RouteMatchingService.estimarVelocidadeTrechoKmh(
+            Math.max(Number(p1?.velocidade) || 0, Number(p2?.velocidade) || 0),
+            d,
+            dtSec
+          );
+          if (velTrechoEst > vMax && velTrechoEst <= 190) {
+            vMax = velTrechoEst;
           }
         }
 
@@ -1910,13 +1937,22 @@ const HistoricoRotas: React.FC = () => {
       }
     }
 
-    // 2. Extração e Consolidação Unificada de Telemetria de Combustível (ECU OBD2 vs Estimativa)
+    // 2. Extração e Consolidação Unificada de Telemetria de Combustível (ECU OBD2 vs Estimativa Parametrizada)
     const {
-      litrosConsumidos: litrosTotal,
-      custoTotal,
-      consumoMedioKml: mediaFinal,
+      litrosConsumidos: litrosCalculados,
+      custoTotal: custoCalculado,
+      consumoMedioKml: mediaCalculada,
       tipoApuracao
     } = calcularCombustivelECustoUnificado(historico, veiculoAtual, sessoes, sessaoSelecionadaId);
+
+    // Fallback garantido com consumo médio parametrizado do veículo (km/L) quando o lote vier sem MAF/consumo direto da ECU
+    const mediaFinal = mediaCalculada > 0 ? mediaCalculada : (mediaPadrao > 0 ? mediaPadrao : 11.5);
+    const litrosTotal = litrosCalculados > 0
+      ? litrosCalculados
+      : (distKm > 0 && mediaFinal > 0 ? Number((distKm / mediaFinal).toFixed(2)) : 0);
+    const custoTotal = litrosTotal > 0
+      ? (custoCalculado > 0 ? custoCalculado : Number((litrosTotal * precoLitro).toFixed(2)))
+      : 0;
 
     // Soma precisa do tempo total parado de acordo com as paradas detectadas (BUILD-141)
     const tempoParadoTotalMin = paradasBase.reduce((acc, p) => acc + (p.duracaoMin || 0), 0);
