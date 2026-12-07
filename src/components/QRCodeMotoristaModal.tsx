@@ -11,7 +11,8 @@ import {
   CreditCard,
   Building,
   Download,
-  Cpu
+  Cpu,
+  AlertTriangle
 } from 'lucide-react';
 import { Motorista } from '../types';
 import { useStore } from '../store/useStore';
@@ -21,6 +22,57 @@ interface QRCodeMotoristaModalProps {
   isOpen: boolean;
   onClose: () => void;
   motorista: Motorista | null;
+}
+
+const CAMINHO_APK_LOCAL = 'android\\app\\build\\outputs\\apk\\debug\\app-debug.apk';
+
+type StatusReleaseApk = 'verificando' | 'disponivel' | 'indisponivel' | 'desconhecido';
+
+function extrairInfoGithubRelease(url: string): { owner: string; repo: string; tag: string; assetName: string } | null {
+  const match = url.trim().match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/releases\/download\/([^/]+)\/([^?#]+)/i);
+  if (!match) return null;
+  return {
+    owner: match[1],
+    repo: match[2],
+    tag: decodeURIComponent(match[3]),
+    assetName: decodeURIComponent(match[4])
+  };
+}
+
+async function verificarDisponibilidadeApk(url: string): Promise<StatusReleaseApk> {
+  if (!url || !/^https?:\/\//i.test(url)) return 'indisponivel';
+
+  const ghInfo = extrairInfoGithubRelease(url);
+  if (ghInfo) {
+    try {
+      const apiUrl = `https://api.github.com/repos/${ghInfo.owner}/${ghInfo.repo}/releases/tags/${encodeURIComponent(ghInfo.tag)}`;
+      const res = await fetch(apiUrl, {
+        headers: { Accept: 'application/vnd.github+json' },
+        cache: 'no-store'
+      });
+      if (res.status === 404) return 'indisponivel';
+      if (res.ok) {
+        const data = await res.json();
+        const assets = Array.isArray(data?.assets) ? data.assets : [];
+        const assetEncontrado = assets.some(
+          (a: any) => typeof a?.name === 'string' && a.name.toLowerCase() === ghInfo.assetName.toLowerCase()
+        );
+        return assetEncontrado ? 'disponivel' : 'indisponivel';
+      }
+      return 'desconhecido';
+    } catch {
+      return 'desconhecido';
+    }
+  }
+
+  try {
+    const res = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+    if (res.ok) return 'disponivel';
+    if (res.status === 404 || res.status === 410) return 'indisponivel';
+    return 'desconhecido';
+  } catch {
+    return 'desconhecido';
+  }
 }
 
 export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
@@ -33,6 +85,10 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const [qrCodeCrachaDataUrl, setQrCodeCrachaDataUrl] = useState<string>('');
   const [copiado, setCopiado] = useState(false);
   const [tokenCopiado, setTokenCopiado] = useState(false);
+  const [caminhoLocalCopiado, setCaminhoLocalCopiado] = useState(false);
+  const [statusRelease, setStatusRelease] = useState<StatusReleaseApk>('verificando');
+  const [tagRelease, setTagRelease] = useState<string>(`v${APP_VERSION}-${APP_BUILD_ID}`);
+  const [avisoCliqueIndisponivel, setAvisoCliqueIndisponivel] = useState(false);
 
   const defaultApkUrl = `https://github.com/Mazenkaleq/frotas360/releases/download/v${APP_VERSION}-${APP_BUILD_ID}/frotas360.apk`;
   const [urlDownloadApk, setUrlDownloadApk] = useState<string>(defaultApkUrl);
@@ -41,7 +97,8 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const token = motorista?.token_acesso || (motorista as any)?.token || (motorista?.id ? `tok-${motorista.id}` : '');
   
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://frotas360.vercel.app';
-  const urlAtual = urlDownloadApk;
+  // Mantém estritamente URL HTTP(S) no QR Code (nunca file://)
+  const urlAtual = /^https?:\/\//i.test(urlDownloadApk) ? urlDownloadApk : defaultApkUrl;
   const urlCrachaAcesso = token ? `${origin}/condutor?token=${encodeURIComponent(token)}` : '';
 
   const depto = departamentos.find(d => String(d.id) === String(motorista?.departamento_id));
@@ -49,21 +106,60 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     let ativo = true;
+    setStatusRelease('verificando');
+    setAvisoCliqueIndisponivel(false);
 
-    fetch(`/version.json?nocache=${Date.now()}`, { cache: 'no-store' })
-      .then(res => (res.ok ? res.json() : null))
-      .then(data => {
-        if (!ativo) return;
-        const apkUrlRemota = typeof data?.apkUrl === 'string' ? data.apkUrl.trim() : '';
-        if (apkUrlRemota) {
-          setUrlDownloadApk(apkUrlRemota);
-        } else {
-          setUrlDownloadApk(defaultApkUrl);
+    const carregarEVerificarApk = async () => {
+      let urlPrincipal = defaultApkUrl;
+      let urlFallback = '';
+      let tagDetectada = `v${APP_VERSION}-${APP_BUILD_ID}`;
+
+      try {
+        const res = await fetch(`/version.json?nocache=${Date.now()}`, { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          const apkUrlRemota = typeof data?.apkUrl === 'string' ? data.apkUrl.trim() : '';
+          const apkFallbackRemota = typeof data?.apkFallbackUrl === 'string' ? data.apkFallbackUrl.trim() : '';
+          if (apkUrlRemota && /^https?:\/\//i.test(apkUrlRemota)) {
+            urlPrincipal = apkUrlRemota;
+          }
+          if (apkFallbackRemota && /^https?:\/\//i.test(apkFallbackRemota)) {
+            urlFallback = apkFallbackRemota;
+          }
+          if (data?.version && data?.build) {
+            tagDetectada = `v${data.version}-${data.build}`;
+          }
         }
-      })
-      .catch(() => {
-        if (ativo) setUrlDownloadApk(defaultApkUrl);
-      });
+      } catch {
+        // Mantém fallback derivado de APP_VERSION e APP_BUILD_ID
+      }
+
+      const ghInfo = extrairInfoGithubRelease(urlPrincipal);
+      if (ghInfo?.tag) {
+        tagDetectada = ghInfo.tag;
+      }
+
+      if (!ativo) return;
+      setUrlDownloadApk(urlPrincipal);
+      setTagRelease(tagDetectada);
+
+      const statusPrincipal = await verificarDisponibilidadeApk(urlPrincipal);
+      if (!ativo) return;
+
+      if (statusPrincipal === 'indisponivel' && urlFallback && urlFallback !== urlPrincipal) {
+        const statusFallback = await verificarDisponibilidadeApk(urlFallback);
+        if (!ativo) return;
+        if (statusFallback === 'disponivel') {
+          setUrlDownloadApk(urlFallback);
+          setStatusRelease('disponivel');
+          return;
+        }
+      }
+
+      setStatusRelease(statusPrincipal);
+    };
+
+    carregarEVerificarApk();
 
     return () => {
       ativo = false;
@@ -123,6 +219,23 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
     }
   };
 
+  const handleCopiarCaminhoLocal = async () => {
+    try {
+      await navigator.clipboard.writeText(CAMINHO_APK_LOCAL);
+      setCaminhoLocalCopiado(true);
+      setTimeout(() => setCaminhoLocalCopiado(false), 2500);
+    } catch (e) {
+      console.warn('Falha ao copiar caminho local do APK:', e);
+    }
+  };
+
+  const handleCliqueDownloadApk = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (statusRelease === 'indisponivel') {
+      e.preventDefault();
+      setAvisoCliqueIndisponivel(true);
+    }
+  };
+
   const handleImprimir = () => {
     window.print();
   };
@@ -160,17 +273,61 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
           </div>
 
           <a
-            href={urlDownloadApk}
+            href={urlAtual}
+            onClick={handleCliqueDownloadApk}
             target="_blank"
             rel="noopener noreferrer"
             download="frotas360.apk"
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-bold transition shrink-0"
-            title="Download direto do arquivo frotas360.apk"
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition shrink-0 border ${
+              statusRelease === 'indisponivel'
+                ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/30'
+                : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+            }`}
+            title={
+              statusRelease === 'indisponivel'
+                ? `Release ${tagRelease} ainda não publicada no GitHub Releases`
+                : 'Download direto do arquivo frotas360.apk'
+            }
           >
             <Download className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Baixar APK (SPP)</span>
           </a>
         </div>
+
+        {/* Aviso claro quando a release ainda não estiver publicada no GitHub Releases (404) */}
+        {statusRelease === 'indisponivel' && (
+          <div className={`mx-6 mt-4 p-3 rounded-xl border text-xs space-y-2 print:hidden ${
+            avisoCliqueIndisponivel
+              ? 'bg-amber-500/20 border-amber-400/60 text-amber-100'
+              : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+          }`}>
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 leading-relaxed">
+                <p className="font-bold text-amber-300">
+                  Release <code className="font-mono">{tagRelease}</code> ainda não publicada no GitHub Releases (404).
+                </p>
+                <p className="text-[11px] text-amber-100/90">
+                  Publique o binário <code className="font-mono">frotas360.apk</code> nessa release para habilitar o download remoto, ou instale diretamente pelo APK compilado localmente:
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 pl-6">
+              <code className="flex-1 bg-slate-950/80 border border-amber-500/30 rounded-lg px-2.5 py-1 text-[11px] font-mono text-amber-200 select-all truncate">
+                {CAMINHO_APK_LOCAL}
+              </code>
+              <button
+                type="button"
+                onClick={handleCopiarCaminhoLocal}
+                className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition shrink-0"
+                title="Copiar caminho local do APK compilado"
+              >
+                {caminhoLocalCopiado ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{caminhoLocalCopiado ? 'Copiado!' : 'Copiar caminho'}</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Conteúdo Imprimível do Crachá */}
         <div className="p-6 overflow-y-auto space-y-5 print:p-0">
@@ -308,9 +465,15 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
               <span className="text-[11px] font-medium text-slate-400">
                 Link Direto de Download do APK:
               </span>
-              <span className="text-[10px] text-teal-400 font-semibold bg-teal-500/10 px-2 py-0.5 rounded border border-teal-500/20">
-                Android 8.0+ • SPP Clássico
-              </span>
+              {statusRelease === 'indisponivel' ? (
+                <span className="text-[10px] text-amber-300 font-semibold bg-amber-500/15 px-2 py-0.5 rounded border border-amber-500/30">
+                  Release pendente no GitHub
+                </span>
+              ) : (
+                <span className="text-[10px] text-teal-400 font-semibold bg-teal-500/10 px-2 py-0.5 rounded border border-teal-500/20">
+                  Android 8.0+ • SPP Clássico
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <input
@@ -335,12 +498,21 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
         <div className="flex items-center justify-between px-6 py-4 border-t border-slate-800 bg-slate-950/60 print:hidden">
           <div className="flex items-center gap-2">
             <a
-              href={urlDownloadApk}
+              href={urlAtual}
+              onClick={handleCliqueDownloadApk}
               target="_blank"
               rel="noopener noreferrer"
               download="frotas360.apk"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border border-teal-500/30 font-bold transition shadow-sm"
-              title="Baixar APK Android para scanner Bluetooth Clássico"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs border font-bold transition shadow-sm ${
+                statusRelease === 'indisponivel'
+                  ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30'
+                  : 'bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border-teal-500/30'
+              }`}
+              title={
+                statusRelease === 'indisponivel'
+                  ? `Release ${tagRelease} ainda não publicada no GitHub Releases`
+                  : 'Baixar APK Android para scanner Bluetooth Clássico'
+              }
             >
               <Download className="w-3.5 h-3.5" />
               <span>Baixar APK Android (Bluetooth Serial)</span>
