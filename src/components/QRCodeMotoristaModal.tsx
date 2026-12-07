@@ -28,6 +28,15 @@ const CAMINHO_APK_LOCAL = 'android\\app\\build\\outputs\\apk\\debug\\app-debug.a
 
 type StatusReleaseApk = 'verificando' | 'disponivel' | 'indisponivel' | 'desconhecido';
 
+function normalizarUrlHttpSegura(raw: unknown, origin: string): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/')) return `${origin}${trimmed}`;
+  return '';
+}
+
 function extrairInfoGithubRelease(url: string): { owner: string; repo: string; tag: string; assetName: string } | null {
   const match = url.trim().match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/releases\/download\/([^/]+)\/([^?#]+)/i);
   if (!match) return null;
@@ -88,6 +97,7 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const [caminhoLocalCopiado, setCaminhoLocalCopiado] = useState(false);
   const [statusRelease, setStatusRelease] = useState<StatusReleaseApk>('verificando');
   const [tagRelease, setTagRelease] = useState<string>(`v${APP_VERSION}-${APP_BUILD_ID}`);
+  const [usandoFallbackAlternativo, setUsandoFallbackAlternativo] = useState(false);
   const [avisoCliqueIndisponivel, setAvisoCliqueIndisponivel] = useState(false);
 
   const defaultApkUrl = `https://github.com/Mazenkaleq/frotas360/releases/download/v${APP_VERSION}-${APP_BUILD_ID}/frotas360.apk`;
@@ -107,6 +117,7 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
     if (!isOpen) return;
     let ativo = true;
     setStatusRelease('verificando');
+    setUsandoFallbackAlternativo(false);
     setAvisoCliqueIndisponivel(false);
 
     const carregarEVerificarApk = async () => {
@@ -118,12 +129,12 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
         const res = await fetch(`/version.json?nocache=${Date.now()}`, { cache: 'no-store' });
         if (res.ok) {
           const data = await res.json();
-          const apkUrlRemota = typeof data?.apkUrl === 'string' ? data.apkUrl.trim() : '';
-          const apkFallbackRemota = typeof data?.apkFallbackUrl === 'string' ? data.apkFallbackUrl.trim() : '';
-          if (apkUrlRemota && /^https?:\/\//i.test(apkUrlRemota)) {
+          const apkUrlRemota = normalizarUrlHttpSegura(data?.apkUrl, origin);
+          const apkFallbackRemota = normalizarUrlHttpSegura(data?.apkFallbackUrl, origin);
+          if (apkUrlRemota) {
             urlPrincipal = apkUrlRemota;
           }
-          if (apkFallbackRemota && /^https?:\/\//i.test(apkFallbackRemota)) {
+          if (apkFallbackRemota) {
             urlFallback = apkFallbackRemota;
           }
           if (data?.version && data?.build) {
@@ -146,16 +157,24 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
       const statusPrincipal = await verificarDisponibilidadeApk(urlPrincipal);
       if (!ativo) return;
 
+      if (statusPrincipal === 'disponivel') {
+        setUsandoFallbackAlternativo(false);
+        setStatusRelease('disponivel');
+        return;
+      }
+
       if (statusPrincipal === 'indisponivel' && urlFallback && urlFallback !== urlPrincipal) {
         const statusFallback = await verificarDisponibilidadeApk(urlFallback);
         if (!ativo) return;
-        if (statusFallback === 'disponivel') {
+        if (statusFallback !== 'indisponivel') {
           setUrlDownloadApk(urlFallback);
-          setStatusRelease('disponivel');
+          setUsandoFallbackAlternativo(true);
+          setStatusRelease(statusFallback);
           return;
         }
       }
 
+      setUsandoFallbackAlternativo(false);
       setStatusRelease(statusPrincipal);
     };
 
@@ -164,7 +183,7 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
     return () => {
       ativo = false;
     };
-  }, [isOpen, defaultApkUrl]);
+  }, [isOpen, defaultApkUrl, origin]);
 
   useEffect(() => {
     if (isOpen && motorista) {
@@ -468,6 +487,10 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
               {statusRelease === 'indisponivel' ? (
                 <span className="text-[10px] text-amber-300 font-semibold bg-amber-500/15 px-2 py-0.5 rounded border border-amber-500/30">
                   Release pendente no GitHub
+                </span>
+              ) : usandoFallbackAlternativo ? (
+                <span className="text-[10px] text-emerald-300 font-semibold bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-500/30">
+                  Link alternativo ativo
                 </span>
               ) : (
                 <span className="text-[10px] text-teal-400 font-semibold bg-teal-500/10 px-2 py-0.5 rounded border border-teal-500/20">
