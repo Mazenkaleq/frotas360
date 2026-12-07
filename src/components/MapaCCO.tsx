@@ -6,6 +6,7 @@ import { telemetriaService } from '../services/telemetriaService';
 import { supabaseApi } from '../services/supabaseApi';
 import { supabase, isSupabaseConfigured, buscarTodosPontosPaginadosSupabase } from '../services/supabaseClient';
 import { RouteMatchingService } from '../services/routeMatchingService';
+import { SnapToRoadService } from '../services/snapToRoadService';
 import { Crosshair, Route, Eye, EyeOff, Navigation2, Compass } from 'lucide-react';
 
 interface MapaCCOProps {
@@ -667,15 +668,40 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
         // Se o processamento do RouteMatching retornar segmentos, renderiza com destaque
         if (segmentosProcessados && segmentosProcessados.length > 0) {
           segmentosProcessados.forEach((seg) => {
-            if (!seg.coordenadas || seg.coordenadas.length < 2) return;
+            let coordsSeg = (seg?.coordenadas || []).filter(
+              (c: any) =>
+                Array.isArray(c) &&
+                c.length >= 2 &&
+                !isNaN(Number(c[0])) &&
+                !isNaN(Number(c[1])) &&
+                (Number(c[0]) !== 0 || Number(c[1]) !== 0)
+            ) as [number, number][];
+            if (coordsSeg.length < 2) return;
 
-            totalPontosValidos += seg.coordenadas.length;
-            if (!primeiroPonto) primeiroPonto = seg.coordenadas[0];
-            ultimoPonto = seg.coordenadas[seg.coordenadas.length - 1];
+            // Para segmentos sem match viário direto (seg.tipo !== 'rua'), aplica densificação/suavização
+            // evitando linhas retas secas cortando quarteirões
+            if (seg.tipo !== 'rua') {
+              try {
+                const suavizados = SnapToRoadService.densificarESuavizar(
+                  coordsSeg.map(c => ({ lat: c[0], lng: c[1] })),
+                  16,
+                  5
+                );
+                if (suavizados && suavizados.length >= 2) {
+                  coordsSeg = suavizados.map(p => [p.lat, p.lng] as [number, number]);
+                }
+              } catch (e) {
+                console.warn('[MapaCCO] Falha ao suavizar segmento do trajeto:', e);
+              }
+            }
+
+            totalPontosValidos += coordsSeg.length;
+            if (!primeiroPonto) primeiroPonto = coordsSeg[0];
+            ultimoPonto = coordsSeg[coordsSeg.length - 1];
 
             // Traçado com destaque vibrante:
             // 1. Glow amarelo/dourado de fundo
-            L.polyline(seg.coordenadas, {
+            L.polyline(coordsSeg, {
               color: '#fbbf24', // Âmbar/Amarelo Glow
               weight: 8,
               opacity: 0.35,
@@ -684,7 +710,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
             }).addTo(polyGrp);
 
             // 2. Linha principal em Amarelo/Ouro vibrante (#eab308 / #facc15)
-            L.polyline(seg.coordenadas, {
+            L.polyline(coordsSeg, {
               color: '#eab308', // Linha amarela destacada do percurso
               weight: 5,
               opacity: 0.95,
@@ -694,14 +720,45 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
           });
         }
 
-        // Fallback imediato: se o matching viário não gerou polilinhas, traça as coordenadas brutas do trajeto
+        // Fallback resiliente: se o matching inicial não gerou polilinhas, tenta ajustar na malha viária
+        // ou aplica densificação/suavização antes de desenhar (sem traçar reta seca direta)
         if (totalPontosValidos === 0 && coordenadasDoTrajeto.length >= 2) {
-          primeiroPonto = coordenadasDoTrajeto[0];
-          ultimoPonto = coordenadasDoTrajeto[coordenadasDoTrajeto.length - 1];
-          totalPontosValidos = coordenadasDoTrajeto.length;
+          let coordsFallbackRender: [number, number][] = coordenadasDoTrajeto;
+          try {
+            const ajustadas = await SnapToRoadService.ajustarNaMalhaViaria(
+              coordenadasDoTrajeto.map(c => ({ lat: c[0], lng: c[1] }))
+            );
+            if (ajustadas && ajustadas.length >= 2) {
+              coordsFallbackRender = ajustadas.map(p => [p.lat, p.lng] as [number, number]);
+            } else {
+              const suavizadas = SnapToRoadService.densificarESuavizar(
+                coordenadasDoTrajeto.map(c => ({ lat: c[0], lng: c[1] })),
+                16,
+                5
+              );
+              if (suavizadas && suavizadas.length >= 2) {
+                coordsFallbackRender = suavizadas.map(p => [p.lat, p.lng] as [number, number]);
+              }
+            }
+          } catch {
+            try {
+              const suavizadas = SnapToRoadService.densificarESuavizar(
+                coordenadasDoTrajeto.map(c => ({ lat: c[0], lng: c[1] })),
+                16,
+                5
+              );
+              if (suavizadas && suavizadas.length >= 2) {
+                coordsFallbackRender = suavizadas.map(p => [p.lat, p.lng] as [number, number]);
+              }
+            } catch {}
+          }
+
+          primeiroPonto = coordsFallbackRender[0];
+          ultimoPonto = coordsFallbackRender[coordsFallbackRender.length - 1];
+          totalPontosValidos = coordsFallbackRender.length;
 
           // Glow amarelo
-          L.polyline(coordenadasDoTrajeto, {
+          L.polyline(coordsFallbackRender, {
             color: '#fbbf24',
             weight: 8,
             opacity: 0.35,
@@ -710,7 +767,7 @@ export const MapaCCO: React.FC<MapaCCOProps> = ({
           }).addTo(polyGrp);
 
           // Linha amarela destacada
-          L.polyline(coordenadasDoTrajeto, {
+          L.polyline(coordsFallbackRender, {
             color: '#eab308',
             weight: 5,
             opacity: 0.95,
