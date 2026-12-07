@@ -10,7 +10,8 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "db:migrate": "node scripts/migrate-d1-to-supabase.mjs"
+    "db:migrate": "node scripts/migrate-d1-to-supabase.mjs",
+    "release:apk": "node scripts/publish-apk-release.mjs"
   },
   "dependencies": {
     "@awesome-cordova-plugins/bluetooth-serial": "^9.7.0",
