@@ -1487,11 +1487,12 @@ const HistoricoRotas: React.FC = () => {
           let coordsSeg = (seg?.coordenadas || []).filter((c: any) => Array.isArray(c) && c.length >= 2 && !isNaN(Number(c[0])) && !isNaN(Number(c[1])) && (Number(c[0]) !== 0 || Number(c[1]) !== 0));
           if (coordsSeg.length < 2) continue;
 
-          // Se o segmento for 'original' (falha no matching OSRM ou trecho rural), aplica suavização Catmull-Rom apenas com >= 3 pontos
-          if (seg.tipo !== 'rua' && coordsSeg.length >= 3) {
+          // Para qualquer trecho sem match viário direto (incluindo trechos curtos com 2 pontos ou fallback),
+          // aplica densificação e suavização Catmull-Rom antes de criar L.polyline sem perder pontos válidos.
+          if (seg.tipo !== 'rua') {
             try {
               const coordsFormatadas = coordsSeg.map(c => ({ lat: c[0], lng: c[1] }));
-              const suavizados = SnapToRoadService.suavizarCatmullRom(coordsFormatadas, 4);
+              const suavizados = SnapToRoadService.densificarESuavizar(coordsFormatadas, 16, 5);
               if (suavizados && suavizados.length >= 2) {
                 coordsSeg = suavizados.map(p => [p.lat, p.lng] as [number, number]);
               }
@@ -1559,12 +1560,25 @@ const HistoricoRotas: React.FC = () => {
               gruposFallback.get(sKey)!.push([Number(p.latitude), Number(p.longitude)]);
             });
 
-            gruposFallback.forEach((coordsGrupo, sKey) => {
-              if (coordsGrupo.length < 2) return;
+            for (const [sKey, coordsGrupo] of gruposFallback.entries()) {
+              if (coordsGrupo.length < 2) continue;
               let coordsDesenho = coordsGrupo;
-              if (coordsGrupo.length >= 3) {
+              try {
+                const ajustadosFallback = await SnapToRoadService.ajustarNaMalhaViaria(
+                  coordsGrupo.map(c => ({ lat: c[0], lng: c[1] }))
+                );
+                if (cancelado) return;
+                if (ajustadosFallback && ajustadosFallback.length >= 2) {
+                  coordsDesenho = ajustadosFallback.map(p => [p.lat, p.lng] as [number, number]);
+                } else {
+                  const suav = SnapToRoadService.densificarESuavizar(coordsGrupo.map(c => ({ lat: c[0], lng: c[1] })), 16, 5);
+                  if (suav && suav.length >= 2) {
+                    coordsDesenho = suav.map(p => [p.lat, p.lng] as [number, number]);
+                  }
+                }
+              } catch {
                 try {
-                  const suav = SnapToRoadService.suavizarCatmullRom(coordsGrupo.map(c => ({ lat: c[0], lng: c[1] })), 4);
+                  const suav = SnapToRoadService.densificarESuavizar(coordsGrupo.map(c => ({ lat: c[0], lng: c[1] })), 16, 5);
                   if (suav && suav.length >= 2) {
                     coordsDesenho = suav.map(p => [p.lat, p.lng] as [number, number]);
                   }
@@ -1596,11 +1610,42 @@ const HistoricoRotas: React.FC = () => {
               if (!primeiroPonto) primeiroPonto = coordsDesenho[0];
               ultimoPonto = coordsDesenho[coordsDesenho.length - 1];
               coordsDesenho.forEach(c => todasCoordenadas.push(c));
-            });
+            }
 
             // Fallback unificado caso pontos válidos do mesmo recorte tenham sessao_id misto/nulo com 1 ponto por grupo
             if (todasCoordenadas.length < 2) {
-              const coordsUnificadas: [number, number][] = pontosValidosMapa.map(p => [Number(p.latitude), Number(p.longitude)]);
+              const coordsUnificadasBrutas: [number, number][] = pontosValidosMapa.map(p => [Number(p.latitude), Number(p.longitude)]);
+              let coordsUnificadas = coordsUnificadasBrutas;
+              try {
+                const ajustadasUnif = await SnapToRoadService.ajustarNaMalhaViaria(
+                  coordsUnificadasBrutas.map(c => ({ lat: c[0], lng: c[1] }))
+                );
+                if (cancelado) return;
+                if (ajustadasUnif && ajustadasUnif.length >= 2) {
+                  coordsUnificadas = ajustadasUnif.map(p => [p.lat, p.lng] as [number, number]);
+                } else {
+                  const suavUnif = SnapToRoadService.densificarESuavizar(
+                    coordsUnificadasBrutas.map(c => ({ lat: c[0], lng: c[1] })),
+                    16,
+                    5
+                  );
+                  if (suavUnif && suavUnif.length >= 2) {
+                    coordsUnificadas = suavUnif.map(p => [p.lat, p.lng] as [number, number]);
+                  }
+                }
+              } catch {
+                try {
+                  const suavUnif = SnapToRoadService.densificarESuavizar(
+                    coordsUnificadasBrutas.map(c => ({ lat: c[0], lng: c[1] })),
+                    16,
+                    5
+                  );
+                  if (suavUnif && suavUnif.length >= 2) {
+                    coordsUnificadas = suavUnif.map(p => [p.lat, p.lng] as [number, number]);
+                  }
+                } catch {}
+              }
+
               L.polyline(coordsUnificadas, {
                 color: '#0284c7',
                 weight: 4.5,
@@ -1744,7 +1789,7 @@ const HistoricoRotas: React.FC = () => {
 
         if (coordsBrutas.length > 0) {
           const coordsParaSuavizar = coordsBrutas.map(c => ({ lat: c[0], lng: c[1] }));
-          const coordsSuavizadas = SnapToRoadService.suavizarCatmullRom(coordsParaSuavizar, 4);
+          const coordsSuavizadas = SnapToRoadService.densificarESuavizar(coordsParaSuavizar, 16, 5);
           const coordsRender: [number, number][] = coordsSuavizadas.map(p => [p.lat, p.lng]);
 
           L.polyline(coordsRender, { color: '#0284c7', weight: 5, opacity: 0.9, lineCap: 'round', lineJoin: 'round' }).addTo(routeLayerGroup);

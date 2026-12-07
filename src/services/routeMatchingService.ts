@@ -1,5 +1,6 @@
 import { HistoricoPosicao } from '../types';
 import { calcularDistanciaMetros } from './gpsTrackerService';
+import { SnapToRoadService } from './snapToRoadService';
 
 export const formatarNumeroSeguro = (valor: any, casas: number = 2, fallback: string = '0,00'): string => {
   if (valor === undefined || valor === null || isNaN(Number(valor))) {
@@ -153,9 +154,9 @@ export class RouteMatchingService {
       // Validação básica numérica
       if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) continue;
 
-      // 1. Descarte de precisão muito fraca > 25m (accuracy ou precisao_gps)
+      // 1. Descarte de precisão muito fraca > 35m (accuracy ou precisao_gps)
       const precisaoVal = (p as any).accuracy !== undefined ? Number((p as any).accuracy) : Number(p.precisao_gps);
-      if (!isNaN(precisaoVal) && precisaoVal > 25) {
+      if (!isNaN(precisaoVal) && precisaoVal > 35) {
         continue;
       }
 
@@ -261,44 +262,174 @@ export class RouteMatchingService {
   }
 
   /**
-   * Constrói coordenadas com interpolação ortogonal para o trajeto em caso de fallback
-   * evitando linhas retas que cortem arestas nas esquinas.
+   * Constrói coordenadas densificadas e suavizadas para fallback quando o OSRM
+   * não retornar match viário direto, evitando retas secas cortando quarteirões.
    */
-  private static construirTrilhaOrtogonal(segmento: HistoricoPosicao[]): [number, number][] {
-    if (segmento.length < 2) {
-      return segmento.map(p => [Number(p.latitude), Number(p.longitude)]);
-    }
+  private static construirTrilhaSuavizadaFallback(coords: [number, number][]): [number, number][] {
+    const validas = coords.filter(
+      c => Array.isArray(c) && c.length >= 2 && !isNaN(Number(c[0])) && !isNaN(Number(c[1])) && (Number(c[0]) !== 0 || Number(c[1]) !== 0)
+    );
+    if (validas.length < 2) return validas;
 
-    const resultado: [number, number][] = [];
-    for (let i = 0; i < segmento.length - 1; i++) {
-      const p1: [number, number] = [Number(segmento[i].latitude), Number(segmento[i].longitude)];
-      const p2: [number, number] = [Number(segmento[i + 1].latitude), Number(segmento[i + 1].longitude)];
-
+    const trilhaBase: [number, number][] = [];
+    for (let i = 0; i < validas.length - 1; i++) {
+      const p1 = validas[i];
+      const p2 = validas[i + 1];
       const sub = interpolarCaminhoOrtogonal(p1, p2);
-      if (resultado.length === 0) {
-        sub.forEach(c => resultado.push(c));
+      if (trilhaBase.length === 0) {
+        sub.forEach(c => trilhaBase.push(c));
       } else {
-        // Pula o primeiro para não duplicar ponto de conexão
         for (let k = 1; k < sub.length; k++) {
-          resultado.push(sub[k]);
+          trilhaBase.push(sub[k]);
         }
       }
     }
 
-    return resultado;
+    const suavizadas = SnapToRoadService.densificarESuavizar(
+      trilhaBase.map(c => ({ lat: c[0], lng: c[1] })),
+      16,
+      5
+    );
+    return suavizadas.length >= 2
+      ? suavizadas.map(p => [p.lat, p.lng] as [number, number])
+      : trilhaBase;
   }
 
   /**
-   * 3. Casamento com a Malha Viária (OSRM Match):
-   * Submete o segmento à API OSRM Match com radiuses=35 para acomodar o GPS móvel.
-   * Se der match ('Ok'), retorna as coordenadas encaixadas na via.
-   * Se der erro ou timeout (4.5s), faz fallback seguro com interpolação ortogonal nas esquinas.
+   * Constrói coordenadas com interpolação ortogonal + suavização densa para fallback
+   * evitando linhas retas secas entre pontos distantes.
    */
-  public static async casarSegmentoComMalha(segmento: HistoricoPosicao[]): Promise<RouteSegment> {
+  private static construirTrilhaOrtogonal(segmento: HistoricoPosicao[]): [number, number][] {
+    const coords = segmento.map(p => [Number(p.latitude), Number(p.longitude)] as [number, number]);
+    return this.construirTrilhaSuavizadaFallback(coords);
+  }
+
+  private static async consultarOsrmMatchSegmento(
+    segmento: HistoricoPosicao[],
+    raioMetros: number,
+    incluirTimestamps: boolean
+  ): Promise<[number, number][] | null> {
+    if (segmento.length < 2) return null;
+
+    const coordStr = segmento.map(p => `${Number(p.longitude).toFixed(6)},${Number(p.latitude).toFixed(6)}`).join(';');
+    const url = new URL(`https://router.project-osrm.org/match/v1/driving/${coordStr}`);
+    url.searchParams.set('radiuses', segmento.map(() => raioMetros).join(';'));
+    url.searchParams.set('overview', 'full');
+    url.searchParams.set('geometries', 'geojson');
+    url.searchParams.set('tidy', 'true');
+    url.searchParams.set('gaps', 'ignore');
+
+    if (incluirTimestamps) {
+      const timestamps = segmento.map(p => {
+        const ms = parseTimestampMs(p.data_hora_gps || p.data_hora);
+        return isNaN(ms) ? NaN : Math.floor(ms / 1000);
+      });
+      // OSRM rejeita com HTTP 400 se timestamps não forem estritamente crescentes
+      const estritamenteCrescentes = timestamps.every((t, idx) => !isNaN(t) && (idx === 0 || t > timestamps[idx - 1]));
+      if (estritamenteCrescentes) {
+        url.searchParams.set('timestamps', timestamps.join(';'));
+      }
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4500);
+    try {
+      const resp = await fetch(url.toString(), {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' }
+      });
+      clearTimeout(timeoutId);
+      if (!resp.ok) return null;
+
+      const data = await resp.json();
+      if (data.code === 'Ok' && Array.isArray(data.matchings) && data.matchings.length > 0) {
+        const coordsCasadas: [number, number][] = [];
+        data.matchings.forEach((matching: any) => {
+          if (matching.geometry && Array.isArray(matching.geometry.coordinates)) {
+            matching.geometry.coordinates.forEach((pt: [number, number]) => {
+              coordsCasadas.push([pt[1], pt[0]]);
+            });
+          }
+        });
+        if (coordsCasadas.length >= 2) {
+          return coordsCasadas;
+        }
+      }
+    } catch {
+      clearTimeout(timeoutId);
+    }
+    return null;
+  }
+
+  private static async consultarOsrmRouteSegmento(
+    segmento: HistoricoPosicao[],
+    raioMetros: number = 70
+  ): Promise<[number, number][] | null> {
+    if (segmento.length < 2) return null;
+
+    // Amostra até 25 waypoints preservando início, fim e distribuição uniforme para rotas espaçadas
+    let waypoints = segmento;
+    if (segmento.length > 25) {
+      const amostrados: HistoricoPosicao[] = [segmento[0]];
+      const passo = (segmento.length - 1) / 24;
+      for (let i = 1; i < 24; i++) {
+        amostrados.push(segmento[Math.round(i * passo)]);
+      }
+      amostrados.push(segmento[segmento.length - 1]);
+      waypoints = amostrados;
+    }
+
+    const coordStr = waypoints.map(p => `${Number(p.longitude).toFixed(6)},${Number(p.latitude).toFixed(6)}`).join(';');
+    const url = new URL(`https://router.project-osrm.org/route/v1/driving/${coordStr}`);
+    url.searchParams.set('overview', 'full');
+    url.searchParams.set('geometries', 'geojson');
+    url.searchParams.set('continue_straight', 'false');
+    url.searchParams.set('radiuses', waypoints.map(() => raioMetros).join(';'));
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4500);
+    try {
+      const resp = await fetch(url.toString(), {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' }
+      });
+      clearTimeout(timeoutId);
+      if (!resp.ok) return null;
+
+      const data = await resp.json();
+      const rota = data.code === 'Ok' && Array.isArray(data.routes) ? data.routes[0] : null;
+      if (rota?.geometry && Array.isArray(rota.geometry.coordinates) && rota.geometry.coordinates.length >= 2) {
+        let distReta = 0;
+        for (let i = 1; i < waypoints.length; i++) {
+          distReta += calcularDistanciaMetros(
+            Number(waypoints[i - 1].latitude),
+            Number(waypoints[i - 1].longitude),
+            Number(waypoints[i].latitude),
+            Number(waypoints[i].longitude)
+          );
+        }
+        const distRota = Number(rota.distance) || 0;
+        if (distRota > 0 && distRota > Math.max(600, distReta * 4.5)) {
+          return null;
+        }
+        return rota.geometry.coordinates.map((pt: [number, number]) => [pt[1], pt[0]] as [number, number]);
+      }
+    } catch {
+      clearTimeout(timeoutId);
+    }
+    return null;
+  }
+
+  /**
+   * 3. Casamento com a Malha Viária (OSRM Match + Route + Sub-trechos):
+   * Tenta casar com raio 35m (com timestamps válidos), depois raio ampliado 65m,
+   * depois roteamento viário (/route) para trechos espaçados e divisão progressiva em sub-trechos.
+   * Só recorre a 'original' se toda malha viária estiver indisponível, aplicando interpolação densa e suavização.
+   */
+  public static async casarSegmentoComMalha(segmento: HistoricoPosicao[], profundidade: number = 0): Promise<RouteSegment> {
     const coordsOriginais: [number, number][] = segmento.map(p => [Number(p.latitude), Number(p.longitude)]);
     const sId = segmento.find(p => p.sessao_id)?.sessao_id ? String(segmento.find(p => p.sessao_id)!.sessao_id) : undefined;
 
-    // OSRM match exige pelo menos 2 pontos e máx ~100 pontos por request para evitar limites de URL
     if (segmento.length < 2) {
       return {
         tipo: 'original',
@@ -307,79 +438,95 @@ export class RouteMatchingService {
       };
     }
 
-    // Se o segmento for muito grande para um único GET OSRM, divide em blocos de até 80 pontos com sobreposição
+    // Se o segmento for muito grande para um único GET OSRM, divide em blocos de até 70 pontos com sobreposição
     if (segmento.length > 80) {
       return this.casarSegmentoLongo(segmento);
     }
 
     try {
-      // OSRM utiliza formato: lng,lat;lng,lat
-      const coordStr = segmento.map(p => `${Number(p.longitude).toFixed(6)},${Number(p.latitude).toFixed(6)}`).join(';');
-      const timestamps = segmento.map(p => {
-        const ms = parseTimestampMs(p.data_hora_gps || p.data_hora);
-        return isNaN(ms) ? '' : Math.floor(ms / 1000);
-      });
-      const hasTimestamps = timestamps.every(t => t !== '');
-
-      const url = new URL(`https://router.project-osrm.org/match/v1/driving/${coordStr}`);
-      // Raio de 35 metros para capturar adequadamente ruas de Campo Verde/MT
-      url.searchParams.set('radiuses', segmento.map(() => 35).join(';'));
-      url.searchParams.set('overview', 'full');
-      url.searchParams.set('geometries', 'geojson');
-      if (hasTimestamps) {
-        url.searchParams.set('timestamps', timestamps.join(';'));
+      // Tentativa 1: OSRM Match padrão (raio 35m + timestamps estritamente crescentes)
+      const match35 = await this.consultarOsrmMatchSegmento(segmento, 35, true);
+      if (match35 && match35.length >= 2) {
+        return { tipo: 'rua', coordenadas: match35, sessaoId: sId };
       }
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4500);
-
-      const resp = await fetch(url.toString(), {
-        signal: controller.signal,
-        headers: { Accept: 'application/json' }
-      });
-      clearTimeout(timeoutId);
-
-      if (!resp.ok) {
-        throw new Error(`OSRM HTTP ${resp.status}`);
+      // Tentativa 2: OSRM Match com tolerância de raio ampliada (65m, sem rigidez de timestamps)
+      const match65 = await this.consultarOsrmMatchSegmento(segmento, 65, false);
+      if (match65 && match65.length >= 2) {
+        return { tipo: 'rua', coordenadas: match65, sessaoId: sId };
       }
 
-      const data = await resp.json();
+      // Tentativa 3: OSRM Route (casa pontos espaçados ou poucas amostras na malha viária real)
+      const rotaViaria = await this.consultarOsrmRouteSegmento(segmento, 75);
+      if (rotaViaria && rotaViaria.length >= 2) {
+        return { tipo: 'rua', coordenadas: rotaViaria, sessaoId: sId };
+      }
 
-      if (data.code === 'Ok' && Array.isArray(data.matchings) && data.matchings.length > 0) {
-        const coordsCasadas: [number, number][] = [];
-
-        data.matchings.forEach((matching: any) => {
-          if (matching.geometry && Array.isArray(matching.geometry.coordinates)) {
-            matching.geometry.coordinates.forEach((pt: [number, number]) => {
-              // GeoJSON vem [lng, lat], Leaflet espera [lat, lng]
-              coordsCasadas.push([pt[1], pt[0]]);
-            });
-          }
-        });
-
-        if (coordsCasadas.length >= 2) {
+      // Tentativa 4: Divisão progressiva em sub-trechos caso o lote completo tenha falhado parcialmente
+      if (profundidade < 1 && segmento.length >= 6) {
+        const meio = Math.floor(segmento.length / 2);
+        const [resA, resB] = await Promise.all([
+          this.casarSegmentoComMalha(segmento.slice(0, meio + 1), profundidade + 1),
+          this.casarSegmentoComMalha(segmento.slice(meio), profundidade + 1)
+        ]);
+        const combinadas = this.concatenarCoordsSegmentos(resA.coordenadas, resB.coordenadas);
+        if (combinadas.length >= 2 && (resA.tipo === 'rua' || resB.tipo === 'rua')) {
           return {
             tipo: 'rua',
-            coordenadas: coordsCasadas,
+            coordenadas: combinadas,
             sessaoId: sId
           };
         }
       }
 
-      // Fallback seguro com interpolação ortogonal para não cortar quarteirões
+      // Fallback seguro com interpolação densa e suavização para não ligar pontos distantes por reta seca
       return {
         tipo: 'original',
-        coordenadas: this.construirTrilhaOrtogonal(segmento),
+        coordenadas: this.construirTrilhaSuavizadaFallback(coordsOriginais),
         sessaoId: sId
       };
-    } catch (err) {
-      // Fallback gracioso silencioso para trajeto ortogonal em caso de timeout / offline
+    } catch {
+      // Fallback gracioso com interpolação densa e suavização em caso de timeout / offline
       return {
         tipo: 'original',
-        coordenadas: this.construirTrilhaOrtogonal(segmento),
+        coordenadas: this.construirTrilhaSuavizadaFallback(coordsOriginais),
         sessaoId: sId
       };
     }
+  }
+
+  private static concatenarCoordsSegmentos(
+    base: [number, number][],
+    proximos: [number, number][]
+  ): [number, number][] {
+    if (base.length === 0) return [...proximos];
+    if (proximos.length === 0) return [...base];
+
+    const saida: [number, number][] = [...base];
+    const ultimoBase = saida[saida.length - 1];
+    let inicio = 0;
+
+    const limiteBusca = Math.min(proximos.length, 10);
+    let melhorIdx = -1;
+    let menorDist = Infinity;
+    for (let i = 0; i < limiteBusca; i++) {
+      const d = calcularDistanciaMetros(ultimoBase[0], ultimoBase[1], proximos[i][0], proximos[i][1]);
+      if (d < menorDist) {
+        menorDist = d;
+        melhorIdx = i;
+      }
+    }
+    if (melhorIdx >= 0 && menorDist <= 25) {
+      inicio = melhorIdx + 1;
+    }
+
+    for (let i = inicio; i < proximos.length; i++) {
+      const ultimo = saida[saida.length - 1];
+      if (calcularDistanciaMetros(ultimo[0], ultimo[1], proximos[i][0], proximos[i][1]) >= 0.5) {
+        saida.push(proximos[i]);
+      }
+    }
+    return saida;
   }
 
   /**
@@ -387,8 +534,8 @@ export class RouteMatchingService {
    */
   private static async casarSegmentoLongo(segmento: HistoricoPosicao[]): Promise<RouteSegment> {
     const chunkTamanho = 70;
-    const sobreposicao = 2;
-    const resultadoCoords: [number, number][] = [];
+    const sobreposicao = 3;
+    let resultadoCoords: [number, number][] = [];
     let algumCasado = false;
     const sId = segmento.find(p => p.sessao_id)?.sessao_id ? String(segmento.find(p => p.sessao_id)!.sessao_id) : undefined;
 
@@ -400,23 +547,23 @@ export class RouteMatchingService {
       if (res.tipo === 'rua') {
         algumCasado = true;
       }
-      res.coordenadas.forEach(c => resultadoCoords.push(c));
+      resultadoCoords = this.concatenarCoordsSegmentos(resultadoCoords, res.coordenadas);
 
       if (i + chunkTamanho >= segmento.length) break;
     }
 
     return {
       tipo: algumCasado ? 'rua' : 'original',
-      coordenadas: resultadoCoords.length > 0 ? resultadoCoords : this.construirTrilhaOrtogonal(segmento),
+      coordenadas: resultadoCoords.length >= 2 ? resultadoCoords : this.construirTrilhaOrtogonal(segmento),
       sessaoId: sId
     };
   }
 
   /**
    * Processa o conjunto completo de coordenadas de uma sessão:
-   * 1. Filtra ruídos cinemáticos com mediana móvel
+   * 1. Filtra ruídos cinemáticos com mediana móvel (com recuperação se filtro rigoroso deixar < 2 pontos)
    * 2. Segmenta por lacunas de tempo/distância
-   * 3. Aplica Map Matching (OSRM) com raio 35m e fallback ortogonal
+   * 3. Aplica Map Matching / Roteamento Viário (OSRM) e fallback denso/suavizado
    */
   public static async processarTrajetoCompleto(pontos: HistoricoPosicao[]): Promise<RouteSegment[]> {
     if (!pontos || !Array.isArray(pontos) || pontos.length === 0) {
@@ -428,31 +575,49 @@ export class RouteMatchingService {
       const pontosOrdenados = this.ordenarPontosCronologicamente(pontos);
 
       // 1. Filtragem cinemática
-      const pontosLimpos = this.filtrarRuidoCinematico(pontosOrdenados) || [];
-      if (!Array.isArray(pontosLimpos) || pontosLimpos.length === 0) {
-        const coordsFallback: [number, number][] = pontosOrdenados
-          .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)))
-          .map(p => [Number(p.latitude), Number(p.longitude)]);
-        return coordsFallback.length > 0 ? [{ tipo: 'original', coordenadas: coordsFallback, sessaoId: 'padrao' }] : [];
+      let pontosLimpos = this.filtrarRuidoCinematico(pontosOrdenados) || [];
+
+      // Se o filtro rigoroso de precisão/ruído deixou menos de 2 pontos mas existem coordenadas válidas,
+      // recupera pontos válidos ordenados para ainda tentar o casamento na malha viária (evita reta seca).
+      if (!Array.isArray(pontosLimpos) || pontosLimpos.length < 2) {
+        const pontosValidosRecuperados = pontosOrdenados.filter(
+          p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)) && (Number(p.latitude) !== 0 || Number(p.longitude) !== 0)
+        );
+        if (pontosValidosRecuperados.length >= 2) {
+          pontosLimpos = suavizarMediana(pontosValidosRecuperados);
+        } else if (pontosValidosRecuperados.length === 1) {
+          const p = pontosValidosRecuperados[0];
+          return [{
+            tipo: 'original',
+            coordenadas: [[Number(p.latitude), Number(p.longitude)]],
+            sessaoId: p.sessao_id ? String(p.sessao_id) : 'padrao'
+          }];
+        } else {
+          return [];
+        }
       }
 
       // 2. Segmentação anti-diagonais
       const segmentosBrutos = this.segmentarPorLacunas(pontosLimpos) || [];
       if (!Array.isArray(segmentosBrutos) || segmentosBrutos.length === 0) {
-        const coordsFallback: [number, number][] = pontosLimpos.map(p => [Number(p.latitude), Number(p.longitude)]);
-        return [{ tipo: 'original', coordenadas: coordsFallback, sessaoId: 'padrao' }];
+        const segUnico = await this.casarSegmentoComMalha(pontosLimpos);
+        return [segUnico];
       }
 
-      // 3. Casamento de cada segmento à malha viária em paralelo
+      // 3. Casamento de cada segmento válido à malha viária em paralelo
       const promessas = segmentosBrutos.map(seg => this.casarSegmentoComMalha(seg));
       const res = await Promise.all(promessas);
       return Array.isArray(res) ? res : [];
     } catch (err) {
       console.warn('[RouteMatchingService] Erro ao processar trajeto completo:', err);
       const coordsFallback: [number, number][] = pontos
-        .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)))
+        .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)) && (Number(p.latitude) !== 0 || Number(p.longitude) !== 0))
         .map(p => [Number(p.latitude), Number(p.longitude)]);
-      return coordsFallback.length > 0 ? [{ tipo: 'original', coordenadas: coordsFallback, sessaoId: 'padrao' }] : [];
+      if (coordsFallback.length === 0) return [];
+      const suavizadas = coordsFallback.length >= 2
+        ? this.construirTrilhaSuavizadaFallback(coordsFallback)
+        : coordsFallback;
+      return [{ tipo: 'original', coordenadas: suavizadas, sessaoId: 'padrao' }];
     }
   }
 
