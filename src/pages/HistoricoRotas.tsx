@@ -36,7 +36,7 @@ import { useStore } from '../store/useStore';
 import { HistoricoPosicao, RelatorioSessao, MetricasConsolidadasViagem, STATUS_ROTULOS } from '../types';
 import { supabaseApi } from '../services/supabaseApi';
 import { calcularDistanciaMetros } from '../services/gpsTrackerService';
-import { RouteMatchingService, formatarNumeroSeguro, extrairDataSegura } from '../services/routeMatchingService';
+import { RouteMatchingService, RouteSegment, formatarNumeroSeguro, extrairDataSegura } from '../services/routeMatchingService';
 import { SnapToRoadService } from '../services/snapToRoadService';
 import { formatarDistanciaDisplay, formatarDistanciaLegivel, obterPartesDistanciaLegivel } from '../utils/formatters';
 import { ModalDossiePDF } from '../components/ModalDossiePDF';
@@ -450,6 +450,8 @@ export interface DossieDadosDia {
     superaquecimento: boolean;
   };
   historico: HistoricoPosicao[];
+  segmentosRota?: RouteSegment[];
+  coordenadasTrajeto?: [number, number][];
   paradas: (ParadaDetectada & { endereco: string })[];
   tempoMinParadaMin?: number;
   raioParadaMetros?: number;
@@ -508,12 +510,108 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
       iconAnchor: [37, 12]
     });
 
-    const coords: [number, number][] = dia.historico.map(p => [Number(p.latitude), Number(p.longitude)]);
-    if (coords.length >= 2) {
-      L.polyline(coords, { color: '#0369a1', weight: 4, opacity: 0.95 }).addTo(map);
+    const coordsHistoricoValidas: [number, number][] = (dia.historico || [])
+      .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)) && (Number(p.latitude) !== 0 || Number(p.longitude) !== 0))
+      .map(p => [Number(p.latitude), Number(p.longitude)]);
+
+    const todasCoordsMapa: [number, number][] = [];
+    const segmentosDossie = Array.isArray(dia.segmentosRota) ? dia.segmentosRota : [];
+
+    if (segmentosDossie.length > 0) {
+      segmentosDossie.forEach(seg => {
+        let coordsSeg = (seg?.coordenadas || []).filter(
+          (c: any) => Array.isArray(c) && c.length >= 2 && !isNaN(Number(c[0])) && !isNaN(Number(c[1])) && (Number(c[0]) !== 0 || Number(c[1]) !== 0)
+        ) as [number, number][];
+        if (coordsSeg.length < 2) return;
+
+        if (seg.tipo !== 'rua') {
+          try {
+            const suav = SnapToRoadService.densificarESuavizar(
+              coordsSeg.map(c => ({ lat: c[0], lng: c[1] })),
+              16,
+              5
+            );
+            if (suav && suav.length >= 2) {
+              coordsSeg = suav.map(p => [p.lat, p.lng] as [number, number]);
+            }
+          } catch {}
+        }
+
+        if (seg.tipo === 'rua') {
+          L.polyline(coordsSeg, {
+            color: '#38bdf8',
+            weight: 7,
+            opacity: 0.35,
+            lineCap: 'round',
+            lineJoin: 'round'
+          }).addTo(map);
+          L.polyline(coordsSeg, {
+            color: '#0369a1',
+            weight: 4.5,
+            opacity: 0.95,
+            lineCap: 'round',
+            lineJoin: 'round'
+          }).addTo(map);
+        } else {
+          L.polyline(coordsSeg, {
+            color: '#f59e0b',
+            weight: 4,
+            opacity: 0.92,
+            dashArray: '6, 8',
+            lineCap: 'round',
+            lineJoin: 'round'
+          }).addTo(map);
+        }
+
+        coordsSeg.forEach(c => todasCoordsMapa.push(c));
+      });
     }
-    if (coords.length >= 1) {
-      L.circleMarker(coords[0], {
+
+    if (todasCoordsMapa.length < 2) {
+      const coordsBase = (Array.isArray(dia.coordenadasTrajeto) && dia.coordenadasTrajeto.length >= 2)
+        ? dia.coordenadasTrajeto
+        : coordsHistoricoValidas;
+
+      if (coordsBase.length >= 2) {
+        let coordsRender = coordsBase;
+        if (!Array.isArray(dia.coordenadasTrajeto) || dia.coordenadasTrajeto.length < 2) {
+          try {
+            const suav = SnapToRoadService.densificarESuavizar(
+              coordsBase.map(c => ({ lat: c[0], lng: c[1] })),
+              16,
+              5
+            );
+            if (suav && suav.length >= 2) {
+              coordsRender = suav.map(p => [p.lat, p.lng] as [number, number]);
+            }
+          } catch {}
+        }
+
+        L.polyline(coordsRender, {
+          color: '#38bdf8',
+          weight: 7,
+          opacity: 0.35,
+          lineCap: 'round',
+          lineJoin: 'round'
+        }).addTo(map);
+        L.polyline(coordsRender, {
+          color: '#0369a1',
+          weight: 4.5,
+          opacity: 0.95,
+          lineCap: 'round',
+          lineJoin: 'round'
+        }).addTo(map);
+        coordsRender.forEach(c => todasCoordsMapa.push(c));
+      }
+    }
+
+    const pontoInicioMarcador = coordsHistoricoValidas[0] || todasCoordsMapa[0] || null;
+    const pontoFimMarcador = coordsHistoricoValidas.length >= 2
+      ? coordsHistoricoValidas[coordsHistoricoValidas.length - 1]
+      : (todasCoordsMapa.length >= 2 ? todasCoordsMapa[todasCoordsMapa.length - 1] : null);
+
+    if (pontoInicioMarcador) {
+      L.circleMarker(pontoInicioMarcador, {
         radius: 6,
         color: '#FFFFFF',
         fillColor: '#10B981',
@@ -521,8 +619,8 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
         fillOpacity: 1
       }).bindPopup('Início da Corrida').addTo(map);
 
-      if (coords.length >= 2) {
-        L.circleMarker(coords[coords.length - 1], {
+      if (pontoFimMarcador) {
+        L.circleMarker(pontoFimMarcador, {
           radius: 6,
           color: '#FFFFFF',
           fillColor: '#EF4444',
@@ -546,10 +644,11 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
         if (iconeParado) L.marker([p.lat, p.lng], { icon: iconeParado }).addTo(map);
       });
 
+    const coordsEnquadramento = todasCoordsMapa.length > 0 ? todasCoordsMapa : coordsHistoricoValidas;
     const enquadrar = () => {
       if (!map) return;
       map.invalidateSize();
-      if (coords.length > 0) map.fitBounds(L.latLngBounds(coords), { padding: [25, 25], maxZoom: 16 });
+      if (coordsEnquadramento.length > 0) map.fitBounds(L.latLngBounds(coordsEnquadramento), { padding: [25, 25], maxZoom: 16 });
       else map.setView([-14.235, -51.925], 4);
     };
     enquadrar();
@@ -564,11 +663,13 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
       window.removeEventListener('beforeprint', enquadrar);
       map.remove();
     };
-  }, [dia.historico, dia.paradas]);
+  }, [dia.historico, dia.segmentosRota, dia.coordenadasTrajeto, dia.paradas]);
 
   const cardCls = 'dossie-bloco border border-slate-300 rounded-xl p-3';
   const tituloSecao = 'text-[11px] font-black uppercase tracking-wider text-slate-700 border-b border-slate-300 pb-1 mb-2';
-  const velAlta = dia.vMax > LIMITE_VELOCIDADE_KMH;
+  const distExibir = Number(dia?.distanciaKm || dia?.metricasConsolidadas?.distanciaKm || 0);
+  const vMaxExibir = Math.round(Number(dia?.vMax || dia?.metricasConsolidadas?.velocidadeMaximaKmH || 0));
+  const velAlta = vMaxExibir > LIMITE_VELOCIDADE_KMH;
 
   return (
     <div className="folha-dossie-dia text-slate-900 shadow-2xl mb-8 print:mb-0 print:shadow-none" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
@@ -648,7 +749,7 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
           <div className="grid grid-cols-3 gap-2 text-[11px]">
             <div className="border border-slate-300 rounded-lg p-2">
               <div className="text-[9px] uppercase text-slate-500 font-bold">Distância percorrida</div>
-              <div className="text-base font-black">{formatarDistanciaLegivel(dia?.distanciaKm, 'km')}</div>
+              <div className="text-base font-black">{formatarDistanciaLegivel(distExibir, 'km')}</div>
             </div>
             <div className="border border-slate-300 rounded-lg p-2">
               <div className="text-[9px] uppercase text-slate-500 font-bold">Primeiro Ponto</div>
@@ -668,7 +769,7 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
             </div>
             <div className={`border rounded-lg p-2 ${velAlta ? 'border-red-500 bg-red-50' : 'border-slate-300'}`}>
               <div className="text-[9px] uppercase text-slate-500 font-bold">Velocidade máxima</div>
-              <div className={`text-base font-black ${velAlta ? 'text-red-600' : ''}`}>{dia.vMax} km/h</div>
+              <div className={`text-base font-black ${velAlta ? 'text-red-600' : ''}`}>{vMaxExibir} km/h</div>
               {velAlta && <div className="text-[9px] font-bold text-red-600">Acima de {LIMITE_VELOCIDADE_KMH} km/h</div>}
             </div>
           </div>
@@ -2194,9 +2295,10 @@ const HistoricoRotas: React.FC = () => {
       // 1. Agrupar histórico de posições e sessões por corrida / trecho (sessao_id ou data)
       const listaTrechos: { idTrecho: string; dYmd: string; pontos: HistoricoPosicao[]; sessoes: RelatorioSessao[] }[] = [];
 
-      const pontosParaDossie = (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas')
-        ? baseHistoricoParaDossie.filter(p => String(p.sessao_id) === String(sessaoSelecionadaId))
+      const pontosFiltradosSessao = (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas')
+        ? baseHistoricoParaDossie.filter(p => p.sessao_id && String(p.sessao_id) === String(sessaoSelecionadaId))
         : baseHistoricoParaDossie;
+      const pontosParaDossie = pontosFiltradosSessao.length > 0 ? pontosFiltradosSessao : baseHistoricoParaDossie;
 
       const sessoesParaDossie = (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas')
         ? sessoes.filter(s => String(s.id) === String(sessaoSelecionadaId))
@@ -2204,19 +2306,22 @@ const HistoricoRotas: React.FC = () => {
 
       // Se há sessões identificadas no período, cria 1 folha A4 por corrida / trecho
       if (sessoesParaDossie.length > 0) {
-        sessoesParaDossie.forEach((s, sIdx) => {
+        sessoesParaDossie.forEach((s) => {
           const sId = String(s.id);
           const tIni = parseTs(s.iniciado_em);
           const tFim = parseTs(s.finalizado_em || s.iniciado_em);
 
-          // Filtra estritamente os pontos desta sessão por sessao_id ou pela janela temporal da corrida
+          // Filtra os pontos desta sessão por sessao_id ou pela janela temporal da corrida (evita perder pontos sem sessao_id)
           let ptsDaSessao = pontosParaDossie.filter(p => p.sessao_id && String(p.sessao_id) === sId);
-          if (ptsDaSessao.length === 0 && !isNaN(tIni) && (!sessaoSelecionadaId || sessaoSelecionadaId === 'todas')) {
-            ptsDaSessao = pontosParaDossie.filter(p => {
+          if (ptsDaSessao.length === 0 && !isNaN(tIni)) {
+            ptsDaSessao = baseHistoricoParaDossie.filter(p => {
               const tp = parseTs(p.data_hora_gps || p.data_hora || (p as any)?.data_hora_servidor);
               if (isNaN(tp)) return false;
               return !isNaN(tFim) ? (tp >= tIni - 30000 && tp <= tFim + 30000) : (tp >= tIni - 30000);
             });
+          }
+          if (ptsDaSessao.length === 0 && sessoesParaDossie.length === 1 && pontosParaDossie.length > 0) {
+            ptsDaSessao = pontosParaDossie;
           }
 
           const dataReferencia = s.iniciado_em
@@ -2309,11 +2414,139 @@ const HistoricoRotas: React.FC = () => {
           }
         }
 
-        // Métricas auditadas do dia
+        // Processamento da geometria do trajeto na malha viária/suavização (mesmo pipeline do painel)
+        let segmentosRotaDia: RouteSegment[] = [];
+        let coordenadasTrajetoDia: [number, number][] = [];
+        const coordsBrutasDia: [number, number][] = ptsDia
+          .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)) && (Number(p.latitude) !== 0 || Number(p.longitude) !== 0))
+          .map(p => [Number(p.latitude), Number(p.longitude)]);
+
+        if (ptsDia.length >= 2) {
+          try {
+            const segs = await RouteMatchingService.processarTrajetoCompleto(ptsDia);
+            if (Array.isArray(segs) && segs.length > 0) {
+              segmentosRotaDia = segs.map(seg => {
+                const coordsValidas = (seg?.coordenadas || []).filter(
+                  (c: any) => Array.isArray(c) && c.length >= 2 && !isNaN(Number(c[0])) && !isNaN(Number(c[1])) && (Number(c[0]) !== 0 || Number(c[1]) !== 0)
+                ) as [number, number][];
+                if (seg.tipo !== 'rua' && coordsValidas.length >= 2) {
+                  const suav = SnapToRoadService.densificarESuavizar(
+                    coordsValidas.map(c => ({ lat: c[0], lng: c[1] })),
+                    16,
+                    5
+                  );
+                  return {
+                    ...seg,
+                    coordenadas: suav.length >= 2 ? suav.map(p => [p.lat, p.lng] as [number, number]) : coordsValidas
+                  };
+                }
+                return { ...seg, coordenadas: coordsValidas };
+              });
+              segmentosRotaDia.forEach(s => {
+                if (s.coordenadas.length >= 2) {
+                  s.coordenadas.forEach(c => coordenadasTrajetoDia.push(c));
+                }
+              });
+            }
+          } catch (errMatchDossie) {
+            console.warn('[HistoricoRotas] Fallback de matching no dossiê:', errMatchDossie);
+          }
+
+          if (coordenadasTrajetoDia.length < 2 && coordsBrutasDia.length >= 2) {
+            try {
+              const ajustadas = await SnapToRoadService.ajustarNaMalhaViaria(
+                coordsBrutasDia.map(c => ({ lat: c[0], lng: c[1] }))
+              );
+              if (ajustadas && ajustadas.length >= 2) {
+                coordenadasTrajetoDia = ajustadas.map(p => [p.lat, p.lng] as [number, number]);
+              }
+            } catch {}
+            if (coordenadasTrajetoDia.length < 2) {
+              const suav = SnapToRoadService.densificarESuavizar(
+                coordsBrutasDia.map(c => ({ lat: c[0], lng: c[1] })),
+                16,
+                5
+              );
+              coordenadasTrajetoDia = suav.length >= 2
+                ? suav.map(p => [p.lat, p.lng] as [number, number])
+                : coordsBrutasDia;
+            }
+          }
+        } else if (coordsBrutasDia.length === 1) {
+          coordenadasTrajetoDia = coordsBrutasDia;
+        }
+
+        // Métricas auditadas do dia alinhadas rigorosamente ao cálculo do painel (resumoCorrida)
         const metricasDia = RouteMatchingService.calcularMetricasAuditoria(ptsDia, veiculoAtual);
-        const distKm = ptsDia.length >= 2 
-          ? metricasDia.distanciaKm
-          : sessDia.reduce((acc, s) => acc + (Number(s.distancia_km) || 0), 0);
+
+        // Cálculo direto de distância e velocidade máxima no trecho (espelhando resumoCorrida)
+        let distMetrosPainelDia = 0;
+        let vMaxDiretaDia = 0;
+        const odometrosDiaValidos: number[] = [];
+
+        for (let i = 0; i < ptsDia.length; i++) {
+          const odo = Number(ptsDia[i]?.odometro);
+          if (!isNaN(odo) && odo > 0) odometrosDiaValidos.push(odo);
+          const vel = Number(ptsDia[i]?.velocidade) || 0;
+          if (vel > vMaxDiretaDia && vel <= 190) vMaxDiretaDia = vel;
+        }
+
+        for (let i = 0; i < ptsDia.length - 1; i++) {
+          const p1 = ptsDia[i];
+          const p2 = ptsDia[i + 1];
+          if (p1?.sessao_id && p2?.sessao_id && String(p1.sessao_id) !== String(p2.sessao_id)) {
+            continue;
+          }
+          const lat1 = Number(p1?.latitude);
+          const lng1 = Number(p1?.longitude);
+          const lat2 = Number(p2?.latitude);
+          const lng2 = Number(p2?.longitude);
+          if (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2)) {
+            const d = calcularDistanciaMetros(lat1, lng1, lat2, lng2);
+            const t1 = parseTs(p1?.data_hora_gps || p1?.data_hora || (p1 as any)?.data_hora_servidor);
+            const t2 = parseTs(p2?.data_hora_gps || p2?.data_hora || (p2 as any)?.data_hora_servidor);
+
+            if (d < 3.0 && (Number(p1?.velocidade) || 0) < 2.0 && (Number(p2?.velocidade) || 0) < 2.0) {
+              continue;
+            }
+            if (!isNaN(t1) && !isNaN(t2) && t2 > t1) {
+              const dtSec = (t2 - t1) / 1000;
+              if (dtSec > 0 && dtSec <= 180 && (d / dtSec) > 50) {
+                continue;
+              }
+              const velTrechoEst = RouteMatchingService.estimarVelocidadeTrechoKmh(
+                Math.max(Number(p1?.velocidade) || 0, Number(p2?.velocidade) || 0),
+                d,
+                dtSec
+              );
+              if (velTrechoEst > vMaxDiretaDia && velTrechoEst <= 190) {
+                vMaxDiretaDia = velTrechoEst;
+              }
+            }
+            distMetrosPainelDia += d;
+          }
+        }
+
+        let distPainelDiaKm = Number((distMetrosPainelDia / 1000).toFixed(2));
+        if (odometrosDiaValidos.length >= 2) {
+          const odoMin = Math.min(...odometrosDiaValidos);
+          const odoMax = Math.max(...odometrosDiaValidos);
+          const variacaoOdoKm = Number((odoMax - odoMin).toFixed(2));
+          if (variacaoOdoKm > 0.1 && (distPainelDiaKm > variacaoOdoKm * 1.45 || distPainelDiaKm < variacaoOdoKm * 0.55)) {
+            distPainelDiaKm = variacaoOdoKm;
+          }
+        }
+
+        const distSessoesKm = Number(sessDia.reduce((acc, s) => {
+          const kmDireto = Number(s.distancia_km || (s as any).distanciaKm || (s as any).distancia_total_km || 0);
+          if (kmDireto > 0) return acc + kmDireto;
+          const distMetrosSessao = Number((s as any).distancia_final_m || (s as any).distancia_gps_m || (s as any).distancia_obd_m || 0);
+          if (distMetrosSessao > 0) return acc + (distMetrosSessao / 1000);
+          const kmIni = Number((s as any).km_inicial || 0);
+          const kmFim = Number((s as any).km_final || 0);
+          if (kmFim > kmIni && kmIni > 0) return acc + (kmFim - kmIni);
+          return acc;
+        }, 0).toFixed(2));
 
         // Consolidação de Litros e Custo rigorosamente idêntica aos cards da tela para ESTE trecho/corrida
         const metricasCombustivelDia = calcularCombustivelECustoUnificado(
@@ -2322,14 +2555,31 @@ const HistoricoRotas: React.FC = () => {
           sessDia,
           itemTrecho.idTrecho
         );
-        const litrosDia = metricasCombustivelDia.litrosConsumidos;
-        const custoDia = metricasCombustivelDia.custoTotal;
-        const consumoKmlDia = metricasCombustivelDia.consumoMedioKml;
-        const tipoApuracaoDia = metricasCombustivelDia.tipoApuracao;
 
-        const vMax = ptsDia.length > 0
-          ? RouteMatchingService.calcularVelocidadeMaximaFiltrada(ptsDia)
-          : sessDia.reduce((m, s) => Math.max(m, Number(s.velocidade_maxima) || 0), 0);
+        let distKm = distPainelDiaKm > 0
+          ? distPainelDiaKm
+          : (metricasDia.distanciaKm > 0
+            ? metricasDia.distanciaKm
+            : (metricasCombustivelDia.distanciaKm > 0
+              ? metricasCombustivelDia.distanciaKm
+              : distSessoesKm));
+
+        if (distKm <= 0 && totalCorridasTrechos === 1 && resumoCorrida.distanciaKm > 0) {
+          distKm = resumoCorrida.distanciaKm;
+        }
+        distKm = Number(distKm.toFixed(2));
+
+        const consumoKmlDia = metricasCombustivelDia.consumoMedioKml > 0
+          ? metricasCombustivelDia.consumoMedioKml
+          : (resumoCorrida.mediaKmL > 0 ? resumoCorrida.mediaKmL : 11.5);
+        const precoLitroDia = metricasCombustivelDia.precoLitro > 0 ? metricasCombustivelDia.precoLitro : precoLitro;
+        const litrosDia = metricasCombustivelDia.litrosConsumidos > 0
+          ? metricasCombustivelDia.litrosConsumidos
+          : (distKm > 0 && consumoKmlDia > 0 ? Number((distKm / consumoKmlDia).toFixed(2)) : 0);
+        const custoDia = litrosDia > 0
+          ? (metricasCombustivelDia.custoTotal > 0 ? metricasCombustivelDia.custoTotal : Number((litrosDia * precoLitroDia).toFixed(2)))
+          : 0;
+        const tipoApuracaoDia = metricasCombustivelDia.tipoApuracao;
 
         const tPrim = ptsDia.length ? parseTs(ptsDia[0].data_hora_gps || ptsDia[0].data_hora) : NaN;
         const tUlt = ptsDia.length ? parseTs(ptsDia[ptsDia.length - 1].data_hora_gps || ptsDia[ptsDia.length - 1].data_hora) : NaN;
@@ -2347,7 +2597,17 @@ const HistoricoRotas: React.FC = () => {
           : sessDia.reduce((acc, s) => acc + (Number(s.tempo_parado_minutos) || 0), 0);
         const transitoMin = ptsDia.length >= 2
           ? Math.max(0, Math.round(totalMin - paradoMin))
-          : Math.max(0, totalMin - paradoMin);
+          : Math.max(0, Math.round(totalMin - paradoMin));
+
+        const vMaxFiltradaDia = ptsDia.length > 0 ? RouteMatchingService.calcularVelocidadeMaximaFiltrada(ptsDia) : 0;
+        const vMaxSessoesDia = sessDia.reduce((m, s) => Math.max(m, Number(s.velocidade_maxima) || 0), 0);
+        let vMax = Math.round(Math.max(vMaxFiltradaDia, vMaxDiretaDia, vMaxSessoesDia));
+        if (vMax <= 0 && totalCorridasTrechos === 1 && resumoCorrida.velocidadeMaxima > 0) {
+          vMax = Math.round(resumoCorrida.velocidadeMaxima);
+        }
+        if (vMax <= 0 && distKm > 0 && transitoMin > 0) {
+          vMax = Math.min(160, Math.max(1, Math.round(distKm / (transitoMin / 60))));
+        }
 
         // Telemetria mecânica ECU estritamente calculada a partir do array de pontos da corrida
         const positivos = (vals: any[]) => vals.map(Number).filter(v => isFinite(v) && v > 0);
@@ -2438,6 +2698,8 @@ const HistoricoRotas: React.FC = () => {
             superaquecimento
           },
           historico: ptsDia,
+          segmentosRota: segmentosRotaDia,
+          coordenadasTrajeto: coordenadasTrajetoDia,
           tempoMinParadaMin: Math.round(tempoMinParadaMs / 60000),
           raioParadaMetros: raioParadaMetros,
           velocidadeParadoKmh: velParadoCorte,

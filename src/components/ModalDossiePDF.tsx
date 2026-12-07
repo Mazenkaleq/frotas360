@@ -24,6 +24,35 @@ export const ModalDossiePDF: React.FC<ModalDossiePDFProps> = ({ dias, onFechar }
   // Número total de páginas = folhas de corridas/dias + 1 folha de fechamento mensal consolidado
   const totalFolhas = dias.length + 1;
 
+  // Normaliza os dias recebidos preservando segmentos/coordenadas casadas e valores consolidados
+  const diasNormalizados = useMemo(() => {
+    return dias.map(d => {
+      const distKm = Number(d.distanciaKm || d.metricasConsolidadas?.distanciaKm || 0);
+      const vMax = Math.round(Number(d.vMax || d.metricasConsolidadas?.velocidadeMaximaKmH || 0));
+      const transitoMin = Number(d.transitoMin || d.metricasConsolidadas?.tempoTransitoMin || 0);
+      const paradoMin = Number(d.paradoMin || d.metricasConsolidadas?.tempoParadoMin || 0);
+      const litros = Number(d.litrosFinais ?? d.litrosConsumidos ?? d.metricasConsolidadas?.litrosConsumidos ?? 0);
+      const custo = Number(d.custoTotalCorrida ?? d.custoTotalEstimado ?? d.metricasConsolidadas?.custoTotalEstimado ?? 0);
+      const mediaKml = Number(d.mediaKmLFinal ?? d.consumoMedioKml ?? d.metricasConsolidadas?.consumoMedioKmL ?? 0);
+
+      return {
+        ...d,
+        distanciaKm: distKm,
+        vMax,
+        transitoMin,
+        paradoMin,
+        litrosConsumidos: litros,
+        litrosFinais: litros,
+        custoTotalEstimado: custo,
+        custoTotalCorrida: custo,
+        consumoMedioKml: mediaKml,
+        mediaKmLFinal: mediaKml,
+        segmentosRota: d.segmentosRota,
+        coordenadasTrajeto: d.coordenadasTrajeto
+      };
+    });
+  }, [dias]);
+
   // Cálculos consolidados de todos os trechos/corridas do período
   const consolidado = useMemo(() => {
     let totalKm = 0;
@@ -33,7 +62,7 @@ export const ModalDossiePDF: React.FC<ModalDossiePDFProps> = ({ dias, onFechar }
     let totalParadoMin = 0;
     let vMaxGeral = 0;
 
-    dias.forEach(d => {
+    diasNormalizados.forEach(d => {
       totalKm += Number(d.distanciaKm || 0);
       totalLitros += Number(d.litrosFinais ?? d.litrosConsumidos ?? 0);
       totalCusto += Number(d.custoTotalCorrida ?? d.custoTotalEstimado ?? 0);
@@ -58,9 +87,9 @@ export const ModalDossiePDF: React.FC<ModalDossiePDFProps> = ({ dias, onFechar }
       vMaxGeral,
       mediaGlobalKml
     };
-  }, [dias]);
+  }, [diasNormalizados]);
 
-  const primeiroItem = dias[0];
+  const primeiroItem = diasNormalizados[0];
 
   return createPortal(
     <div
@@ -111,7 +140,7 @@ export const ModalDossiePDF: React.FC<ModalDossiePDFProps> = ({ dias, onFechar }
 
       <div className="mx-auto max-w-[190mm] space-y-6 print:space-y-0">
         {/* 1. Folhas Individuais por Corrida / Trecho do Período */}
-        {dias.map((dia, idx) => (
+        {diasNormalizados.map((dia, idx) => (
           <div key={dia.dataYmd + '-' + idx} className="pagina-dossie-corrida">
             <FolhaDossieDia dia={{ ...dia, diaNumero: idx + 1, totalDias: totalFolhas }} />
           </div>
@@ -256,7 +285,7 @@ export const ModalDossiePDF: React.FC<ModalDossiePDFProps> = ({ dias, onFechar }
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {dias.map((d, i) => (
+                      {diasNormalizados.map((d, i) => (
                         <tr key={i} className="hover:bg-slate-50">
                           <td className="px-2 py-1 text-center font-mono text-slate-500">{i + 1}</td>
                           <td className="px-2 py-1 font-bold">{d.dataExtenso}</td>
