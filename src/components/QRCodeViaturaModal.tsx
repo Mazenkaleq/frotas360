@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { Veiculo } from '../types';
 import { useStore } from '../store/useStore';
+import { APP_APK_FILENAME, APP_DEFAULT_APK_URL } from '../version';
+import { resolverDistribuicaoApk } from '../services/apkReleaseService';
 
 interface QRCodeViaturaModalProps {
   isOpen: boolean;
@@ -31,6 +33,21 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
   const { tenantAtivo, tenantAtual, departamentos } = useStore();
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('');
   const [copiado, setCopiado] = useState(false);
+  const [apkUrlAtiva, setApkUrlAtiva] = useState<string>(APP_DEFAULT_APK_URL);
+  const [apkFileName, setApkFileName] = useState<string>(APP_APK_FILENAME);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let ativo = true;
+    resolverDistribuicaoApk().then(res => {
+      if (!ativo) return;
+      setApkUrlAtiva(res.urlAtiva || APP_DEFAULT_APK_URL);
+      setApkFileName(res.manifest.apkFileName || APP_APK_FILENAME);
+    }).catch(() => {});
+    return () => {
+      ativo = false;
+    };
+  }, [isOpen]);
 
   const activeTenant = tenantAtivo || tenantAtual;
   const depto = departamentos.find(d => String(d.id) === String(veiculo?.departamento_id));
@@ -240,8 +257,10 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
         {/* Rodapé com Ações (print:hidden) */}
         <div className="flex items-center justify-between px-6 py-4 border-t border-slate-800 bg-slate-950/60 print:hidden">
           <a
-            href={typeof window !== 'undefined' ? `${window.location.origin}/download/frotas360.apk` : 'https://frotas360.vercel.app/download/frotas360.apk'}
-            download="frotas360.apk"
+            href={apkUrlAtiva}
+            target="_blank"
+            rel="noopener noreferrer"
+            download={apkFileName}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border border-teal-500/30 font-bold transition shadow-sm"
             title="Baixar APK Android para conexão com scanner Bluetooth Serial SPP"
           >

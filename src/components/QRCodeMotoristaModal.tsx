@@ -1,87 +1,47 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import QRCode from 'qrcode';
-import { 
-  X, 
-  Printer, 
-  Copy, 
-  Check, 
-  Smartphone, 
-  ShieldCheck, 
-  User, 
+import {
+  X,
+  Printer,
+  Copy,
+  Check,
+  Smartphone,
+  ShieldCheck,
+  User,
   CreditCard,
   Building,
   Download,
   Cpu,
-  AlertTriangle
+  AlertTriangle,
+  RefreshCw,
+  CheckCircle2,
+  ExternalLink,
+  ArrowLeftRight
 } from 'lucide-react';
 import { Motorista } from '../types';
 import { useStore } from '../store/useStore';
-import { APP_VERSION, APP_BUILD_ID, getFullVersionString } from '../version';
+import {
+  APP_APK_FILENAME,
+  APP_BUILD_ID,
+  APP_DEFAULT_APK_URL,
+  APP_NAME,
+  APP_VERSION,
+  getFullVersionString
+} from '../version';
+import {
+  CAMINHO_APK_LOCAL_ANDROID,
+  OrigemApk,
+  ResolucaoDistribuicaoApk,
+  StatusDisponibilidadeApk,
+  normalizarUrlPublicaApk,
+  obterRotuloOrigemApk,
+  resolverDistribuicaoApk
+} from '../services/apkReleaseService';
 
 interface QRCodeMotoristaModalProps {
   isOpen: boolean;
   onClose: () => void;
   motorista: Motorista | null;
-}
-
-const CAMINHO_APK_LOCAL = 'android\\app\\build\\outputs\\apk\\debug\\app-debug.apk';
-
-type StatusReleaseApk = 'verificando' | 'disponivel' | 'indisponivel' | 'desconhecido';
-
-function normalizarUrlHttpSegura(raw: unknown, origin: string): string {
-  if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith('/')) return `${origin}${trimmed}`;
-  return '';
-}
-
-function extrairInfoGithubRelease(url: string): { owner: string; repo: string; tag: string; assetName: string } | null {
-  const match = url.trim().match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/releases\/download\/([^/]+)\/([^?#]+)/i);
-  if (!match) return null;
-  return {
-    owner: match[1],
-    repo: match[2],
-    tag: decodeURIComponent(match[3]),
-    assetName: decodeURIComponent(match[4])
-  };
-}
-
-async function verificarDisponibilidadeApk(url: string): Promise<StatusReleaseApk> {
-  if (!url || !/^https?:\/\//i.test(url)) return 'indisponivel';
-
-  const ghInfo = extrairInfoGithubRelease(url);
-  if (ghInfo) {
-    try {
-      const apiUrl = `https://api.github.com/repos/${ghInfo.owner}/${ghInfo.repo}/releases/tags/${encodeURIComponent(ghInfo.tag)}`;
-      const res = await fetch(apiUrl, {
-        headers: { Accept: 'application/vnd.github+json' },
-        cache: 'no-store'
-      });
-      if (res.status === 404) return 'indisponivel';
-      if (res.ok) {
-        const data = await res.json();
-        const assets = Array.isArray(data?.assets) ? data.assets : [];
-        const assetEncontrado = assets.some(
-          (a: any) => typeof a?.name === 'string' && a.name.toLowerCase() === ghInfo.assetName.toLowerCase()
-        );
-        return assetEncontrado ? 'disponivel' : 'indisponivel';
-      }
-      return 'desconhecido';
-    } catch {
-      return 'desconhecido';
-    }
-  }
-
-  try {
-    const res = await fetch(url, { method: 'HEAD', cache: 'no-store' });
-    if (res.ok) return 'disponivel';
-    if (res.status === 404 || res.status === 410) return 'indisponivel';
-    return 'desconhecido';
-  } catch {
-    return 'desconhecido';
-  }
 }
 
 export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
@@ -95,95 +55,69 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const [copiado, setCopiado] = useState(false);
   const [tokenCopiado, setTokenCopiado] = useState(false);
   const [caminhoLocalCopiado, setCaminhoLocalCopiado] = useState(false);
-  const [statusRelease, setStatusRelease] = useState<StatusReleaseApk>('verificando');
-  const [tagRelease, setTagRelease] = useState<string>(`v${APP_VERSION}-${APP_BUILD_ID}`);
-  const [usandoFallbackAlternativo, setUsandoFallbackAlternativo] = useState(false);
+  const [downloadIniciado, setDownloadIniciado] = useState(false);
   const [avisoCliqueIndisponivel, setAvisoCliqueIndisponivel] = useState(false);
 
-  const defaultApkUrl = `https://github.com/Mazenkaleq/frotas360/releases/download/v${APP_VERSION}-${APP_BUILD_ID}/frotas360.apk`;
-  const [urlDownloadApk, setUrlDownloadApk] = useState<string>(defaultApkUrl);
+  const [verificando, setVerificando] = useState<boolean>(false);
+  const [resolucao, setResolucao] = useState<ResolucaoDistribuicaoApk | null>(null);
+  const [origemSelecionada, setOrigemSelecionada] = useState<OrigemApk>('principal');
 
   const activeTenant = tenantAtivo || tenantAtual;
-  const token = motorista?.token_acesso || (motorista as any)?.token || (motorista?.id ? `tok-${motorista.id}` : '');
-  
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://frotas360.vercel.app';
-  // Mantém estritamente URL HTTP(S) no QR Code (nunca file://)
-  const urlAtual = /^https?:\/\//i.test(urlDownloadApk) ? urlDownloadApk : defaultApkUrl;
-  const urlCrachaAcesso = token ? `${origin}/condutor?token=${encodeURIComponent(token)}` : '';
+  const token =
+    motorista?.token_acesso ||
+    (motorista as any)?.token ||
+    (motorista?.id ? `tok-${motorista.id}` : '');
 
+  const origin =
+    typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)
+      ? window.location.origin
+      : 'https://frotas360.vercel.app';
+  const urlCrachaAcesso = token ? `${origin}/condutor?token=${encodeURIComponent(token)}` : '';
   const depto = departamentos.find(d => String(d.id) === String(motorista?.departamento_id));
+
+  const executarVerificacao = useCallback(async () => {
+    setVerificando(true);
+    setAvisoCliqueIndisponivel(false);
+    try {
+      const res = await resolverDistribuicaoApk(origin);
+      setResolucao(res);
+      setOrigemSelecionada(res.origemAtiva);
+    } finally {
+      setVerificando(false);
+    }
+  }, [origin]);
 
   useEffect(() => {
     if (!isOpen) return;
-    let ativo = true;
-    setStatusRelease('verificando');
-    setUsandoFallbackAlternativo(false);
-    setAvisoCliqueIndisponivel(false);
+    executarVerificacao();
+  }, [isOpen, executarVerificacao]);
 
-    const carregarEVerificarApk = async () => {
-      let urlPrincipal = defaultApkUrl;
-      let urlFallback = '';
-      let tagDetectada = `v${APP_VERSION}-${APP_BUILD_ID}`;
+  const manifestAtivo = resolucao?.manifest;
+  const appNomeExibir = manifestAtivo?.appName || APP_NAME;
+  const versaoExibir = manifestAtivo?.version || APP_VERSION;
+  const buildExibir = manifestAtivo?.build || APP_BUILD_ID;
+  const arquivoApkExibir = manifestAtivo?.apkFileName || APP_APK_FILENAME;
+  const tagReleaseExibir = resolucao?.tagRelease || `v${versaoExibir}-${buildExibir}`;
 
-      try {
-        const res = await fetch(`/version.json?nocache=${Date.now()}`, { cache: 'no-store' });
-        if (res.ok) {
-          const data = await res.json();
-          const apkUrlRemota = normalizarUrlHttpSegura(data?.apkUrl, origin);
-          const apkFallbackRemota = normalizarUrlHttpSegura(data?.apkFallbackUrl, origin);
-          if (apkUrlRemota) {
-            urlPrincipal = apkUrlRemota;
-          }
-          if (apkFallbackRemota) {
-            urlFallback = apkFallbackRemota;
-          }
-          if (data?.version && data?.build) {
-            tagDetectada = `v${data.version}-${data.build}`;
-          }
-        }
-      } catch {
-        // Mantém fallback derivado de APP_VERSION e APP_BUILD_ID
-      }
+  const temFallbackConfigurado = Boolean(resolucao?.urlFallback);
+  const usandoFallback = origemSelecionada === 'fallback' && temFallbackConfigurado;
 
-      const ghInfo = extrairInfoGithubRelease(urlPrincipal);
-      if (ghInfo?.tag) {
-        tagDetectada = ghInfo.tag;
-      }
+  const urlSelecionadaBruta = usandoFallback
+    ? resolucao?.urlFallback || APP_DEFAULT_APK_URL
+    : resolucao?.urlPrincipal || APP_DEFAULT_APK_URL;
 
-      if (!ativo) return;
-      setUrlDownloadApk(urlPrincipal);
-      setTagRelease(tagDetectada);
+  // Garante estritamente URL pública HTTP(S) no QR Code (nunca file:// ou caminhos locais)
+  const urlAtual = normalizarUrlPublicaApk(urlSelecionadaBruta, origin) || APP_DEFAULT_APK_URL;
 
-      const statusPrincipal = await verificarDisponibilidadeApk(urlPrincipal);
-      if (!ativo) return;
+  const resultadoSelecionado = usandoFallback
+    ? resolucao?.resultadoFallback || resolucao?.resultadoAtivo || null
+    : resolucao?.resultadoPrincipal || resolucao?.resultadoAtivo || null;
 
-      if (statusPrincipal === 'disponivel') {
-        setUsandoFallbackAlternativo(false);
-        setStatusRelease('disponivel');
-        return;
-      }
+  const statusRelease: StatusDisponibilidadeApk = verificando
+    ? 'verificando'
+    : resultadoSelecionado?.status || 'verificando';
 
-      if (statusPrincipal === 'indisponivel' && urlFallback && urlFallback !== urlPrincipal) {
-        const statusFallback = await verificarDisponibilidadeApk(urlFallback);
-        if (!ativo) return;
-        if (statusFallback !== 'indisponivel') {
-          setUrlDownloadApk(urlFallback);
-          setUsandoFallbackAlternativo(true);
-          setStatusRelease(statusFallback);
-          return;
-        }
-      }
-
-      setUsandoFallbackAlternativo(false);
-      setStatusRelease(statusPrincipal);
-    };
-
-    carregarEVerificarApk();
-
-    return () => {
-      ativo = false;
-    };
-  }, [isOpen, defaultApkUrl, origin]);
+  const origemLabel = obterRotuloOrigemApk(urlAtual, usandoFallback ? 'fallback' : 'principal');
 
   useEffect(() => {
     if (isOpen && motorista) {
@@ -195,8 +129,8 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
           light: '#ffffff'
         }
       })
-      .then(url => setQrCodeDataUrl(url))
-      .catch(err => console.error('Erro ao gerar QR Code de download do APK:', err));
+        .then(url => setQrCodeDataUrl(url))
+        .catch(err => console.error('Erro ao gerar QR Code de download do APK:', err));
 
       if (urlCrachaAcesso) {
         QRCode.toDataURL(urlCrachaAcesso, {
@@ -207,8 +141,8 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
             light: '#ffffff'
           }
         })
-        .then(url => setQrCodeCrachaDataUrl(url))
-        .catch(err => console.error('Erro ao gerar QR Code do crachá:', err));
+          .then(url => setQrCodeCrachaDataUrl(url))
+          .catch(err => console.error('Erro ao gerar QR Code do crachá:', err));
       } else {
         setQrCodeCrachaDataUrl('');
       }
@@ -240,7 +174,7 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
 
   const handleCopiarCaminhoLocal = async () => {
     try {
-      await navigator.clipboard.writeText(CAMINHO_APK_LOCAL);
+      await navigator.clipboard.writeText(CAMINHO_APK_LOCAL_ANDROID);
       setCaminhoLocalCopiado(true);
       setTimeout(() => setCaminhoLocalCopiado(false), 2500);
     } catch (e) {
@@ -248,21 +182,71 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
     }
   };
 
+  const handleAlternarOrigem = () => {
+    if (!temFallbackConfigurado) return;
+    setAvisoCliqueIndisponivel(false);
+    setOrigemSelecionada(prev => (prev === 'principal' ? 'fallback' : 'principal'));
+  };
+
   const handleCliqueDownloadApk = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (statusRelease === 'indisponivel') {
       e.preventDefault();
       setAvisoCliqueIndisponivel(true);
+      return;
     }
+    setDownloadIniciado(true);
+    setTimeout(() => setDownloadIniciado(false), 3000);
   };
 
   const handleImprimir = () => {
     window.print();
   };
 
+  const renderBadgeStatus = () => {
+    if (statusRelease === 'verificando') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+          <RefreshCw className="w-3 h-3 animate-spin text-teal-400" />
+          <span>Verificando host...</span>
+        </span>
+      );
+    }
+    if (statusRelease === 'disponivel') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+          <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+          <span>Disponível • {origemLabel}</span>
+        </span>
+      );
+    }
+    if (statusRelease === 'bloqueado_cors') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+          <ExternalLink className="w-3 h-3 text-sky-400" />
+          <span>Verificação limitada (CORS) • {origemLabel}</span>
+        </span>
+      );
+    }
+
+    const textoStatusIndisp =
+      resultadoSelecionado?.codigoErro === 'NO_SUCH_BUCKET'
+        ? 'Indisponível (NoSuchBucket)'
+        : resultadoSelecionado?.codigoErro === '404' || resultadoSelecionado?.codigoErro === 'ASSET_AUSENTE'
+        ? 'Release pendente'
+        : 'Indisponível no host';
+
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/35">
+        <AlertTriangle className="w-3 h-3 text-amber-400" />
+        <span>{textoStatusIndisp}</span>
+      </span>
+    );
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-      <div 
-        className="relative w-full max-w-lg bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+      <div
+        className="relative w-full max-w-xl bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
         onClick={e => e.stopPropagation()}
       >
         {/* Header (Não impresso) */}
@@ -272,11 +256,21 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
               <Smartphone className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-semibold text-white">Instalação do Aplicativo Nativo</h3>
-              <p className="text-xs text-slate-400">APK Android Nativo Zero-Touch • Bluetooth OBD2</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base font-semibold text-white">
+                  {appNomeExibir} • Instalação do App Nativo
+                </h3>
+                <span className="px-2 py-0.5 rounded-md bg-teal-500/15 text-teal-300 border border-teal-500/30 font-mono text-[10px] font-bold">
+                  v{versaoExibir} • {buildExibir}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Arquivo esperado: <code className="font-mono text-slate-300">{arquivoApkExibir}</code> • Android 8.0+ (Bluetooth OBD2 SPP)
+              </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition"
           >
@@ -284,74 +278,160 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
           </button>
         </div>
 
-        {/* Faixa de Informação do APK Nativo (print:hidden) */}
-        <div className="px-6 py-3 bg-slate-950/40 border-b border-slate-800/80 flex items-center justify-between gap-3 print:hidden">
-          <div className="flex items-center gap-2 text-xs text-teal-300 font-semibold">
+        {/* Barra de Status em Tempo Real, Origem Ativa e Ações de Verificação (print:hidden) */}
+        <div className="px-6 py-3 bg-slate-950/40 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5 print:hidden">
+          <div className="flex items-center gap-2 flex-wrap">
             <Cpu className="w-4 h-4 text-teal-400 shrink-0" />
-            <span>Instalação APK Android Nativo (SPP / Bluetooth OBD2)</span>
+            {renderBadgeStatus()}
+            {temFallbackConfigurado && (
+              <button
+                type="button"
+                onClick={handleAlternarOrigem}
+                disabled={verificando}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition disabled:opacity-50"
+                title={
+                  usandoFallback
+                    ? 'Alternar para a URL principal da release'
+                    : 'Alternar para o link alternativo (apkFallbackUrl)'
+                }
+              >
+                <ArrowLeftRight className="w-3 h-3 text-teal-400" />
+                <span>{usandoFallback ? 'Usar Release Oficial' : 'Usar Link Fallback'}</span>
+              </button>
+            )}
           </div>
 
-          <a
-            href={urlAtual}
-            onClick={handleCliqueDownloadApk}
-            target="_blank"
-            rel="noopener noreferrer"
-            download="frotas360.apk"
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition shrink-0 border ${
-              statusRelease === 'indisponivel'
-                ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/30'
-                : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
-            }`}
-            title={
-              statusRelease === 'indisponivel'
-                ? `Release ${tagRelease} ainda não publicada no GitHub Releases`
-                : 'Download direto do arquivo frotas360.apk'
-            }
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Baixar APK (SPP)</span>
-          </a>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={executarVerificacao}
+              disabled={verificando}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-[11px] font-semibold transition disabled:opacity-60"
+              title="Reverificar disponibilidade da release e do fallback agora"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-teal-400 ${verificando ? 'animate-spin' : ''}`} />
+              <span>Reverificar</span>
+            </button>
+
+            <a
+              href={urlAtual}
+              onClick={handleCliqueDownloadApk}
+              target="_blank"
+              rel="noopener noreferrer"
+              download={arquivoApkExibir}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition shrink-0 border ${
+                statusRelease === 'indisponivel'
+                  ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/30'
+                  : downloadIniciado
+                  ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50'
+                  : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+              }`}
+              title={
+                statusRelease === 'indisponivel'
+                  ? `Arquivo indisponível em ${origemLabel}`
+                  : `Abrir download direto de ${arquivoApkExibir} em nova aba`
+              }
+            >
+              {downloadIniciado ? <Check className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">
+                {downloadIniciado ? 'Download iniciado!' : 'Baixar APK (SPP)'}
+              </span>
+            </a>
+          </div>
         </div>
 
-        {/* Aviso claro quando a release ainda não estiver publicada no GitHub Releases (404) */}
-        {statusRelease === 'indisponivel' && (
-          <div className={`mx-6 mt-4 p-3 rounded-xl border text-xs space-y-2 print:hidden ${
-            avisoCliqueIndisponivel
-              ? 'bg-amber-500/20 border-amber-400/60 text-amber-100'
-              : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
-          }`}>
-            <div className="flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              <div className="space-y-1 leading-relaxed">
-                <p className="font-bold text-amber-300">
-                  Release <code className="font-mono">{tagRelease}</code> ainda não publicada no GitHub Releases (404).
+        {/* Conteúdo rolável */}
+        <div className="p-6 overflow-y-auto space-y-4 print:p-0">
+          {/* Aviso de Fallback Automático Transparente (print:hidden) */}
+          {resolucao?.fallbackAutomatico && usandoFallback && statusRelease === 'disponivel' && (
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs flex items-start gap-2 print:hidden">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5 leading-relaxed">
+                <p className="font-bold text-emerald-300">
+                  Fallback automático ativo ({origemLabel})
                 </p>
-                <p className="text-[11px] text-amber-100/90">
-                  Publique o binário <code className="font-mono">frotas360.apk</code> nessa release para habilitar o download remoto, ou instale diretamente pelo APK compilado localmente:
+                <p className="text-[11px] text-emerald-100/90">
+                  A release oficial <code className="font-mono">{tagReleaseExibir}</code> retornou indisponível no GitHub; o QR Code e os links foram direcionados automaticamente para o espelho verificado em <code className="font-mono">apkFallbackUrl</code>.
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-2 pl-6">
-              <code className="flex-1 bg-slate-950/80 border border-amber-500/30 rounded-lg px-2.5 py-1 text-[11px] font-mono text-amber-200 select-all truncate">
-                {CAMINHO_APK_LOCAL}
-              </code>
-              <button
-                type="button"
-                onClick={handleCopiarCaminhoLocal}
-                className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition shrink-0"
-                title="Copiar caminho local do APK compilado"
-              >
-                {caminhoLocalCopiado ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{caminhoLocalCopiado ? 'Copiado!' : 'Copiar caminho'}</span>
-              </button>
-            </div>
-          </div>
-        )}
+          )}
 
-        {/* Conteúdo Imprimível do Crachá */}
-        <div className="p-6 overflow-y-auto space-y-5 print:p-0">
-          <div 
-            id="cracha-motorista-print" 
+          {/* Diagnóstico Profissional quando o host/release estiver indisponível (print:hidden) */}
+          {statusRelease === 'indisponivel' && (
+            <div
+              className={`p-3.5 rounded-xl border text-xs space-y-2.5 print:hidden ${
+                avisoCliqueIndisponivel
+                  ? 'bg-amber-500/20 border-amber-400/60 text-amber-100'
+                  : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-1 leading-relaxed min-w-0 flex-1">
+                  <p className="font-bold text-amber-300">
+                    {resultadoSelecionado?.codigoErro === 'NO_SUCH_BUCKET'
+                      ? `Host de fallback indisponível (${origemLabel} • NoSuchBucket)`
+                      : `APK da versão ${tagReleaseExibir} ainda não disponível em ${origemLabel}`}
+                  </p>
+                  <p className="text-[11px] text-amber-100/90">
+                    {resultadoSelecionado?.motivo ||
+                      'Não foi possível confirmar a hospedagem do binário APK na URL configurada.'}
+                  </p>
+                  <div className="text-[10px] text-amber-200/80 break-all">
+                    <span className="font-semibold">URL verificada:</span>{' '}
+                    <code className="font-mono">{urlAtual}</code>
+                  </div>
+
+                  {!usandoFallback && resolucao?.resultadoFallback?.status === 'indisponivel' && (
+                    <div className="text-[10px] text-amber-200/80 pt-1 border-t border-amber-500/20">
+                      <span className="font-semibold">
+                        Fallback ({obterRotuloOrigemApk(resolucao.urlFallback, 'fallback')}):
+                      </span>{' '}
+                      {resolucao.resultadoFallback.motivo}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Instruções rápidas para o administrador */}
+              <div className="pl-6 space-y-1.5 text-[11px] text-amber-100/90">
+                <p className="font-semibold text-amber-200">Como publicar para liberar o QR Code:</p>
+                <ol className="list-decimal list-inside space-y-0.5 text-[10.5px]">
+                  <li>
+                    Crie a release <code className="font-mono text-amber-200">{tagReleaseExibir}</code> no GitHub e anexe o arquivo{' '}
+                    <code className="font-mono text-amber-200">{arquivoApkExibir}</code>, <strong>ou</strong> hospede o binário na URL de <code className="font-mono text-amber-200">apkFallbackUrl</code> em <code className="font-mono text-amber-200">public/version.json</code>.
+                  </li>
+                  <li>
+                    Depois clique em <strong>Reverificar</strong> acima. Para instalação manual imediata via cabo USB, use o APK compilado localmente:
+                  </li>
+                </ol>
+              </div>
+
+              <div className="flex items-center gap-2 pl-6">
+                <code className="flex-1 bg-slate-950/80 border border-amber-500/30 rounded-lg px-2.5 py-1 text-[11px] font-mono text-amber-200 select-all truncate">
+                  {CAMINHO_APK_LOCAL_ANDROID}
+                </code>
+                <button
+                  type="button"
+                  onClick={handleCopiarCaminhoLocal}
+                  className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition shrink-0"
+                  title="Copiar caminho local do APK compilado"
+                >
+                  {caminhoLocalCopiado ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{caminhoLocalCopiado ? 'Copiado!' : 'Copiar caminho'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Conteúdo Imprimível do Crachá */}
+          <div
+            id="cracha-motorista-print"
             className="bg-white text-slate-900 rounded-2xl p-6 border-2 border-slate-300 shadow-xl print:border-none print:shadow-none print:m-0 print:p-8"
           >
             {/* Topo do Crachá */}
@@ -362,10 +442,13 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
                 </div>
                 <div>
                   <h4 className="text-sm font-black tracking-tight uppercase text-slate-900">
-                    {activeTenant?.nome_fantasia || activeTenant?.razao_social || activeTenant?.nome || 'FROTAS 360 CCO'}
+                    {activeTenant?.nome_fantasia ||
+                      activeTenant?.razao_social ||
+                      activeTenant?.nome ||
+                      'FROTAS 360 CCO'}
                   </h4>
                   <p className="text-[11px] font-semibold text-slate-500">
-                    CRACHÁ DE OPERAÇÃO & CONDUÇÃO
+                    CRACHÁ DE OPERAÇÃO &amp; CONDUÇÃO
                   </p>
                 </div>
               </div>
@@ -384,9 +467,9 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
                 </span>
                 <div className="p-2 bg-white border-2 border-teal-800 rounded-xl shadow-inner">
                   {qrCodeDataUrl ? (
-                    <img 
-                      src={qrCodeDataUrl} 
-                      alt={`QR Code de Download do APK para ${motorista.nome}`}
+                    <img
+                      src={qrCodeDataUrl}
+                      alt={`QR Code de Download do APK ${arquivoApkExibir} para ${motorista.nome}`}
                       className="w-36 h-36 object-contain"
                     />
                   ) : (
@@ -396,7 +479,7 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
                   )}
                 </div>
                 <p className="mt-2 text-[11px] text-center text-slate-600 font-medium leading-tight">
-                  Instalação do <strong className="text-teal-800">APK Android Nativo</strong> (OBD2 Bluetooth)
+                  Instalação do <strong className="text-teal-800">{appNomeExibir}</strong> ({arquivoApkExibir})
                 </p>
               </div>
 
@@ -407,8 +490,8 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
                 </span>
                 <div className="p-2 bg-white border-2 border-slate-900 rounded-xl shadow-inner">
                   {qrCodeCrachaDataUrl ? (
-                    <img 
-                      src={qrCodeCrachaDataUrl} 
+                    <img
+                      src={qrCodeCrachaDataUrl}
                       alt={`QR Code do Crachá de Acesso para ${motorista.nome}`}
                       className="w-36 h-36 object-contain"
                     />
@@ -432,7 +515,7 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
                 </span>
                 <span className="font-bold text-slate-900 text-sm">{motorista.nome}</span>
               </div>
-              
+
               <div className="flex items-center justify-between">
                 <span className="text-slate-500 font-medium flex items-center gap-1.5">
                   <CreditCard className="w-3.5 h-3.5 text-slate-600" /> CNH / Categoria:
@@ -463,40 +546,32 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
                     className="print:hidden px-1.5 py-0.5 bg-slate-800 hover:bg-slate-700 text-white rounded text-[10px] font-semibold inline-flex items-center gap-1 transition"
                     title="Copiar Token do Crachá"
                   >
-                    {tokenCopiado ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    {tokenCopiado ? (
+                      <Check className="w-3 h-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
                     <span>{tokenCopiado ? 'Copiado' : 'Copiar'}</span>
                   </button>
                 </div>
               </div>
 
               <div className="flex items-center justify-between pt-1 text-[10px] text-slate-500">
-                <span className="font-medium text-slate-500">Versão Disponível:</span>
+                <span className="font-medium text-slate-500">Versão Oficial:</span>
                 <span className="font-semibold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200/80">
-                  {getFullVersionString()}
+                  v{versaoExibir} ({buildExibir}) • {getFullVersionString().includes('Zero-Touch') ? 'Nativo Zero-Touch' : arquivoApkExibir}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Link direto e instruções (print:hidden) */}
+          {/* Link direto e origem ativa (print:hidden) */}
           <div className="bg-slate-800/80 rounded-xl p-3.5 border border-slate-700/60 space-y-2 print:hidden">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-[11px] font-medium text-slate-400">
-                Link Direto de Download do APK:
+                Link Direto de Download ({origemLabel}):
               </span>
-              {statusRelease === 'indisponivel' ? (
-                <span className="text-[10px] text-amber-300 font-semibold bg-amber-500/15 px-2 py-0.5 rounded border border-amber-500/30">
-                  Release pendente no GitHub
-                </span>
-              ) : usandoFallbackAlternativo ? (
-                <span className="text-[10px] text-emerald-300 font-semibold bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-500/30">
-                  Link alternativo ativo
-                </span>
-              ) : (
-                <span className="text-[10px] text-teal-400 font-semibold bg-teal-500/10 px-2 py-0.5 rounded border border-teal-500/20">
-                  Android 8.0+ • SPP Clássico
-                </span>
-              )}
+              {renderBadgeStatus()}
             </div>
             <div className="flex items-center gap-2">
               <input
@@ -506,39 +581,56 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
                 className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-300 font-mono select-all focus:outline-none"
               />
               <button
+                type="button"
                 onClick={handleCopiarLink}
                 className="p-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition shrink-0 flex items-center gap-1.5 text-xs font-semibold"
-                title="Copiar Link"
+                title="Copiar Link Direto do APK"
               >
                 {copiado ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
                 <span>{copiado ? 'Copiado!' : 'Copiar'}</span>
               </button>
+              <a
+                href={urlAtual}
+                onClick={handleCliqueDownloadApk}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="p-2 bg-slate-700 hover:bg-slate-600 text-teal-300 rounded-lg transition shrink-0 flex items-center gap-1 text-xs font-semibold"
+                title="Abrir link direto em nova aba"
+              >
+                <ExternalLink className="w-4 h-4" />
+              </a>
             </div>
           </div>
         </div>
 
         {/* Rodapé com Ações (print:hidden) */}
-        <div className="flex items-center justify-between px-6 py-4 border-t border-slate-800 bg-slate-950/60 print:hidden">
+        <div className="flex items-center justify-between gap-2 flex-wrap px-6 py-4 border-t border-slate-800 bg-slate-950/60 print:hidden">
           <div className="flex items-center gap-2">
             <a
               href={urlAtual}
               onClick={handleCliqueDownloadApk}
               target="_blank"
               rel="noopener noreferrer"
-              download="frotas360.apk"
+              download={arquivoApkExibir}
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs border font-bold transition shadow-sm ${
                 statusRelease === 'indisponivel'
                   ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30'
+                  : downloadIniciado
+                  ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50'
                   : 'bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border-teal-500/30'
               }`}
               title={
                 statusRelease === 'indisponivel'
-                  ? `Release ${tagRelease} ainda não publicada no GitHub Releases`
-                  : 'Baixar APK Android para scanner Bluetooth Clássico'
+                  ? `Arquivo indisponível em ${origemLabel}`
+                  : `Baixar ${arquivoApkExibir} para scanner Bluetooth Clássico`
               }
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>Baixar APK Android (Bluetooth Serial)</span>
+              {downloadIniciado ? <Check className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
+              <span>
+                {downloadIniciado
+                  ? 'Download iniciado em nova aba!'
+                  : `Baixar ${arquivoApkExibir} (${origemLabel})`}
+              </span>
             </a>
           </div>
 
