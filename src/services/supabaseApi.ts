@@ -1736,6 +1736,81 @@ export class SupabaseApiClient {
     );
   }
 
+  /**
+   * Vincula o endereço MAC do adaptador OBD2 Bluetooth conectado à viatura no Supabase
+   * (dispositivos_rastreador.identificador_hardware + espelho opcional em veiculos)
+   * e no cache local/SQLite nativo, sem bloquear o fluxo offline.
+   */
+  public async vincularMacObdVeiculo(veiculo: Veiculo, mac: string): Promise<boolean> {
+    const macNorm = normalizarMacObdApi(mac);
+    if (!veiculo?.id || !macNorm) return false;
+
+    const tid = String(veiculo.tenant_id || this.getTenantAtivoId() || '');
+    const dispIdAlvo =
+      veiculo.dispositivo_id && String(veiculo.dispositivo_id) !== 'celular'
+        ? String(veiculo.dispositivo_id)
+        : `disp-obd-${veiculo.id}`;
+
+    const veiculoAtualizado: Veiculo = {
+      ...veiculo,
+      dispositivo_id: dispIdAlvo,
+      tipo_fonte_rastreamento: veiculo.tipo_fonte_rastreamento || 'obd_bluetooth',
+      obd_mac_bluetooth: macNorm,
+      bluetooth_mac_dispositivo: macNorm,
+      dispositivo: veiculo.dispositivo
+        ? { ...veiculo.dispositivo, id: dispIdAlvo, identificador_hardware: macNorm, mac_bluetooth: macNorm, imei: macNorm }
+        : undefined
+    };
+
+    // 1. Atualiza imediatamente o cache em memória e o SQLite nativo (offline-first)
+    localDb.editarVeiculo(veiculo.id, {
+      dispositivo_id: dispIdAlvo,
+      obd_mac_bluetooth: macNorm,
+      bluetooth_mac_dispositivo: macNorm
+    });
+    sqliteStorage.salvarVeiculoCache(veiculoAtualizado).catch(() => {});
+
+    // 2. Persiste no Supabase (dispositivos_rastreador + veiculos.dispositivo_id + espelho opcional)
+    if (isSupabaseConfigured && supabase && tid) {
+      try {
+        await supabase.from('dispositivos_rastreador').upsert(
+          [
+            {
+              id: dispIdAlvo,
+              tenant_id: tid,
+              veiculo_id: String(veiculo.id),
+              tipo_hardware: 'OBD2_BLUETOOTH',
+              identificador_hardware: macNorm,
+              protocolo: 'pwa_gps',
+              status_conexao: 'online',
+              ultima_comunicacao: new Date().toISOString()
+            }
+          ],
+          { onConflict: 'id' }
+        );
+
+        await supabase
+          .from('veiculos')
+          .update({
+            dispositivo_id: dispIdAlvo,
+            atualizado_em: new Date().toISOString()
+          })
+          .eq('id', String(veiculo.id));
+
+        try {
+          await supabase
+            .from('veiculos')
+            .update({ bluetooth_mac_dispositivo: macNorm })
+            .eq('id', String(veiculo.id));
+        } catch {}
+      } catch (err) {
+        console.warn('[SupabaseApiClient] Aviso ao sincronizar vínculo MAC OBD2 no Supabase (mantido no SQLite):', err);
+      }
+    }
+
+    return true;
+  }
+
   public async cadastrarVeiculoComRastreador(
     veiculoData: Partial<Veiculo>,
     dispositivoData?: Partial<DispositivoRastreador>

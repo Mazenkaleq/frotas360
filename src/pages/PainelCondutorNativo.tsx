@@ -85,6 +85,31 @@ export function extrairIdentificadorQrCode(conteudo: string): string {
   return texto;
 }
 
+/**
+ * Extrai identificador da viatura (veiculo_id, UUID ou placa) de um QR Code de adesivo da viatura.
+ */
+export function extrairVeiculoIdQrCode(conteudo: string): string {
+  if (!conteudo) return '';
+  const texto = conteudo.trim();
+
+  if (/veiculo_id=|veicId=/i.test(texto)) {
+    try {
+      const url = new URL(texto.startsWith('http') ? texto : `https://${texto}`);
+      const idParam = url.searchParams.get('veiculo_id') || url.searchParams.get('veicId');
+      if (idParam) return idParam.trim();
+    } catch {
+      const match = texto.match(/(?:veiculo_id|veicId)=([a-zA-Z0-9\-_]+)/i);
+      if (match && match[1]) return match[1].trim();
+    }
+  }
+
+  // UUID puro ou placa Mercosul / antiga
+  const uuidMatch = texto.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+  if (uuidMatch) return uuidMatch[0];
+
+  return texto.replace(/\s+/g, '').toUpperCase();
+}
+
 // Alias de retrocompatibilidade
 export const extrairTokenCracha = extrairIdentificadorQrCode;
 
@@ -164,6 +189,7 @@ export const PainelCondutorNativo: React.FC = () => {
   // Fallback de seleção manual em caso de falha de hardware de câmera
   const [selecaoManualAberta, setSelecaoManualAberta] = useState<boolean>(false);
   const [veiculosDisponiveis, setVeiculosDisponiveis] = useState<Veiculo[]>([]);
+  const [carregandoViaturas, setCarregandoViaturas] = useState<boolean>(false);
   const [modalConfirmarEncerramento, setModalConfirmarEncerramento] = useState<boolean>(false);
   const [modalDiagnosticosAberto, setModalDiagnosticosAberto] = useState<boolean>(false);
   const [listaDiagnosticos, setListaDiagnosticos] = useState<any[]>([]);
@@ -973,24 +999,9 @@ export const PainelCondutorNativo: React.FC = () => {
             }
           }
 
-          // Pré-carrega veículos do tenant para contingência (Isolamento Estrito - Bloqueia busca sem tenant)
-          const tenantAlvo = motAuth.tenant_id || activeTenant?.id;
-          let todosVeics: any[] = [];
-          if (tenantAlvo) {
-            try {
-              todosVeics = await supabaseApi.getVeiculos(undefined, tenantAlvo);
-            } catch (errVeic) {
-              console.warn('[CondutorPWA] Falha não-fatal ao pré-carregar viaturas (modo offline/rede):', errVeic);
-              todosVeics = [];
-            }
-          }
-          // Jamais busca globalmente caso não encontre viaturas vinculadas ao tenant
-          setVeiculosDisponiveis(todosVeics || []);
-          obdBluetoothService.setMacsConhecidos(
-            (todosVeics || []).map((v: Veiculo) =>
-              v.obd_mac_bluetooth || v.bluetooth_mac_dispositivo || v.dispositivo?.mac_bluetooth || v.dispositivo?.identificador_hardware
-            )
-          );
+          // Pré-carrega veículos do tenant (Supabase online + fallback garantido no SQLite local veiculos_cache)
+          const tenantAlvo = motAuth.tenant_id || activeTenant?.id || getTenantAtivoConsistente();
+          const todosVeics = await carregarViaturasDoCondutor(motAuth, tenantAlvo);
 
           // ZERO-TOUCH NATIVO: Se não há sessão ativa, executa varredura de proximidade OBD2 (priorizando MAC exato)
           const btBridge = typeof window !== 'undefined' ? (window as any).NativeForegroundService : null;
@@ -1110,6 +1121,125 @@ export const PainelCondutorNativo: React.FC = () => {
         .catch(() => {});
     }
   }, []);
+
+  // 3.3b Carrega catálogo de viaturas do condutor (Supabase online -> fallback SQLite local veiculos_cache)
+  // Garante disponibilidade para todos os perfis (motorista comum ou admin) em modo online e offline
+  const carregarViaturasDoCondutor = async (
+    motAlvo?: Motorista | null,
+    tenantExplicit?: string | number
+  ): Promise<Veiculo[]> => {
+    const tid =
+      tenantExplicit ||
+      motAlvo?.tenant_id ||
+      motorista?.tenant_id ||
+      activeTenant?.id ||
+      getTenantAtivoConsistente();
+
+    setCarregandoViaturas(true);
+    try {
+      let lista: Veiculo[] = [];
+
+      if (tid) {
+        try {
+          lista = await Promise.race<Veiculo[]>([
+            supabaseApi.getVeiculos(undefined, tid),
+            new Promise<Veiculo[]>((_, reject) =>
+              setTimeout(() => reject(new Error('Timeout ao carregar viaturas do Supabase')), 7000)
+            )
+          ]);
+        } catch (errOnline) {
+          console.warn('[CondutorPWA] Falha ao carregar viaturas online (usando cache SQLite local):', errOnline);
+        }
+      }
+
+      // Fallback offline-first garantido no SQLite nativo (veiculos_cache)
+      if (!lista || lista.length === 0) {
+        try {
+          await sqliteStorage.init().catch(() => false);
+          if (sqliteStorage.isAvailable()) {
+            const cacheTenant = tid ? await sqliteStorage.obterVeiculosCache(tid) : [];
+            lista = cacheTenant.length > 0 ? cacheTenant : await sqliteStorage.obterVeiculosCache();
+          }
+        } catch (errSql) {
+          console.warn('[CondutorPWA] Aviso ao ler viaturas do SQLite local:', errSql);
+        }
+      }
+
+      const listaLimpa = Array.isArray(lista) ? lista : [];
+      if (listaLimpa.length > 0) {
+        setVeiculosDisponiveis(listaLimpa);
+        obdBluetoothService.setMacsConhecidos(
+          listaLimpa.map((v: Veiculo) =>
+            v.obd_mac_bluetooth || v.bluetooth_mac_dispositivo || v.dispositivo?.mac_bluetooth || v.dispositivo?.identificador_hardware
+          )
+        );
+        sqliteStorage.salvarVeiculosCache(listaLimpa).catch(() => {});
+      }
+      return listaLimpa;
+    } finally {
+      setCarregandoViaturas(false);
+    }
+  };
+
+  // Sempre garante que as viaturas sejam carregadas ao autenticar (inclusive após login via crachá QR ou token manual)
+  useEffect(() => {
+    if (!motorista?.id) return;
+    if (veiculosDisponiveis.length === 0) {
+      carregarViaturasDoCondutor(motorista).catch(() => {});
+    }
+  }, [motorista?.id, motorista?.tenant_id]);
+
+  // Vincula automaticamente o MAC do adaptador OBD2 conectado à viatura ativa caso ainda não esteja salvo
+  const vincularMacConectadoNaViatura = async (veiculoAlvo: Veiculo, macInformado?: string | null) => {
+    const macNorm = normalizarMacBluetooth(
+      macInformado || obdBluetoothService.getConnectedMac() || obdData.dispositivoMac
+    );
+    if (!veiculoAlvo?.id || !macNorm) return;
+
+    const macAtual = normalizarMacBluetooth(
+      veiculoAlvo.obd_mac_bluetooth ||
+        veiculoAlvo.bluetooth_mac_dispositivo ||
+        veiculoAlvo.dispositivo?.mac_bluetooth ||
+        veiculoAlvo.dispositivo?.identificador_hardware
+    );
+    if (macAtual === macNorm) return;
+
+    console.log(`[OBD2 MAC Auto-Bind] Vinculando MAC ${macNorm} à viatura ${veiculoAlvo.placa}...`);
+    await supabaseApi.vincularMacObdVeiculo(veiculoAlvo, macNorm).catch(() => false);
+
+    setVeiculoAtivo(prev =>
+      prev && String(prev.id) === String(veiculoAlvo.id)
+        ? { ...prev, obd_mac_bluetooth: macNorm, bluetooth_mac_dispositivo: macNorm }
+        : prev
+    );
+    if (veiculoAtivoRef.current && String(veiculoAtivoRef.current.id) === String(veiculoAlvo.id)) {
+      veiculoAtivoRef.current = {
+        ...veiculoAtivoRef.current,
+        obd_mac_bluetooth: macNorm,
+        bluetooth_mac_dispositivo: macNorm
+      };
+    }
+    setVeiculosDisponiveis(prev => {
+      const atualizada = prev.map(v =>
+        String(v.id) === String(veiculoAlvo.id)
+          ? { ...v, obd_mac_bluetooth: macNorm, bluetooth_mac_dispositivo: macNorm }
+          : v
+      );
+      obdBluetoothService.setMacsConhecidos(
+        atualizada.map(v => v.obd_mac_bluetooth || v.bluetooth_mac_dispositivo || v.dispositivo?.mac_bluetooth)
+      );
+      return atualizada;
+    });
+  };
+
+  // Se o OBD2 conectar durante um turno já aberto, vincula o MAC automaticamente à viatura ativa se ainda não salvo
+  useEffect(() => {
+    if (!sessaoAtiva || !veiculoAtivo) return;
+    const obdConectado = obdBluetoothService.isConnectedDevice() || Boolean(obdData.conectado);
+    const macConectado = normalizarMacBluetooth(obdData.dispositivoMac || obdBluetoothService.getConnectedMac());
+    if (!obdConectado || !macConectado) return;
+    vincularMacConectadoNaViatura(veiculoAtivo, macConectado).catch(() => {});
+  }, [sessaoAtiva?.id, veiculoAtivo?.id, obdData.conectado, obdData.dispositivoMac]);
 
   // 3.4 Mantém lista de MACs cadastrados sincronizada com o serviço OBD2 e carrega viatura automaticamente ao conectar no MAC vinculado
   useEffect(() => {
@@ -2317,8 +2447,9 @@ export const PainelCondutorNativo: React.FC = () => {
     setVeiculoAtivo(null);
   };
 
-  // Câmera Scanner QR Code exclusivo para Crachá do Motorista
-  const abrirScanner = () => {
+  // Câmera Scanner QR Code para Crachá do Motorista OU Adesivo da Viatura (?veiculo_id= / UUID / Placa)
+  const abrirScanner = (modo: 'cracha' | 'viatura' = 'cracha') => {
+    setModoScanner(modo);
     setCameraAberta(true);
     setErroScanner(null);
 
@@ -2326,6 +2457,13 @@ export const PainelCondutorNativo: React.FC = () => {
       try {
         const qrContainer = document.getElementById('qr-reader-container');
         if (!qrContainer) return;
+
+        if (html5QrCodeRef.current && html5QrCodeRef.current.isScanning) {
+          try {
+            await html5QrCodeRef.current.stop();
+            html5QrCodeRef.current.clear();
+          } catch {}
+        }
 
         const scanner = new Html5Qrcode('qr-reader-container');
         html5QrCodeRef.current = scanner;
@@ -2337,15 +2475,20 @@ export const PainelCondutorNativo: React.FC = () => {
             qrbox: { width: 260, height: 260 }
           },
           (decodedText) => {
-            handleQrCodeLido(decodedText);
+            handleQrCodeLido(decodedText, modo);
           },
           () => {}
         );
       } catch (err: any) {
         console.warn('Erro ao inicializar câmera:', err);
-        setErroScanner('Acesso à câmera negado ou não suportado no navegador.');
+        setErroScanner('Acesso à câmera negado ou indisponível. Verifique a permissão de câmera ou use a seleção manual.');
       }
     }, 250);
+  };
+
+  const abrirSelecaoManual = () => {
+    setSelecaoManualAberta(true);
+    carregarViaturasDoCondutor(motorista).catch(() => {});
   };
 
   const fecharScanner = async () => {
@@ -2359,10 +2502,111 @@ export const PainelCondutorNativo: React.FC = () => {
     setErroScanner(null);
   };
 
-  // Processamento do QR Code lido (Exclusivo para Crachá / Token do Condutor)
-  const handleQrCodeLido = async (conteudoLido: string) => {
+  // Processamento do QR Code lido (Crachá/Token do Condutor OU Adesivo de Viatura com ?veiculo_id= / UUID)
+  const handleQrCodeLido = async (conteudoLido: string, modoAtual?: 'cracha' | 'viatura') => {
     await fecharScanner();
     const textoLimpo = (conteudoLido || '').trim();
+    if (!textoLimpo) return;
+
+    const ehQrDeViatura =
+      modoAtual === 'viatura' ||
+      (Boolean(motorista) && /veiculo_id=|veicId=/i.test(textoLimpo));
+
+    if (ehQrDeViatura) {
+      try {
+        const identificador = extrairVeiculoIdQrCode(textoLimpo);
+        console.log('[PainelCondutorNativo] QR Code de viatura lido:', identificador);
+
+        if (!identificador) {
+          alert('QR Code da viatura inválido. Tente novamente ou selecione a viatura manualmente.');
+          return;
+        }
+
+        const procurarNaLista = (lista: Veiculo[]): Veiculo | undefined =>
+          lista.find(
+            v =>
+              String(v.id).toLowerCase() === identificador.toLowerCase() ||
+              String(v.placa || '').replace(/[^A-Z0-9]/gi, '').toUpperCase() ===
+                identificador.replace(/[^A-Z0-9]/gi, '').toUpperCase()
+          );
+
+        let viatEncontrada = procurarNaLista(veiculosDisponiveis);
+
+        // 1. Recarrega do Supabase + cache SQLite caso ainda não esteja em memória
+        if (!viatEncontrada) {
+          const atualizadas = await carregarViaturasDoCondutor(motorista);
+          viatEncontrada = procurarNaLista(atualizadas);
+        }
+
+        // 2. Consulta direta por ID no Supabase caso o QR contenha o UUID exato
+        if (!viatEncontrada && supabase) {
+          try {
+            const { data: vRow } = await supabase
+              .from('veiculos')
+              .select('*')
+              .eq('id', identificador)
+              .limit(1)
+              .maybeSingle();
+            if (vRow && vRow.id) {
+              viatEncontrada = {
+                id: vRow.id,
+                tenant_id: vRow.tenant_id || motorista?.tenant_id || getTenantAtivoConsistente(),
+                dispositivo_id: vRow.dispositivo_id || null,
+                motorista_id: vRow.motorista_id || vRow.motorista_padrao_id || null,
+                departamento_id: vRow.departamento_id || null,
+                placa: String(vRow.placa || '').toUpperCase(),
+                marca: vRow.marca || '',
+                modelo: vRow.modelo || '',
+                ano: Number(vRow.ano || vRow.ano_fabricacao) || 2024,
+                cor: vRow.cor || 'Branco',
+                chassi: vRow.chassi || '',
+                renavam: vRow.renavam || '',
+                tipo_combustivel: vRow.tipo_combustivel || 'Diesel S10',
+                odometro_km: Number(vRow.odometro_km || vRow.odometro_atual_km || vRow.hodometro_atual) || 0,
+                horimetro_horas: Number(vRow.horimetro_horas || vRow.horimetro_atual) || 0,
+                status_operacional: (vRow.status_operacional || 'desligado') as any,
+                ultima_latitude: Number(vRow.ultima_latitude) || 0,
+                ultima_longitude: Number(vRow.ultima_longitude) || 0,
+                ultima_velocidade: Number(vRow.ultima_velocidade) || 0,
+                ultimo_rumo: Number(vRow.ultimo_rumo) || 0,
+                ultima_ignicao: vRow.ultima_ignicao ? 1 : 0,
+                ultima_atualizacao: vRow.ultima_atualizacao || 'Agora',
+                tipo_fonte_rastreamento: (vRow.modalidade_rastreamento || vRow.tipo_fonte_rastreamento || 'obd_bluetooth') as any,
+                nome_bluetooth: vRow.bluetooth_nome_dispositivo || 'OBDII',
+                bluetooth_nome_dispositivo: vRow.bluetooth_nome_dispositivo || 'OBDII'
+              };
+              sqliteStorage.salvarVeiculoCache(viatEncontrada).catch(() => {});
+            }
+          } catch (errQrSb) {
+            console.warn('[PainelCondutorNativo] Consulta direta de viatura por QR falhou (offline):', errQrSb);
+          }
+        }
+
+        // 3. Fallback offline direto no SQLite local (veiculos_cache)
+        if (!viatEncontrada) {
+          try {
+            await sqliteStorage.init().catch(() => false);
+            if (sqliteStorage.isAvailable()) {
+              const cacheSqlite = await sqliteStorage.obterVeiculosCache();
+              viatEncontrada = procurarNaLista(cacheSqlite);
+            }
+          } catch {}
+        }
+
+        if (viatEncontrada) {
+          try { audioFeedback.tocarInicioCorrida(); } catch {}
+          await assumirViaturaOperacional(viatEncontrada);
+        } else {
+          alert(`Viatura "${identificador}" não localizada no cadastro ou cache local. Selecione na lista manual.`);
+          abrirSelecaoManual();
+        }
+      } catch (errQrViat) {
+        console.error('[PainelCondutorNativo] Erro ao processar QR Code da viatura:', errQrViat);
+        alert('Não foi possível ler a viatura pelo QR Code. Você pode selecionar manualmente.');
+        abrirSelecaoManual();
+      }
+      return;
+    }
 
     try {
       const tokenExtraido = extrairIdentificadorQrCode(textoLimpo) || extrairTokenCracha(textoLimpo);
@@ -2378,13 +2622,18 @@ export const PainelCondutorNativo: React.FC = () => {
             window.history.replaceState({}, document.title, window.location.pathname);
             setMotorista(mot);
 
-            const sessao = await supabaseApi.getSessaoAtivaMotorista(mot.id);
+            const veicsCarregados = await carregarViaturasDoCondutor(mot, mot.tenant_id);
+
+            const sessao = await supabaseApi.getSessaoAtivaMotorista(mot.id).catch(() => null);
             if (sessao && sessao.status === 'ativo') {
               setSessaoAtiva(sessao);
+              sessaoAtivaRef.current = sessao;
               setOrigemTexto(sessao.origem_nome || 'Origem Registrada');
-              const veics = await supabaseApi.getVeiculos(undefined, sessao.tenant_id);
-              const v = veics.find(ve => String(ve.id) === String(sessao.veiculo_id));
-              if (v) setVeiculoAtivo(v);
+              const v = veicsCarregados.find(ve => String(ve.id) === String(sessao.veiculo_id));
+              if (v) {
+                setVeiculoAtivo(v);
+                veiculoAtivoRef.current = v;
+              }
             }
             return;
           } else {
@@ -2484,26 +2733,32 @@ export const PainelCondutorNativo: React.FC = () => {
         velKmH = pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : 0;
         heading = pos.coords.heading || 0;
       } catch (gpsErr: any) {
-        // Se houver última coordenada conhecida no veículo, usa como contingência para não bloquear o condutor
-        if (veiculo.ultima_latitude && veiculo.ultima_longitude) {
-          console.warn('[CondutorPWA] GPS momentaneamente inacessível. Usando última coordenada registrada do veículo para não travar turno.');
-          lat = Number(veiculo.ultima_latitude);
-          lng = Number(veiculo.ultima_longitude);
-        } else {
-          console.error('[CondutorPWA] Falha ao capturar satélite GPS real:', gpsErr);
-          throw new Error('Acesso ao GPS é obrigatório para iniciar o turno. Por favor, ative a localização do dispositivo e autorize o acesso.');
-        }
+        // Usa última coordenada conhecida da viatura ou 0,0 em ambiente coberto para não bloquear a abertura do cockpit
+        console.warn('[CondutorPWA] GPS momentaneamente indisponível na abertura do turno (seguirá atualizando ao vivo):', gpsErr);
+        lat = Number(veiculo.ultima_latitude) || 0;
+        lng = Number(veiculo.ultima_longitude) || 0;
       }
 
-      // 2. Geocodificação reversa real consultando Nominatim com as coordenadas reais
-      const enderecoOrigem = await obterEnderecoReverso(lat, lng);
+      // 2. Geocodificação reversa resiliente (com timeout curto para nunca travar offline)
+      let enderecoOrigem = 'Localização em aquisição';
+      if (lat !== 0 || lng !== 0) {
+        try {
+          enderecoOrigem = await Promise.race<string>([
+            obterEnderecoReverso(lat, lng),
+            new Promise<string>((resolve) => setTimeout(() => resolve('Origem Registrada'), 3000))
+          ]);
+        } catch {
+          enderecoOrigem = 'Origem Registrada';
+        }
+      }
       setOrigemTexto(enderecoOrigem);
 
-      // 3. Regista a sessão na tabela sessoes_viatura com ID único diretamente no Supabase
+      // 3. Registra a sessão com blindagem offline-first (SQLite + Supabase)
       const sessaoId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `sess-${Date.now()}`;
+      const tenantSessao = getTenantAtivoConsistente(motorista.tenant_id || veiculo.tenant_id || activeTenant?.id);
       const novaSessao: SessaoViatura = {
         id: sessaoId,
-        tenant_id: motorista.tenant_id,
+        tenant_id: tenantSessao,
         veiculo_id: veiculo.id,
         motorista_id: motorista.id,
         iniciado_em: new Date().toISOString(),
@@ -2522,7 +2777,7 @@ export const PainelCondutorNativo: React.FC = () => {
           sessaoId: novaSessao.id,
           veiculoId: veiculo.id,
           motoristaId: motorista.id,
-          tenantId: motorista.tenant_id || veiculo.tenant_id,
+          tenantId: tenantSessao,
           hodometroInicial: veiculo.odometro_km || 0,
           deviceUuid: novaSessao.device_uuid || undefined,
           origemNome: enderecoOrigem,
@@ -2530,13 +2785,25 @@ export const PainelCondutorNativo: React.FC = () => {
           origemLng: lng
         });
       } catch (errInit) {
-        console.warn('[CondutorPWA] Falha ao iniciar sessão nativa no Supabase:', errInit);
+        console.warn('[CondutorPWA] Falha não-bloqueante ao iniciar sessão online no Supabase (seguindo via SQLite):', errInit);
       }
 
-      await supabaseApi.iniciarSessaoViatura(novaSessao);
-      await supabaseApi.assumirViatura(veiculo.id, motorista.id, motorista.nome, novaSessao.device_uuid || 'app-apk-nativo');
+      try {
+        await supabaseApi.iniciarSessaoViatura(novaSessao);
+      } catch (errSessApi) {
+        console.warn('[CondutorPWA] Falha não-bloqueante em iniciarSessaoViatura (modo offline):', errSessApi);
+      }
 
-      // 3.1 Blindagem Offline-First: Persistência local no IndexedDB (fila_sessoes) e SQLite nativo
+      try {
+        await supabaseApi.assumirViatura(veiculo.id, motorista.id, motorista.nome, novaSessao.device_uuid || 'app-apk-nativo');
+      } catch (errAssumir: any) {
+        if (errAssumir?.message && errAssumir.message.includes('já está em trânsito com')) {
+          throw errAssumir;
+        }
+        console.warn('[CondutorPWA] Falha não-bloqueante em assumirViatura online (seguindo via SQLite):', errAssumir);
+      }
+
+      // 3.1 Blindagem Offline-First: Persistência local no SQLite nativo (fila de eventos e sessões)
       await telemetriaQueue.enfileirarEventoSessao({
         tipo: 'INICIO_SESSAO',
         sessao: {
@@ -2552,16 +2819,20 @@ export const PainelCondutorNativo: React.FC = () => {
         console.warn('[CondutorPWA] Erro não-bloqueante ao enfileirar INICIO_SESSAO:', errSessQueue);
       });
 
-      // Sincronização imediata na tabela 'veiculos'
-      await supabaseApi.atualizarStatusVeiculo(veiculo.id, {
-        status_operacional: 'em_transito',
-        motorista_id: motorista.id,
-        ultima_ignicao: 1,
-        ultima_latitude: lat,
-        ultima_longitude: lng,
-        ultima_velocidade: 0,
-        ultima_atualizacao: new Date().toISOString()
-      });
+      // Sincronização imediata na tabela 'veiculos' (não-bloqueante em caso de offline)
+      try {
+        await supabaseApi.atualizarStatusVeiculo(veiculo.id, {
+          status_operacional: 'em_transito',
+          motorista_id: motorista.id,
+          ultima_ignicao: 1,
+          ultima_latitude: lat,
+          ultima_longitude: lng,
+          ultima_velocidade: 0,
+          ultima_atualizacao: new Date().toISOString()
+        });
+      } catch (errStatus) {
+        console.warn('[CondutorPWA] Falha não-bloqueante ao atualizar status online da viatura:', errStatus);
+      }
 
       const velMinimaVeiculo = veiculo.velocidade_minima_rastreio 
         || Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${veiculo.id}`) : null) 
@@ -2594,41 +2865,61 @@ export const PainelCondutorNativo: React.FC = () => {
       ultimoPontoCalculoVelRef.current = { lat, lng, time: Date.now() };
       ultimaVelocidadeRef.current = velKmH;
 
-      // Atualiza telemetria inicial da viatura
+      // Atualiza telemetria inicial da viatura (não-bloqueante offline)
       const odoInicial = Number(veiculo.odometro_km) || 0;
-      await supabaseApi.enviarTelemetriaPosicao({
-        veiculo_id: veiculo.id,
-        dispositivo_id: String(veiculo.dispositivo_id || novaSessao.device_uuid || 'app-apk-nativo'),
-        device_uuid: String(novaSessao.device_uuid || 'app-apk-nativo'),
-        tenant_id: veiculo.tenant_id || motorista.tenant_id,
-        motorista_id: motorista.id,
-        sessao_id: novaSessao.id,
-        latitude: lat,
-        longitude: lng,
-        velocidade: velKmH,
-        rumo: heading || 0,
-        ignicao: 1,
-        odometro_km: odoInicial,
-        distancia_percorrida_m: 0,
-        status_operacional: 'parado_ligado',
-        gravar_historico: true
-      });
+      try {
+        await supabaseApi.enviarTelemetriaPosicao({
+          veiculo_id: veiculo.id,
+          dispositivo_id: String(veiculo.dispositivo_id || novaSessao.device_uuid || 'app-apk-nativo'),
+          device_uuid: String(novaSessao.device_uuid || 'app-apk-nativo'),
+          tenant_id: tenantSessao,
+          motorista_id: motorista.id,
+          sessao_id: novaSessao.id,
+          latitude: lat,
+          longitude: lng,
+          velocidade: velKmH,
+          rumo: heading || 0,
+          ignicao: 1,
+          odometro_km: odoInicial,
+          distancia_percorrida_m: 0,
+          status_operacional: 'parado_ligado',
+          gravar_historico: true
+        });
+      } catch (errPosInit) {
+        console.warn('[CondutorPWA] Falha não-bloqueante no envio de posição inicial (mantido na fila SQLite):', errPosInit);
+      }
 
+      const macObdConectadoAgora = normalizarMacBluetooth(
+        obdBluetoothService.getConnectedMac() || obdData.dispositivoMac
+      );
+      const veiculoCockpit: Veiculo = {
+        ...veiculo,
+        obd_mac_bluetooth: veiculo.obd_mac_bluetooth || macObdConectadoAgora || null,
+        bluetooth_mac_dispositivo: veiculo.bluetooth_mac_dispositivo || macObdConectadoAgora || null,
+        ultima_latitude: lat,
+        ultima_longitude: lng,
+        ultima_velocidade: velKmH,
+        ultimo_rumo: heading,
+        status_operacional: velKmH >= velMinimaVeiculo ? 'em_transito' : 'parado_ligado'
+      };
+
+      // Transição imediata para o cockpit de telemetria (ESTADO B)
+      setSelecaoManualAberta(false);
       setSessaoAtiva(novaSessao);
+      sessaoAtivaRef.current = novaSessao;
       motorDesligadoCorteRef.current = false;
       setMotorDesligadoUi(false);
       inicioCorteIgnicaoRef.current = null;
       inicioRepousoRef.current = null;
       ciclosRpmZeroConsecutivosRef.current = 0;
       ciclosSemMotorIgnicaoRef.current = 0;
-      setVeiculoAtivo({
-        ...veiculo,
-        ultima_latitude: lat,
-        ultima_longitude: lng,
-        ultima_velocidade: velKmH,
-        ultimo_rumo: heading,
-        status_operacional: velKmH >= velMinimaVeiculo ? 'em_transito' : 'parado_ligado'
-      });
+      setVeiculoAtivo(veiculoCockpit);
+      veiculoAtivoRef.current = veiculoCockpit;
+
+      // Se já houver um OBD2 conectado, vincula automaticamente seu MAC a esta viatura no Supabase + SQLite
+      if (macObdConectadoAgora) {
+        vincularMacConectadoNaViatura(veiculo, macObdConectadoAgora).catch(() => {});
+      }
 
       // 4. Inicia estado de telemetria/OBD2 no gpsTrackerService sem persistência paralela em historico_posicoes
       // (a gravação TRACKING_BATCH é centralizada exclusivamente no buffer consolidado de PainelCondutorNativo)
@@ -2636,24 +2927,24 @@ export const PainelCondutorNativo: React.FC = () => {
         motoristaId: motorista.id,
         motoristaNome: motorista.nome,
         sessaoId: novaSessao.id,
-        tenantId: novaSessao.tenant_id || veiculo.tenant_id || motorista.tenant_id,
+        tenantId: tenantSessao,
         deviceUuid: novaSessao.device_uuid || 'app-apk-nativo',
         tipoFonte: veiculo.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'obd_bluetooth' : 'celular',
         nomeBluetooth: veiculo.nome_bluetooth || 'OBDII',
         velocidadeMinima: velMinimaVeiculo,
         desativarPersistenciaHistorico: true
+      }).catch((errTrack) => {
+        console.warn('[CondutorPWA] Aviso ao iniciar gpsTrackerService:', errTrack);
       });
 
       // Ativa Keep-Screen-On e TrackingForegroundService nativo imediatamente com o contexto da viatura
       await telemetriaService.ativarWakeLock({
         veiculoId: veiculo.id,
         sessaoId: novaSessao.id,
-        tenantId: veiculo.tenant_id || motorista.tenant_id
-      });
-      await solicitarWakeLock();
+        tenantId: tenantSessao
+      }).catch(() => {});
+      await solicitarWakeLock().catch(() => {});
       gerenciarNotificacaoPersistente(true, veiculo.placa);
-
-      setSelecaoManualAberta(false);
 
       // Se a viatura utilizar OBD2 Bluetooth, prioriza conexão direta pelo MAC cadastrado e depois reconexão silenciosa
       if (veiculo.tipo_fonte_rastreamento === 'obd_bluetooth') {
@@ -2677,6 +2968,11 @@ export const PainelCondutorNativo: React.FC = () => {
           if (!reconectado) {
             // Se ainda não houver autorização prévia pelo admin, tenta conexão com gesture do clique
             await obdBluetoothService.conectar();
+          }
+          // Após conectar ao OBD2, vincula automaticamente o MAC se a viatura ainda não possuía esse MAC salvo
+          const macPosConexao = obdBluetoothService.getConnectedMac();
+          if (macPosConexao) {
+            vincularMacConectadoNaViatura(veiculo, macPosConexao).catch(() => {});
           }
         } catch (err: any) {
           if (err?.name !== 'NotFoundError' && err?.name !== 'SecurityError') {
@@ -3208,7 +3504,7 @@ export const PainelCondutorNativo: React.FC = () => {
 
             {/* Botão de Leitura de Crachá */}
             <button
-              onClick={() => abrirScanner()}
+              onClick={() => abrirScanner('cracha')}
               className="w-full py-4 px-6 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-98 text-white font-black text-sm uppercase tracking-wider rounded-2xl shadow-xl shadow-emerald-950/60 transition flex items-center justify-center gap-3 cursor-pointer"
             >
               <Camera className="w-5 h-5" />
@@ -3222,7 +3518,7 @@ export const PainelCondutorNativo: React.FC = () => {
                 const form = e.currentTarget;
                 const input = form.elements.namedItem('tokenInput') as HTMLInputElement;
                 if (input && input.value.trim()) {
-                  handleQrCodeLido(input.value.trim());
+                  handleQrCodeLido(input.value.trim(), 'cracha');
                 }
               }}
               className="pt-2 border-t border-slate-800/80 flex items-center gap-2"
@@ -3512,8 +3808,8 @@ export const PainelCondutorNativo: React.FC = () => {
               <span>Escaneando adaptadores Bluetooth pareados...</span>
             </div>
 
-            {/* Botão de Contingência (Apenas opcional) */}
-            <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+            {/* Ações da Tela de Espera (visíveis para todos os condutores, sem restrição de perfil) */}
+            <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
               <button
                 type="button"
                 onClick={() => {
@@ -3548,20 +3844,30 @@ export const PainelCondutorNativo: React.FC = () => {
                     if (v) assumirViaturaOperacional(v);
                   });
                 }}
-                className="w-full py-2.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2"
+                className="w-full py-2.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer"
               >
                 <span>🔄 Tentar Reconectar Viatura Agora</span>
               </button>
 
-              {veiculosDisponiveis.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setSelecaoManualAberta(true)}
-                  className="text-[11px] text-slate-500 hover:text-slate-400 underline block mx-auto pt-1 cursor-pointer"
-                >
-                  Contingência: Selecionar veículo manualmente
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => abrirScanner('viatura')}
+                disabled={iniciandoTurno}
+                className="w-full py-2.5 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <Camera className="w-4 h-4 text-cyan-300" />
+                <span>Escanear QR Code da Viatura</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={abrirSelecaoManual}
+                disabled={iniciandoTurno}
+                className="w-full py-2 bg-slate-800/70 hover:bg-slate-800 text-slate-200 border border-slate-700/80 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Car className="w-3.5 h-3.5 text-slate-300" />
+                <span>Selecionar veículo manualmente</span>
+              </button>
             </div>
           </div>
         ) : (
@@ -3973,7 +4279,7 @@ export const PainelCondutorNativo: React.FC = () => {
                   type="button"
                   onClick={() => {
                     fecharScanner();
-                    setSelecaoManualAberta(true);
+                    abrirSelecaoManual();
                   }}
                   className="text-xs text-cyan-400 hover:underline font-semibold cursor-pointer"
                 >
@@ -4003,16 +4309,47 @@ export const PainelCondutorNativo: React.FC = () => {
                 <Car className="w-4 h-4 text-cyan-400" />
                 <h3 className="text-sm font-bold text-white">Selecionar Viatura</h3>
               </div>
-              <button
-                onClick={() => setSelecaoManualAberta(false)}
-                className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => carregarViaturasDoCondutor(motorista)}
+                  disabled={carregandoViaturas}
+                  className="p-1.5 text-slate-400 hover:text-cyan-300 rounded-lg hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                  title="Recarregar viaturas (Supabase / SQLite)"
+                >
+                  <RefreshCw className={`w-4 h-4 ${carregandoViaturas ? 'animate-spin text-cyan-400' : ''}`} />
+                </button>
+                <button
+                  onClick={() => setSelecaoManualAberta(false)}
+                  className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="p-4 overflow-y-auto space-y-2.5 flex-1">
-              {veiculosDisponiveis.map(v => {
+              {carregandoViaturas && veiculosDisponiveis.length === 0 ? (
+                <div className="py-8 text-center space-y-2 text-slate-400">
+                  <RefreshCw className="w-6 h-6 animate-spin text-cyan-400 mx-auto" />
+                  <p className="text-xs font-medium">Carregando viaturas (Supabase / SQLite)...</p>
+                </div>
+              ) : veiculosDisponiveis.length === 0 ? (
+                <div className="py-6 text-center space-y-3">
+                  <p className="text-xs text-slate-400">
+                    Nenhuma viatura encontrada no momento. Verifique a conexão ou tente recarregar o cache local.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => carregarViaturasDoCondutor(motorista)}
+                    className="px-4 py-2 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Recarregar Viaturas</span>
+                  </button>
+                </div>
+              ) : (
+                veiculosDisponiveis.map(v => {
                 const isOcupado = (v.status_operacional === 'em_transito' || v.status_operacional === 'parado_ligado') && !!v.motorista_ativo_id && String(v.motorista_ativo_id) !== String(motorista?.id);
                 const condutorNome = v.motorista_ativo_nome || 'Condutor Autorizado';
                 const orgaoNome = v.departamento?.sigla || v.departamento?.nome || 'Órgão';
@@ -4044,6 +4381,11 @@ export const PainelCondutorNativo: React.FC = () => {
                         <div className="text-xs text-slate-400">
                           {v.marca} {v.modelo}
                         </div>
+                        {v.obd_mac_bluetooth && (
+                          <div className="text-[10px] font-mono text-cyan-400 mt-0.5">
+                            OBD2 MAC: {v.obd_mac_bluetooth}
+                          </div>
+                        )}
                       </div>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-slate-300">
                         {v.tipo_fonte_rastreamento === 'obd_bluetooth' ? 'OBD2 BT' : 'GPS Mobile'}
@@ -4074,12 +4416,13 @@ export const PainelCondutorNativo: React.FC = () => {
                         className="mt-2.5 w-full py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
                       >
                         <Play className="w-3 h-3 fill-current" />
-                        <span>Assumir Viatura</span>
+                        <span>{iniciandoTurno ? 'Iniciando turno...' : 'Assumir Viatura'}</span>
                       </button>
                     )}
                   </div>
                 );
-              })}
+              })
+              )}
             </div>
 
             <div className="p-3 border-t border-slate-800 text-center">
