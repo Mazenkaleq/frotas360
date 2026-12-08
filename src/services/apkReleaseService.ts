@@ -185,6 +185,22 @@ export function normalizarUrlPublicaApk(raw: unknown, originAtual?: string): str
   }
 }
 
+/**
+ * Garante estritamente uma URL direta e completa do arquivo .apk para codificação em QR Code e links de download.
+ * Prioriza a URL informada (ex.: LAN http://192.168.x.x:porta/frotas360.apk ou asset da release),
+ * rejeitando sempre URLs raiz de repositório ou páginas HTML, com fallback garantido para APP_DEFAULT_APK_URL.
+ */
+export function obterUrlDiretaApkParaQrCode(
+  candidata: unknown,
+  originAtual?: string
+): string {
+  return (
+    normalizarUrlPublicaApk(candidata, originAtual) ||
+    normalizarUrlPublicaApk(APP_DEFAULT_APK_URL, originAtual) ||
+    APP_DEFAULT_APK_URL
+  );
+}
+
 export function extrairInfoGithubRelease(
   url: string
 ): { owner: string; repo: string; tag: string; assetName: string } | null {
@@ -594,9 +610,10 @@ export async function resolverDistribuicaoApk(
   urlLanOverride?: string
 ): Promise<ResolucaoDistribuicaoApk> {
   const manifest = await carregarManifestoApk(originAtual);
-  const urlPrincipal = manifest.apkUrl || APP_DEFAULT_APK_URL;
+  const urlPrincipal = obterUrlDiretaApkParaQrCode(manifest.apkUrl, originAtual);
+  const urlFallbackNormalizada = normalizarUrlPublicaApk(manifest.apkFallbackUrl, originAtual);
   const urlFallback =
-    manifest.apkFallbackUrl && manifest.apkFallbackUrl !== urlPrincipal ? manifest.apkFallbackUrl : '';
+    urlFallbackNormalizada && urlFallbackNormalizada !== urlPrincipal ? urlFallbackNormalizada : '';
   const urlLanSalva =
     normalizarUrlPublicaApk(urlLanOverride, originAtual) ||
     lerUrlLanConfigurada(originAtual) ||
@@ -620,16 +637,13 @@ export async function resolverDistribuicaoApk(
   let fallbackAutomatico = false;
   const lanExplicitaAgora = Boolean(normalizarUrlPublicaApk(urlLanOverride, originAtual));
 
-  // Prioriza a URL oficial ativa (apkUrl) sempre que estiver disponível;
-  // usa LAN imediatamente se o operador acabou de aplicar uma URL LAN ou se a principal não estiver disponível.
-  if (lanExplicitaAgora && resultadoLan && statusUtil(resultadoLan.status)) {
+  // Quando o operador configura uma URL LAN (http://192.168.x.x:porta/frotas360.apk), prioriza a LAN;
+  // caso contrário, codifica diretamente a URL do asset na release publicada (urlPrincipal).
+  if (urlLan && resultadoLan && (statusUtil(resultadoLan.status) || resultadoLan.status === 'bloqueado_cors')) {
     origemAtiva = 'lan';
-    fallbackAutomatico = true;
+    fallbackAutomatico = !lanExplicitaAgora;
   } else if (statusUtil(resultadoPrincipal.status)) {
     origemAtiva = 'principal';
-  } else if (resultadoLan && statusUtil(resultadoLan.status)) {
-    origemAtiva = 'lan';
-    fallbackAutomatico = true;
   } else if (resultadoFallback && statusUtil(resultadoFallback.status)) {
     origemAtiva = 'fallback';
     fallbackAutomatico = true;
@@ -638,17 +652,18 @@ export async function resolverDistribuicaoApk(
   } else if (resultadoFallback && resultadoFallback.status === 'bloqueado_cors') {
     origemAtiva = 'fallback';
     fallbackAutomatico = true;
-  } else if (resultadoLan && resultadoLan.status === 'bloqueado_cors') {
-    origemAtiva = 'lan';
-    fallbackAutomatico = true;
+  } else {
+    origemAtiva = 'principal';
   }
 
-  const urlAtiva =
+  const urlAtiva = obterUrlDiretaApkParaQrCode(
     origemAtiva === 'lan' && urlLan
       ? urlLan
       : origemAtiva === 'fallback' && urlFallback
       ? urlFallback
-      : urlPrincipal;
+      : urlPrincipal,
+    originAtual
+  );
 
   const resultadoAtivo =
     origemAtiva === 'lan' && resultadoLan

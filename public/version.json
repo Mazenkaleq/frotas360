@@ -1,10 +1,10 @@
 {
   "version": "1.3.0",
-  "build": "build-321",
+  "build": "build-322",
   "channel": "stable",
   "apkFileName": "frotas360.apk",
   "apkUrl": "https://github.com/Mazenkaleq/frotas360/releases/download/v1.3.0-build-321/frotas360.apk",
   "apkFallbackUrl": "",
-  "releaseNotes": "Blindagem completa de autenticação inicial, SQLite/Supabase, permissão de bateria e serviços nativos Android 14-16 sem crash na abertura.",
-  "updatedAt": "2026-12-08T16:45:00Z"
+  "releaseNotes": "Garante que o QR Code de download do APK codifique diretamente a URL completa do frotas360.apk (asset publicado v1.3.0-build-321 ou URL LAN configurada).",
+  "updatedAt": "2026-12-08T17:30:00Z"
 }

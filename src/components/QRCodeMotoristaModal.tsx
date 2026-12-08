@@ -36,6 +36,7 @@ import {
   lerUrlLanConfigurada,
   normalizarUrlPublicaApk,
   obterRotuloOrigemApk,
+  obterUrlDiretaApkParaQrCode,
   resolverDistribuicaoApk,
   salvarUrlLanConfigurada
 } from '../services/apkReleaseService';
@@ -109,18 +110,19 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const arquivoApkExibir = manifestAtivo?.apkFileName || APP_APK_FILENAME;
 
   const temFallbackConfigurado = Boolean(resolucao?.urlFallback);
-  const temLanConfigurada = Boolean(resolucao?.urlLan);
-  const usandoLan = origemSelecionada === 'lan' && temLanConfigurada;
+  const urlLanAtiva = resolucao?.urlLan || lerUrlLanConfigurada(origin);
+  const temLanConfigurada = Boolean(urlLanAtiva);
+  const usandoLan = (origemSelecionada === 'lan' || (!resolucao && temLanConfigurada)) && temLanConfigurada;
   const usandoFallback = origemSelecionada === 'fallback' && temFallbackConfigurado;
 
   const urlSelecionadaBruta = usandoLan
-    ? resolucao?.urlLan || APP_DEFAULT_APK_URL
+    ? urlLanAtiva
     : usandoFallback
     ? resolucao?.urlFallback || APP_DEFAULT_APK_URL
     : resolucao?.urlPrincipal || APP_DEFAULT_APK_URL;
 
-  // Garante estritamente URL HTTP(S) válida no QR Code (inclui LAN http://192.168.x.x:porta/..., nunca file://)
-  const urlAtual = normalizarUrlPublicaApk(urlSelecionadaBruta, origin) || APP_DEFAULT_APK_URL;
+  // Garante estritamente a URL direta completa do arquivo frotas360.apk (asset da release ou LAN configurada; nunca raiz do repositório)
+  const urlAtual = obterUrlDiretaApkParaQrCode(urlSelecionadaBruta, origin);
 
   const resultadoSelecionado = usandoLan
     ? resolucao?.resultadoLan || resolucao?.resultadoAtivo || null
@@ -138,34 +140,45 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   );
 
   useEffect(() => {
-    if (isOpen && motorista) {
-      QRCode.toDataURL(urlAtual, {
+    if (!isOpen || !motorista) return;
+    let ativo = true;
+
+    const urlQrApk = obterUrlDiretaApkParaQrCode(urlAtual, origin);
+    QRCode.toDataURL(urlQrApk, {
+      width: 320,
+      margin: 3,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: '#000000',
+        light: '#ffffff'
+      }
+    })
+      .then(url => {
+        if (ativo) setQrCodeDataUrl(url);
+      })
+      .catch(err => console.error('Erro ao gerar QR Code de download do APK:', err));
+
+    if (urlCrachaAcesso) {
+      QRCode.toDataURL(urlCrachaAcesso, {
         width: 280,
         margin: 2,
         color: {
-          dark: '#042f2e',
+          dark: '#0f172a',
           light: '#ffffff'
         }
       })
-        .then(url => setQrCodeDataUrl(url))
-        .catch(err => console.error('Erro ao gerar QR Code de download do APK:', err));
-
-      if (urlCrachaAcesso) {
-        QRCode.toDataURL(urlCrachaAcesso, {
-          width: 280,
-          margin: 2,
-          color: {
-            dark: '#0f172a',
-            light: '#ffffff'
-          }
+        .then(url => {
+          if (ativo) setQrCodeCrachaDataUrl(url);
         })
-          .then(url => setQrCodeCrachaDataUrl(url))
-          .catch(err => console.error('Erro ao gerar QR Code do crachá:', err));
-      } else {
-        setQrCodeCrachaDataUrl('');
-      }
+        .catch(err => console.error('Erro ao gerar QR Code do crachá:', err));
+    } else {
+      setQrCodeCrachaDataUrl('');
     }
-  }, [isOpen, motorista, token, urlAtual, urlCrachaAcesso]);
+
+    return () => {
+      ativo = false;
+    };
+  }, [isOpen, motorista, token, urlAtual, urlCrachaAcesso, origin]);
 
   if (!isOpen || !motorista) return null;
 

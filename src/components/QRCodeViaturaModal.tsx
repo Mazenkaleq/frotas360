@@ -20,8 +20,9 @@ import { useStore } from '../store/useStore';
 import { APP_APK_FILENAME, APP_DEFAULT_APK_URL } from '../version';
 import {
   StatusDisponibilidadeApk,
-  normalizarUrlPublicaApk,
+  lerUrlLanConfigurada,
   obterRotuloOrigemApk,
+  obterUrlDiretaApkParaQrCode,
   resolverDistribuicaoApk
 } from '../services/apkReleaseService';
 
@@ -53,16 +54,20 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
   const atualizarApkUrl = () => {
     setVerificandoApk(true);
     setApkStatus('verificando');
+    const urlLanInicial = lerUrlLanConfigurada(originAtual);
+    if (urlLanInicial) {
+      setApkUrlAtiva(obterUrlDiretaApkParaQrCode(urlLanInicial, originAtual));
+    }
     resolverDistribuicaoApk(originAtual)
       .then(res => {
-        const urlSegura = normalizarUrlPublicaApk(res.urlAtiva, originAtual) || APP_DEFAULT_APK_URL;
+        const urlSegura = obterUrlDiretaApkParaQrCode(res.urlAtiva, originAtual);
         setApkUrlAtiva(urlSegura);
         setApkFileName(res.manifest.apkFileName || APP_APK_FILENAME);
         setApkOrigemLabel(obterRotuloOrigemApk(urlSegura, res.origemAtiva));
         setApkStatus(res.resultadoAtivo.status);
       })
       .catch(() => {
-        setApkUrlAtiva(APP_DEFAULT_APK_URL);
+        setApkUrlAtiva(obterUrlDiretaApkParaQrCode(urlLanInicial || APP_DEFAULT_APK_URL, originAtual));
         setApkStatus('indisponivel');
       })
       .finally(() => setVerificandoApk(false));
