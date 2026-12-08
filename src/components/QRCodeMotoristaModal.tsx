@@ -16,7 +16,8 @@ import {
   RefreshCw,
   CheckCircle2,
   ExternalLink,
-  ArrowLeftRight
+  ArrowLeftRight,
+  Wifi
 } from 'lucide-react';
 import { Motorista } from '../types';
 import { useStore } from '../store/useStore';
@@ -33,9 +34,12 @@ import {
   OrigemApk,
   ResolucaoDistribuicaoApk,
   StatusDisponibilidadeApk,
+  isUrlRedeLocalLan,
+  lerUrlLanConfigurada,
   normalizarUrlPublicaApk,
   obterRotuloOrigemApk,
-  resolverDistribuicaoApk
+  resolverDistribuicaoApk,
+  salvarUrlLanConfigurada
 } from '../services/apkReleaseService';
 
 interface QRCodeMotoristaModalProps {
@@ -61,6 +65,8 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const [verificando, setVerificando] = useState<boolean>(false);
   const [resolucao, setResolucao] = useState<ResolucaoDistribuicaoApk | null>(null);
   const [origemSelecionada, setOrigemSelecionada] = useState<OrigemApk>('principal');
+  const [inputUrlLan, setInputUrlLan] = useState<string>('');
+  const [erroUrlLan, setErroUrlLan] = useState<string>('');
 
   const activeTenant = tenantAtivo || tenantAtual;
   const token =
@@ -75,11 +81,11 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const urlCrachaAcesso = token ? `${origin}/condutor?token=${encodeURIComponent(token)}` : '';
   const depto = departamentos.find(d => String(d.id) === String(motorista?.departamento_id));
 
-  const executarVerificacao = useCallback(async () => {
+  const executarVerificacao = useCallback(async (urlLanOverride?: string) => {
     setVerificando(true);
     setAvisoCliqueIndisponivel(false);
     try {
-      const res = await resolverDistribuicaoApk(origin);
+      const res = await resolverDistribuicaoApk(origin, urlLanOverride);
       setResolucao(res);
       setOrigemSelecionada(res.origemAtiva);
     } finally {
@@ -89,8 +95,10 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    setInputUrlLan(lerUrlLanConfigurada(origin));
+    setErroUrlLan('');
     executarVerificacao();
-  }, [isOpen, executarVerificacao]);
+  }, [isOpen, origin, executarVerificacao]);
 
   const manifestAtivo = resolucao?.manifest;
   const appNomeExibir = manifestAtivo?.appName || APP_NAME;
@@ -100,16 +108,23 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
   const tagReleaseExibir = resolucao?.tagRelease || `v${versaoExibir}-${buildExibir}`;
 
   const temFallbackConfigurado = Boolean(resolucao?.urlFallback);
+  const temLanConfigurada = Boolean(resolucao?.urlLan);
+  const usandoLan = origemSelecionada === 'lan' && temLanConfigurada;
   const usandoFallback = origemSelecionada === 'fallback' && temFallbackConfigurado;
 
-  const urlSelecionadaBruta = usandoFallback
+  const urlSelecionadaBruta = usandoLan
+    ? resolucao?.urlLan || APP_DEFAULT_APK_URL
+    : usandoFallback
     ? resolucao?.urlFallback || APP_DEFAULT_APK_URL
     : resolucao?.urlPrincipal || APP_DEFAULT_APK_URL;
 
-  // Garante estritamente URL pública HTTP(S) no QR Code (nunca file:// ou caminhos locais)
+  // Garante estritamente URL HTTP(S) válida no QR Code (inclui LAN http://192.168.x.x:porta/..., nunca file://)
   const urlAtual = normalizarUrlPublicaApk(urlSelecionadaBruta, origin) || APP_DEFAULT_APK_URL;
+  const ehUrlLanAtiva = isUrlRedeLocalLan(urlAtual);
 
-  const resultadoSelecionado = usandoFallback
+  const resultadoSelecionado = usandoLan
+    ? resolucao?.resultadoLan || resolucao?.resultadoAtivo || null
+    : usandoFallback
     ? resolucao?.resultadoFallback || resolucao?.resultadoAtivo || null
     : resolucao?.resultadoPrincipal || resolucao?.resultadoAtivo || null;
 
@@ -117,7 +132,10 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
     ? 'verificando'
     : resultadoSelecionado?.status || 'verificando';
 
-  const origemLabel = obterRotuloOrigemApk(urlAtual, usandoFallback ? 'fallback' : 'principal');
+  const origemLabel = obterRotuloOrigemApk(
+    urlAtual,
+    usandoLan ? 'lan' : usandoFallback ? 'fallback' : 'principal'
+  );
 
   useEffect(() => {
     if (isOpen && motorista) {
@@ -182,10 +200,46 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
     }
   };
 
+  const origensDisponiveis: OrigemApk[] = [
+    ...(temLanConfigurada ? (['lan'] as OrigemApk[]) : []),
+    'principal',
+    ...(temFallbackConfigurado ? (['fallback'] as OrigemApk[]) : [])
+  ];
+
   const handleAlternarOrigem = () => {
-    if (!temFallbackConfigurado) return;
+    if (origensDisponiveis.length < 2) return;
     setAvisoCliqueIndisponivel(false);
-    setOrigemSelecionada(prev => (prev === 'principal' ? 'fallback' : 'principal'));
+    setOrigemSelecionada(prev => {
+      const idx = origensDisponiveis.indexOf(prev);
+      const prox = origensDisponiveis[(idx + 1) % origensDisponiveis.length];
+      return prox || 'principal';
+    });
+  };
+
+  const handleAplicarUrlLan = async () => {
+    const raw = inputUrlLan.trim();
+    if (!raw) {
+      salvarUrlLanConfigurada('', origin);
+      setErroUrlLan('');
+      await executarVerificacao('');
+      return;
+    }
+    const validada = normalizarUrlPublicaApk(raw, origin);
+    if (!validada) {
+      setErroUrlLan('Informe uma URL HTTP/HTTPS válida (ex.: http://192.168.1.10:8080/frotas360.apk).');
+      return;
+    }
+    setErroUrlLan('');
+    salvarUrlLanConfigurada(validada, origin);
+    setInputUrlLan(validada);
+    await executarVerificacao(validada);
+  };
+
+  const handleLimparUrlLan = async () => {
+    setInputUrlLan('');
+    setErroUrlLan('');
+    salvarUrlLanConfigurada('', origin);
+    await executarVerificacao('');
   };
 
   const handleCliqueDownloadApk = (e: React.MouseEvent<HTMLAnchorElement>) => {
@@ -216,6 +270,14 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
           <CheckCircle2 className="w-3 h-3 text-emerald-400" />
           <span>Disponível • {origemLabel}</span>
+        </span>
+      );
+    }
+    if (statusRelease === 'rede_local') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">
+          <Wifi className="w-3 h-3 text-cyan-400" />
+          <span>Wi-Fi Local (LAN) • Pronto no QR Code</span>
         </span>
       );
     }
@@ -283,20 +345,24 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             <Cpu className="w-4 h-4 text-teal-400 shrink-0" />
             {renderBadgeStatus()}
-            {temFallbackConfigurado && (
+            {origensDisponiveis.length > 1 && (
               <button
                 type="button"
                 onClick={handleAlternarOrigem}
                 disabled={verificando}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition disabled:opacity-50"
-                title={
-                  usandoFallback
-                    ? 'Alternar para a URL principal da release'
-                    : 'Alternar para o link alternativo (apkFallbackUrl)'
-                }
+                title="Alternar origem do link do APK (Release Oficial / Fallback / Wi-Fi LAN)"
               >
                 <ArrowLeftRight className="w-3 h-3 text-teal-400" />
-                <span>{usandoFallback ? 'Usar Release Oficial' : 'Usar Link Fallback'}</span>
+                <span>
+                  {usandoLan
+                    ? 'Usar Release Oficial'
+                    : usandoFallback
+                    ? temLanConfigurada
+                      ? 'Usar Wi-Fi LAN'
+                      : 'Usar Release Oficial'
+                    : 'Usar Link Fallback'}
+                </span>
               </button>
             )}
           </div>
@@ -304,7 +370,7 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={executarVerificacao}
+              onClick={() => executarVerificacao()}
               disabled={verificando}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-[11px] font-semibold transition disabled:opacity-60"
               title="Reverificar disponibilidade da release e do fallback agora"
@@ -342,8 +408,24 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
 
         {/* Conteúdo rolável */}
         <div className="p-6 overflow-y-auto space-y-4 print:p-0">
+          {/* Aviso de URL Local na Rede Wi-Fi (LAN) ativa (print:hidden) */}
+          {ehUrlLanAtiva && statusRelease !== 'indisponivel' && (
+            <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 text-xs flex items-start gap-2 print:hidden">
+              <Wifi className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5 leading-relaxed">
+                <p className="font-bold text-cyan-300">
+                  Modo Wi-Fi Local (LAN) ativo no QR Code
+                </p>
+                <p className="text-[11px] text-cyan-100/90">
+                  {resultadoSelecionado?.motivo ||
+                    'Conecte o celular à mesma rede Wi-Fi do servidor local e escaneie o QR Code 1 para baixar o APK sem consumir dados móveis.'}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Aviso de Fallback Automático Transparente (print:hidden) */}
-          {resolucao?.fallbackAutomatico && usandoFallback && statusRelease === 'disponivel' && (
+          {resolucao?.fallbackAutomatico && usandoFallback && !ehUrlLanAtiva && statusRelease === 'disponivel' && (
             <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs flex items-start gap-2 print:hidden">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               <div className="space-y-0.5 leading-relaxed">
@@ -599,6 +681,49 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
               >
                 <ExternalLink className="w-4 h-4" />
               </a>
+            </div>
+
+            {/* Configuração rápida opcional de URL local na rede Wi-Fi (LAN) sem precisar alterar o deploy */}
+            <div className="pt-2 border-t border-slate-700/60 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-medium text-slate-400 flex items-center gap-1">
+                  <Wifi className="w-3 h-3 text-cyan-400" />
+                  URL alternativa no Wi-Fi local (LAN) — opcional:
+                </span>
+                {temLanConfigurada && (
+                  <button
+                    type="button"
+                    onClick={handleLimparUrlLan}
+                    className="text-[10px] text-slate-400 hover:text-rose-300 underline transition"
+                  >
+                    Remover LAN
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="url"
+                  value={inputUrlLan}
+                  onChange={e => {
+                    setInputUrlLan(e.target.value);
+                    if (erroUrlLan) setErroUrlLan('');
+                  }}
+                  placeholder={`http://192.168.1.10:8080/${arquivoApkExibir}`}
+                  className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 placeholder-slate-500 font-mono focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleAplicarUrlLan}
+                  disabled={verificando}
+                  className="px-3 py-1.5 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 rounded-lg text-[11px] font-semibold transition shrink-0 disabled:opacity-50"
+                  title="Aplicar URL HTTP/HTTPS local no QR Code 1"
+                >
+                  Aplicar LAN
+                </button>
+              </div>
+              {erroUrlLan && (
+                <p className="text-[10px] text-rose-300">{erroUrlLan}</p>
+              )}
             </div>
           </div>
         </div>

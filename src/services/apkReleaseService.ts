@@ -19,7 +19,7 @@ export interface ApkReleaseManifest {
   updatedAt?: string;
 }
 
-export type StatusDisponibilidadeApk = 'verificando' | 'disponivel' | 'indisponivel' | 'bloqueado_cors';
+export type StatusDisponibilidadeApk = 'verificando' | 'disponivel' | 'rede_local' | 'indisponivel' | 'bloqueado_cors';
 
 export type CodigoErroApk =
   | '404'
@@ -29,6 +29,7 @@ export type CodigoErroApk =
   | 'HTTP_ERROR'
   | 'REDE'
   | 'CORS'
+  | 'MIXED_CONTENT_LAN'
   | 'URL_INVALIDA';
 
 export interface ResultadoVerificacaoApk {
@@ -40,24 +41,81 @@ export interface ResultadoVerificacaoApk {
   verificadoEm: string;
 }
 
-export type OrigemApk = 'principal' | 'fallback';
+export type OrigemApk = 'principal' | 'fallback' | 'lan';
+
+export const STORAGE_KEY_APK_LAN_URL = 'frotas360_apk_lan_url';
 
 export interface ResolucaoDistribuicaoApk {
   manifest: ApkReleaseManifest;
   tagRelease: string;
   urlPrincipal: string;
   urlFallback: string;
+  urlLan: string;
   urlAtiva: string;
   origemAtiva: OrigemApk;
   fallbackAutomatico: boolean;
   resultadoPrincipal: ResultadoVerificacaoApk;
   resultadoFallback: ResultadoVerificacaoApk | null;
+  resultadoLan: ResultadoVerificacaoApk | null;
   resultadoAtivo: ResultadoVerificacaoApk;
 }
 
 export const CAMINHO_APK_LOCAL_ANDROID = 'android\\app\\build\\outputs\\apk\\debug\\app-debug.apk';
 
-const PLACEHOLDER_PATTERN = /SEU-PROJETO|YOUR-PROJECT|EXAMPLE\.COM|<[^>]+>/i;
+const PLACEHOLDER_PATTERN = /SEU-PROJETO|YOUR-PROJECT|EXAMPLE\.COM|<[^>]+>|192\.168\.x\.x/i;
+
+/**
+ * Identifica se a URL aponta para um endereço de rede local (Wi-Fi LAN / RFC1918 / localhost / mDNS .local).
+ */
+export function isUrlRedeLocalLan(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.lan')
+    ) {
+      return true;
+    }
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    const m172 = host.match(/^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+    if (m172) {
+      const segundoOcteto = Number(m172[1]);
+      if (segundoOcteto >= 16 && segundoOcteto <= 31) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function lerUrlLanConfigurada(originAtual?: string): string {
+  if (typeof window === 'undefined' || !window.localStorage) return '';
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY_APK_LAN_URL);
+    return normalizarUrlPublicaApk(raw, originAtual);
+  } catch {
+    return '';
+  }
+}
+
+export function salvarUrlLanConfigurada(raw: string, originAtual?: string): string {
+  const normalizada = normalizarUrlPublicaApk(raw, originAtual);
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      if (normalizada) {
+        window.localStorage.setItem(STORAGE_KEY_APK_LAN_URL, normalizada);
+      } else {
+        window.localStorage.removeItem(STORAGE_KEY_APK_LAN_URL);
+      }
+    } catch {}
+  }
+  return normalizada;
+}
 
 /**
  * Valida e normaliza uma URL pública de download do APK.
@@ -118,7 +176,11 @@ export function extrairInfoGithubRelease(
 }
 
 export function obterRotuloOrigemApk(url: string, origem: OrigemApk): string {
-  if (!url) return origem === 'fallback' ? 'Link Fallback' : 'Release Oficial';
+  if (!url) {
+    if (origem === 'lan') return 'Wi-Fi Local (LAN)';
+    return origem === 'fallback' ? 'Link Fallback' : 'Release Oficial';
+  }
+  if (isUrlRedeLocalLan(url) || origem === 'lan') return 'Wi-Fi Local (LAN)';
   if (/github\.com/i.test(url)) return 'GitHub Releases';
   if (/supabase\.co/i.test(url)) return 'Supabase Storage';
   if (/r2\.dev|cloudflare/i.test(url)) return 'Cloudflare R2';
@@ -198,7 +260,25 @@ export async function verificarDisponibilidadeUrlApk(url: string): Promise<Resul
     };
   }
 
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  const ehLan = isUrlRedeLocalLan(urlValida);
+  const paginaEhHttps =
+    typeof window !== 'undefined' && window.location?.protocol === 'https:';
+  const urlEhHttp = urlValida.toLowerCase().startsWith('http://');
+
+  // Em painel HTTPS (ex.: Vercel) apontando para servidor HTTP local na LAN (http://192.168.x.x:porta/...),
+  // o navegador bloqueia fetch() por Mixed Content/Private Network Access, mas o QR Code funciona
+  // perfeitamente no celular conectado ao mesmo Wi-Fi. Não gerar falso bloqueio!
+  if (ehLan && paginaEhHttps && urlEhHttp) {
+    return {
+      url: urlValida,
+      status: 'rede_local',
+      codigoErro: 'MIXED_CONTENT_LAN',
+      motivo: 'URL da rede local (Wi-Fi LAN) pronta no QR Code. Escaneie no celular conectado ao mesmo Wi-Fi.',
+      verificadoEm
+    };
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false && !ehLan) {
     return {
       url: urlValida,
       status: 'indisponivel',
@@ -386,6 +466,15 @@ export async function verificarDisponibilidadeUrlApk(url: string): Promise<Resul
       verificadoEm
     };
   } catch {
+    if (ehLan) {
+      return {
+        url: urlValida,
+        status: 'rede_local',
+        codigoErro: 'CORS',
+        motivo: 'Servidor local (Wi-Fi LAN) sem cabeçalho CORS para pré-checagem, mas o link direto e o QR Code funcionam no celular na mesma rede Wi-Fi.',
+        verificadoEm
+      };
+    }
     return {
       url: urlValida,
       status: 'bloqueado_cors',
@@ -451,26 +540,43 @@ export async function carregarManifestoApk(originAtual?: string): Promise<ApkRel
  * valida a URL principal e o fallback em paralelo e escolhe de forma transparente
  * a melhor origem disponível para o QR Code e download direto.
  */
-export async function resolverDistribuicaoApk(originAtual?: string): Promise<ResolucaoDistribuicaoApk> {
+export async function resolverDistribuicaoApk(
+  originAtual?: string,
+  urlLanOverride?: string
+): Promise<ResolucaoDistribuicaoApk> {
   const manifest = await carregarManifestoApk(originAtual);
   const urlPrincipal = manifest.apkUrl || APP_DEFAULT_APK_URL;
   const urlFallback =
     manifest.apkFallbackUrl && manifest.apkFallbackUrl !== urlPrincipal ? manifest.apkFallbackUrl : '';
+  const urlLanSalva =
+    normalizarUrlPublicaApk(urlLanOverride, originAtual) ||
+    lerUrlLanConfigurada(originAtual) ||
+    normalizarUrlPublicaApk((import.meta as any)?.env?.VITE_APK_LAN_URL, originAtual);
+  const urlLan =
+    urlLanSalva && urlLanSalva !== urlPrincipal && urlLanSalva !== urlFallback ? urlLanSalva : '';
 
   const ghInfo = extrairInfoGithubRelease(urlPrincipal);
   const tagRelease = ghInfo?.tag || `v${manifest.version}-${manifest.build}`;
 
-  const [resultadoPrincipal, resultadoFallback] = await Promise.all([
+  const [resultadoPrincipal, resultadoFallback, resultadoLan] = await Promise.all([
     verificarDisponibilidadeUrlApk(urlPrincipal),
-    urlFallback ? verificarDisponibilidadeUrlApk(urlFallback) : Promise.resolve(null)
+    urlFallback ? verificarDisponibilidadeUrlApk(urlFallback) : Promise.resolve(null),
+    urlLan ? verificarDisponibilidadeUrlApk(urlLan) : Promise.resolve(null)
   ]);
+
+  const statusUtil = (st?: StatusDisponibilidadeApk) =>
+    st === 'disponivel' || st === 'rede_local';
 
   let origemAtiva: OrigemApk = 'principal';
   let fallbackAutomatico = false;
 
-  if (resultadoPrincipal.status === 'disponivel') {
+  // Se o operador configurou explicitamente uma URL local LAN válida na sessão, prioriza para uso imediato no Wi-Fi
+  if (resultadoLan && statusUtil(resultadoLan.status)) {
+    origemAtiva = 'lan';
+    fallbackAutomatico = true;
+  } else if (statusUtil(resultadoPrincipal.status)) {
     origemAtiva = 'principal';
-  } else if (resultadoFallback && resultadoFallback.status === 'disponivel') {
+  } else if (resultadoFallback && statusUtil(resultadoFallback.status)) {
     origemAtiva = 'fallback';
     fallbackAutomatico = true;
   } else if (resultadoPrincipal.status === 'bloqueado_cors') {
@@ -478,22 +584,37 @@ export async function resolverDistribuicaoApk(originAtual?: string): Promise<Res
   } else if (resultadoFallback && resultadoFallback.status === 'bloqueado_cors') {
     origemAtiva = 'fallback';
     fallbackAutomatico = true;
+  } else if (resultadoLan && resultadoLan.status === 'bloqueado_cors') {
+    origemAtiva = 'lan';
+    fallbackAutomatico = true;
   }
 
-  const urlAtiva = origemAtiva === 'fallback' && urlFallback ? urlFallback : urlPrincipal;
+  const urlAtiva =
+    origemAtiva === 'lan' && urlLan
+      ? urlLan
+      : origemAtiva === 'fallback' && urlFallback
+      ? urlFallback
+      : urlPrincipal;
+
   const resultadoAtivo =
-    origemAtiva === 'fallback' && resultadoFallback ? resultadoFallback : resultadoPrincipal;
+    origemAtiva === 'lan' && resultadoLan
+      ? resultadoLan
+      : origemAtiva === 'fallback' && resultadoFallback
+      ? resultadoFallback
+      : resultadoPrincipal;
 
   return {
     manifest,
     tagRelease,
     urlPrincipal,
     urlFallback,
+    urlLan,
     urlAtiva,
     origemAtiva,
     fallbackAutomatico,
     resultadoPrincipal,
     resultadoFallback,
+    resultadoLan,
     resultadoAtivo
   };
 }

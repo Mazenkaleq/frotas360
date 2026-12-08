@@ -12,12 +12,17 @@ import {
   Radio, 
   Fuel,
   Maximize2,
-  ExternalLink
+  ExternalLink,
+  RefreshCw
 } from 'lucide-react';
 import { Veiculo } from '../types';
 import { useStore } from '../store/useStore';
 import { APP_APK_FILENAME, APP_DEFAULT_APK_URL } from '../version';
-import { resolverDistribuicaoApk } from '../services/apkReleaseService';
+import {
+  normalizarUrlPublicaApk,
+  obterRotuloOrigemApk,
+  resolverDistribuicaoApk
+} from '../services/apkReleaseService';
 
 interface QRCodeViaturaModalProps {
   isOpen: boolean;
@@ -35,18 +40,30 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
   const [copiado, setCopiado] = useState(false);
   const [apkUrlAtiva, setApkUrlAtiva] = useState<string>(APP_DEFAULT_APK_URL);
   const [apkFileName, setApkFileName] = useState<string>(APP_APK_FILENAME);
+  const [apkOrigemLabel, setApkOrigemLabel] = useState<string>('Bluetooth Serial');
+  const [verificandoApk, setVerificandoApk] = useState(false);
+
+  const originAtual =
+    typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)
+      ? window.location.origin
+      : 'https://frotas360.vercel.app';
+
+  const atualizarApkUrl = () => {
+    setVerificandoApk(true);
+    resolverDistribuicaoApk(originAtual)
+      .then(res => {
+        const urlSegura = normalizarUrlPublicaApk(res.urlAtiva, originAtual) || APP_DEFAULT_APK_URL;
+        setApkUrlAtiva(urlSegura);
+        setApkFileName(res.manifest.apkFileName || APP_APK_FILENAME);
+        setApkOrigemLabel(obterRotuloOrigemApk(urlSegura, res.origemAtiva));
+      })
+      .catch(() => {})
+      .finally(() => setVerificandoApk(false));
+  };
 
   useEffect(() => {
     if (!isOpen) return;
-    let ativo = true;
-    resolverDistribuicaoApk().then(res => {
-      if (!ativo) return;
-      setApkUrlAtiva(res.urlAtiva || APP_DEFAULT_APK_URL);
-      setApkFileName(res.manifest.apkFileName || APP_APK_FILENAME);
-    }).catch(() => {});
-    return () => {
-      ativo = false;
-    };
+    atualizarApkUrl();
   }, [isOpen]);
 
   const activeTenant = tenantAtivo || tenantAtual;
@@ -255,17 +272,28 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
         </div>
 
         {/* Rodapé com Ações (print:hidden) */}
-        <div className="flex items-center justify-between px-6 py-4 border-t border-slate-800 bg-slate-950/60 print:hidden">
-          <a
-            href={apkUrlAtiva}
-            target="_blank"
-            rel="noopener noreferrer"
-            download={apkFileName}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border border-teal-500/30 font-bold transition shadow-sm"
-            title="Baixar APK Android para conexão com scanner Bluetooth Serial SPP"
-          >
-            <span>🤖 Baixar APK Android (Bluetooth Serial)</span>
-          </a>
+        <div className="flex items-center justify-between px-6 py-4 border-t border-slate-800 bg-slate-950/60 print:hidden gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5">
+            <a
+              href={apkUrlAtiva}
+              target="_blank"
+              rel="noopener noreferrer"
+              download={apkFileName}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border border-teal-500/30 font-bold transition shadow-sm"
+              title={`Baixar ${apkFileName} (${apkOrigemLabel})`}
+            >
+              <span>🤖 Baixar {apkFileName} ({apkOrigemLabel})</span>
+            </a>
+            <button
+              type="button"
+              onClick={atualizarApkUrl}
+              disabled={verificandoApk}
+              className="p-2 rounded-xl text-xs bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700 transition disabled:opacity-50"
+              title="Reverificar disponibilidade do APK"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-teal-400 ${verificandoApk ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
 
           <div className="flex items-center gap-2.5">
             <button

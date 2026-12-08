@@ -1,10 +1,10 @@
 {
   "version": "1.3.0",
-  "build": "build-314",
+  "build": "build-315",
   "channel": "stable",
   "apkFileName": "frotas360.apk",
-  "apkUrl": "https://github.com/Mazenkaleq/frotas360/releases/download/v1.3.0-build-314/frotas360.apk",
+  "apkUrl": "https://github.com/Mazenkaleq/frotas360/releases/download/v1.3.0-build-315/frotas360.apk",
   "apkFallbackUrl": "https://uyxiudoatazmtxatuitg.supabase.co/storage/v1/object/public/releases-apk/frotas360.apk",
-  "releaseNotes": "Automação de publicação de release e upload do frotas360.apk no GitHub Releases via npm run release:apk.",
-  "updatedAt": "2026-12-07T20:46:00Z"
+  "releaseNotes": "Suporte nativo a URLs HTTP/HTTPS locais na rede Wi-Fi (LAN) no QR Code de instalação do APK sem falsos bloqueios.",
+  "updatedAt": "2026-12-08T11:20:00Z"
 }
