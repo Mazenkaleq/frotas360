@@ -790,16 +790,16 @@ export const PainelCondutorNativo: React.FC = () => {
       }
     });
 
-    // Inicialização da autoconexão por proximidade e loop autônomo com intervalo de 8 segundos
-    obdBluetoothService.iniciarRetryLoopAutonomo();
-
+    // Retry loop OBD2 iniciado de forma segura após o carregamento inicial (guardado por permissão Bluetooth)
     return () => {
       unsubGps();
       unsubObd();
-      // Não interrompe o retry loop durante corrida ativa caso ocorra troca de aba ou ciclo efêmero de UI
-      if (!localStorage.getItem('frotas360_sessao_ativa')) {
-        obdBluetoothService.pararRetryLoopAutonomo();
-      }
+      try {
+        // Não interrompe o retry loop durante corrida ativa caso ocorra troca de aba ou ciclo efêmero de UI
+        if (typeof localStorage === 'undefined' || !localStorage.getItem('frotas360_sessao_ativa')) {
+          obdBluetoothService.pararRetryLoopAutonomo();
+        }
+      } catch {}
     };
   }, []);
 
@@ -810,50 +810,90 @@ export const PainelCondutorNativo: React.FC = () => {
         setCarregandoAuth(true);
         setErroAuth(null);
 
-        const params = new URLSearchParams(window.location.search);
+        // Garante inicialização segura do SQLite nativo antes de qualquer consulta offline
+        try {
+          await sqliteStorage.init();
+        } catch (sqlBootErr) {
+          console.warn('[CondutorPWA] Aviso ao aquecer SQLite no boot:', sqlBootErr);
+        }
+
+        const params = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
         const urlToken = params.get('token');
         const urlVeiculoId = params.get('veiculo_id') || params.get('veicId');
 
         if (urlVeiculoId) {
-          sessionStorage.setItem('frotas360_pending_veiculo_id', urlVeiculoId);
+          try {
+            sessionStorage.setItem('frotas360_pending_veiculo_id', urlVeiculoId);
+          } catch {}
         }
 
         let motAuth: Motorista | null = null;
+        let cachedMotAuth: Motorista | null = null;
+        try {
+          const storedRaw = localStorage.getItem(CONDUTOR_AUTH_KEY) || localStorage.getItem('frotas360_driver_session');
+          if (storedRaw) {
+            cachedMotAuth = JSON.parse(storedRaw);
+          }
+        } catch {}
 
         // Recupera token da URL ou do storage
-        const tokenAtivo = urlToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_condutor_token') : null);
+        let tokenAtivo: string | null = urlToken;
+        if (!tokenAtivo) {
+          try {
+            tokenAtivo = typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_condutor_token') : null;
+          } catch {
+            tokenAtivo = null;
+          }
+        }
 
         if (tokenAtivo) {
           // Salva no storage persistente do APK/PWA
           try {
             localStorage.setItem('frotas360_condutor_token', tokenAtivo);
-          } catch (e) {}
+          } catch {}
 
-          // Consulta direta ao Supabase
-          motAuth = await supabaseApi.buscarMotoristaPorToken(tokenAtivo);
+          // Consulta ao Supabase com proteção total contra queda de rede / offline na abertura
+          let falhaRedeAuth = false;
+          try {
+            motAuth = await Promise.race<Motorista | null>([
+              supabaseApi.buscarMotoristaPorToken(tokenAtivo),
+              new Promise<Motorista | null>((_, reject) =>
+                setTimeout(() => reject(new Error('Timeout na validação do condutor')), 8000)
+              )
+            ]);
+          } catch (errAuthNet) {
+            falhaRedeAuth = true;
+            console.warn('[CondutorPWA] Rede/Supabase indisponível ao validar token (usando cache local se existir):', errAuthNet);
+          }
+
           if (motAuth) {
-            // Guarda o registro completo no localStorage (chave condutor_auth)
-            localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(motAuth));
-            // Remove o token da URL para manter a navegação limpa
-            if (urlToken && typeof window !== 'undefined') {
-              window.history.replaceState({}, document.title, window.location.pathname);
-            }
-          } else {
-            // Se o token salvo for inválido ou foi revogado, remove do storage
-            localStorage.removeItem('frotas360_condutor_token');
-            setErroAuth(`Token "${tokenAtivo}" não foi localizado no Supabase ou condutor inativo.`);
-          }
-        } else {
-          // Busca no localStorage pela chave condutor_auth (ou migração de chave legada)
-          const stored = localStorage.getItem(CONDUTOR_AUTH_KEY) || localStorage.getItem('frotas360_driver_session');
-          if (stored) {
             try {
-              motAuth = JSON.parse(stored);
-              if (motAuth?.token_acesso) {
-                localStorage.setItem('frotas360_condutor_token', motAuth.token_acesso);
-              }
-            } catch (e) {}
+              localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(motAuth));
+            } catch {}
+            if (urlToken && typeof window !== 'undefined') {
+              try {
+                window.history.replaceState({}, document.title, window.location.pathname);
+              } catch {}
+            }
+          } else if (falhaRedeAuth && cachedMotAuth) {
+            // Modo offline / rede instável na abertura: preserva condutor autenticado localmente sem derrubar o app
+            motAuth = cachedMotAuth;
+          } else if (!falhaRedeAuth) {
+            // Se o token salvo for realmente inválido ou revogado (com resposta válida), remove do storage
+            try {
+              localStorage.removeItem('frotas360_condutor_token');
+            } catch {}
+            setErroAuth(`Token "${tokenAtivo}" não foi localizado no Supabase ou condutor inativo.`);
+          } else {
+            setErroAuth('Sem conexão com o Supabase no momento. Conecte à internet ou escaneie o crachá novamente.');
           }
+        } else if (cachedMotAuth) {
+          motAuth = cachedMotAuth;
+          try {
+            if (motAuth?.token_acesso) {
+              localStorage.setItem('frotas360_condutor_token', motAuth.token_acesso);
+            }
+          } catch {}
         }
 
         if (motAuth) {
@@ -937,13 +977,20 @@ export const PainelCondutorNativo: React.FC = () => {
           const tenantAlvo = motAuth.tenant_id || activeTenant?.id;
           let todosVeics: any[] = [];
           if (tenantAlvo) {
-            todosVeics = await supabaseApi.getVeiculos(undefined, tenantAlvo);
+            try {
+              todosVeics = await supabaseApi.getVeiculos(undefined, tenantAlvo);
+            } catch (errVeic) {
+              console.warn('[CondutorPWA] Falha não-fatal ao pré-carregar viaturas (modo offline/rede):', errVeic);
+              todosVeics = [];
+            }
           }
           // Jamais busca globalmente caso não encontre viaturas vinculadas ao tenant
           setVeiculosDisponiveis(todosVeics || []);
 
-          // ZERO-TOUCH NATIVO: Se não há sessão ativa, executa varredura de proximidade OBD2 imediatamente
-          if (!sessao || sessao.status !== 'ativo') {
+          // ZERO-TOUCH NATIVO: Se não há sessão ativa, executa varredura de proximidade OBD2 com guarda de permissão
+          const btBridge = typeof window !== 'undefined' ? (window as any).NativeForegroundService : null;
+          const btPermitido = !btBridge || typeof btBridge.hasBluetoothPermissions !== 'function' || Boolean(btBridge.hasBluetoothPermissions());
+          if ((!sessao || sessao.status !== 'ativo') && btPermitido) {
             console.log('[Zero-Touch] Executando varredura autônoma de viatura OBD2 pareada...');
             executarAutoDetectZeroTouch(String(motAuth.id))
               .then((match) => {
@@ -951,7 +998,7 @@ export const PainelCondutorNativo: React.FC = () => {
                   console.log(`[Zero-Touch] Viatura ${match.placa} encontrada via Bluetooth! Vinculando automaticamente...`);
                   const viatAuto = (todosVeics || []).find((v: Veiculo) => v.placa.toUpperCase() === match.placa.toUpperCase());
                   if (viatAuto) {
-                    audioFeedback.tocarInicioCorrida();
+                    try { audioFeedback.tocarInicioCorrida(); } catch {}
                     assumirViaturaOperacional(viatAuto).catch((err) => {
                       console.error('[Zero-Touch] Erro ao assumir viatura autônoma:', err);
                     });
@@ -964,28 +1011,46 @@ export const PainelCondutorNativo: React.FC = () => {
           }
 
           // Se o motorista escaneou a viatura diretamente pela câmera do celular (URL com ?veiculo_id=...)
-          const pendingVeicId = urlVeiculoId || sessionStorage.getItem('frotas360_pending_veiculo_id');
+          let pendingVeicId = urlVeiculoId;
+          if (!pendingVeicId) {
+            try {
+              pendingVeicId = sessionStorage.getItem('frotas360_pending_veiculo_id');
+            } catch {}
+          }
           if (pendingVeicId && (!sessao || sessao.status !== 'ativo')) {
-            sessionStorage.removeItem('frotas360_pending_veiculo_id');
+            try {
+              sessionStorage.removeItem('frotas360_pending_veiculo_id');
+            } catch {}
             const targetVeic = (todosVeics || []).find(v => String(v.id) === String(pendingVeicId));
             if (targetVeic) {
               setTimeout(() => {
-                assumirViaturaOperacional(targetVeic);
+                assumirViaturaOperacional(targetVeic).catch((err) => {
+                  console.warn('[CondutorPWA] Falha ao assumir viatura pendente:', err);
+                });
               }, 400);
             }
           }
         }
       } catch (err: any) {
-        console.error('[CondutorPWA] Erro na autenticação inicial:', err);
-        setErroAuth('Falha ao conectar ao Supabase.');
+        console.error('[CondutorPWA] Erro na autenticação inicial (capturado com segurança):', err);
+        setErroAuth('Falha transitória ao validar acesso no Supabase. Você pode tentar novamente.');
       } finally {
         setCarregandoAuth(false);
       }
     };
 
-    audioFeedback.init();
-    inicializarCondutor();
-    descarregarFilaOffline();
+    try {
+      audioFeedback.init();
+    } catch (e) {
+      console.warn('[CondutorPWA] Aviso ao inicializar áudio:', e);
+    }
+    inicializarCondutor().catch((err) => {
+      console.warn('[CondutorPWA] Falha capturada em inicializarCondutor:', err);
+      setCarregandoAuth(false);
+    });
+    descarregarFilaOffline().catch((err) => {
+      console.warn('[CondutorPWA] Falha não-fatal ao drenar fila offline no boot:', err);
+    });
 
     // IMPORTANTE: NÃO disparar ativarWakeLock / ForegroundService / otimização de bateria na abertura fria
     // antes das permissões concedidas e antes de iniciar um turno ativo (evita fechamento no Android 14-16).

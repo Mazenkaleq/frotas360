@@ -53,7 +53,16 @@ public class FrotasForegroundService extends Service {
             createNotificationChannel();
             Notification notification = buildNotification();
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                boolean temPermissao = ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                        || ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+                if (!temPermissao) {
+                    Log.w(TAG, "FrotasForegroundService encerrado com segurança: permissão de localização ainda não concedida no Android 14+.");
+                    stopSelf();
+                    return;
+                }
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 boolean temPermissao = ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                         || ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
                 int serviceType = temPermissao ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION : 0;
@@ -62,16 +71,9 @@ public class FrotasForegroundService extends Service {
                 startForeground(NOTIFICATION_ID, notification);
             }
         } catch (Throwable t) {
-            Log.e(TAG, "Erro crítico ao executar startForeground: " + t.getMessage(), t);
+            Log.e(TAG, "Erro tratado ao executar startForeground (evitando crash): " + t.getMessage(), t);
             try {
-                // Fallback de emergência com notificação básica para nunca violar o contrato do startForegroundService
-                Notification fallbackNotification = new NotificationCompat.Builder(this, CHANNEL_ID)
-                        .setContentTitle("Frotas 360")
-                        .setContentText("Serviço ativo")
-                        .setSmallIcon(R.mipmap.ic_launcher)
-                        .setPriority(NotificationCompat.PRIORITY_LOW)
-                        .build();
-                startForeground(NOTIFICATION_ID, fallbackNotification);
+                stopSelf();
             } catch (Throwable ignored) {}
         }
     }
