@@ -190,6 +190,8 @@ export const PainelCondutorNativo: React.FC = () => {
   const [selecaoManualAberta, setSelecaoManualAberta] = useState<boolean>(false);
   const [veiculosDisponiveis, setVeiculosDisponiveis] = useState<Veiculo[]>([]);
   const [carregandoViaturas, setCarregandoViaturas] = useState<boolean>(false);
+  const [origemViaturas, setOrigemViaturas] = useState<'supabase' | 'sqlite' | 'nenhuma'>('nenhuma');
+  const [diagnosticoViaturasErro, setDiagnosticoViaturasErro] = useState<string | null>(null);
   const [modalConfirmarEncerramento, setModalConfirmarEncerramento] = useState<boolean>(false);
   const [modalDiagnosticosAberto, setModalDiagnosticosAberto] = useState<boolean>(false);
   const [listaDiagnosticos, setListaDiagnosticos] = useState<any[]>([]);
@@ -924,6 +926,13 @@ export const PainelCondutorNativo: React.FC = () => {
 
         if (motAuth) {
           setMotorista(motAuth);
+          // Sincroniza imediatamente o tenant/prefeitura do condutor autenticado no storage local
+          if (motAuth.tenant_id) {
+            try {
+              localStorage.setItem('frotas360_condutor_tenant_id', String(motAuth.tenant_id));
+              localStorage.setItem('frotas360_tenant_ativo_id', String(motAuth.tenant_id));
+            } catch {}
+          }
 
           // Verifica se já possui sessão de viatura ativa (online no Supabase ou fallback offline via SQLite local)
           let sessao: SessaoViatura | null = null;
@@ -1122,43 +1131,68 @@ export const PainelCondutorNativo: React.FC = () => {
     }
   }, []);
 
-  // 3.3b Carrega catálogo de viaturas do condutor (Supabase online -> fallback SQLite local veiculos_cache)
-  // Garante disponibilidade para todos os perfis (motorista comum ou admin) em modo online e offline
+  // 3.3b Carrega catálogo de viaturas do condutor (Supabase online -> fallback imediato SQLite veiculos_cache)
+  // Filtra pelo tenant_id / prefeitura_id do condutor SEM bloquear viaturas da mesma prefeitura por secretaria_id
   const carregarViaturasDoCondutor = async (
     motAlvo?: Motorista | null,
     tenantExplicit?: string | number
   ): Promise<Veiculo[]> => {
-    const tid =
+    const tid = String(
       tenantExplicit ||
-      motAlvo?.tenant_id ||
-      motorista?.tenant_id ||
-      activeTenant?.id ||
-      getTenantAtivoConsistente();
+        motAlvo?.tenant_id ||
+        (motAlvo as any)?.prefeitura_id ||
+        motorista?.tenant_id ||
+        (motorista as any)?.prefeitura_id ||
+        activeTenant?.id ||
+        getTenantAtivoConsistente() ||
+        ''
+    ).trim();
+
+    if (tid) {
+      try {
+        localStorage.setItem('frotas360_condutor_tenant_id', tid);
+        localStorage.setItem('frotas360_tenant_ativo_id', tid);
+      } catch {}
+    }
 
     setCarregandoViaturas(true);
+    setDiagnosticoViaturasErro(null);
     try {
       let lista: Veiculo[] = [];
+      let origemDetectada: 'supabase' | 'sqlite' | 'nenhuma' = 'nenhuma';
+      let erroOnlineMsg: string | null = null;
 
       if (tid) {
         try {
-          lista = await Promise.race<Veiculo[]>([
-            supabaseApi.getVeiculos(undefined, tid),
+          // Passa departamentoId = null e bloqueioEstritoSecretaria = false para listar todas as viaturas da prefeitura/tenant
+          const online = await Promise.race<Veiculo[]>([
+            supabaseApi.getVeiculos(null, tid, false),
             new Promise<Veiculo[]>((_, reject) =>
-              setTimeout(() => reject(new Error('Timeout ao carregar viaturas do Supabase')), 7000)
+              setTimeout(() => reject(new Error('Timeout (7s) ao consultar Supabase')), 7000)
             )
           ]);
-        } catch (errOnline) {
+          if (Array.isArray(online) && online.length > 0) {
+            lista = online;
+            origemDetectada = 'supabase';
+          }
+        } catch (errOnline: any) {
+          erroOnlineMsg = errOnline?.message || 'Falha de conexão com o Supabase';
           console.warn('[CondutorPWA] Falha ao carregar viaturas online (usando cache SQLite local):', errOnline);
         }
+      } else {
+        erroOnlineMsg = 'Condutor sem tenant_id/prefeitura_id vinculado.';
       }
 
-      // Fallback offline-first garantido no SQLite nativo (veiculos_cache)
+      // Fallback offline-first imediato no SQLite nativo (veiculos_cache) filtrado pelo tenant do condutor
       if (!lista || lista.length === 0) {
         try {
           await sqliteStorage.init().catch(() => false);
           if (sqliteStorage.isAvailable()) {
             const cacheTenant = tid ? await sqliteStorage.obterVeiculosCache(tid) : [];
-            lista = cacheTenant.length > 0 ? cacheTenant : await sqliteStorage.obterVeiculosCache();
+            if (cacheTenant.length > 0) {
+              lista = cacheTenant;
+              origemDetectada = 'sqlite';
+            }
           }
         } catch (errSql) {
           console.warn('[CondutorPWA] Aviso ao ler viaturas do SQLite local:', errSql);
@@ -1166,13 +1200,16 @@ export const PainelCondutorNativo: React.FC = () => {
       }
 
       const listaLimpa = Array.isArray(lista) ? lista : [];
-      if (listaLimpa.length > 0) {
-        setVeiculosDisponiveis(listaLimpa);
-        obdBluetoothService.setMacsConhecidos(
-          listaLimpa.map((v: Veiculo) =>
-            v.obd_mac_bluetooth || v.bluetooth_mac_dispositivo || v.dispositivo?.mac_bluetooth || v.dispositivo?.identificador_hardware
-          )
-        );
+      setVeiculosDisponiveis(listaLimpa);
+      setOrigemViaturas(origemDetectada);
+      setDiagnosticoViaturasErro(listaLimpa.length === 0 ? erroOnlineMsg : null);
+
+      obdBluetoothService.setMacsConhecidos(
+        listaLimpa.map((v: Veiculo) =>
+          v.obd_mac_bluetooth || v.bluetooth_mac_dispositivo || v.dispositivo?.mac_bluetooth || v.dispositivo?.identificador_hardware
+        )
+      );
+      if (listaLimpa.length > 0 && origemDetectada === 'supabase') {
         sqliteStorage.salvarVeiculosCache(listaLimpa).catch(() => {});
       }
       return listaLimpa;
@@ -1181,12 +1218,10 @@ export const PainelCondutorNativo: React.FC = () => {
     }
   };
 
-  // Sempre garante que as viaturas sejam carregadas ao autenticar (inclusive após login via crachá QR ou token manual)
+  // Sempre recarrega o catálogo de viaturas da prefeitura/tenant correta ao autenticar ou trocar de motorista
   useEffect(() => {
     if (!motorista?.id) return;
-    if (veiculosDisponiveis.length === 0) {
-      carregarViaturasDoCondutor(motorista).catch(() => {});
-    }
+    carregarViaturasDoCondutor(motorista, motorista.tenant_id).catch(() => {});
   }, [motorista?.id, motorista?.tenant_id]);
 
   // Vincula automaticamente o MAC do adaptador OBD2 conectado à viatura ativa caso ainda não esteja salvo
@@ -2441,10 +2476,14 @@ export const PainelCondutorNativo: React.FC = () => {
     }
     localStorage.removeItem(CONDUTOR_AUTH_KEY);
     localStorage.removeItem('frotas360_driver_session');
+    localStorage.removeItem('frotas360_condutor_tenant_id');
     gpsTrackerService.stopTracking();
     setMotorista(null);
     setSessaoAtiva(null);
     setVeiculoAtivo(null);
+    setVeiculosDisponiveis([]);
+    setOrigemViaturas('nenhuma');
+    setDiagnosticoViaturasErro(null);
   };
 
   // Câmera Scanner QR Code para Crachá do Motorista OU Adesivo da Viatura (?veiculo_id= / UUID / Placa)
@@ -2619,6 +2658,10 @@ export const PainelCondutorNativo: React.FC = () => {
           if (mot) {
             localStorage.setItem('frotas360_condutor_token', tokenExtraido);
             localStorage.setItem(CONDUTOR_AUTH_KEY, JSON.stringify(mot));
+            if (mot.tenant_id) {
+              localStorage.setItem('frotas360_condutor_tenant_id', String(mot.tenant_id));
+              localStorage.setItem('frotas360_tenant_ativo_id', String(mot.tenant_id));
+            }
             window.history.replaceState({}, document.title, window.location.pathname);
             setMotorista(mot);
 
@@ -4304,27 +4347,48 @@ export const PainelCondutorNativo: React.FC = () => {
       {selecaoManualAberta && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 animate-fade-in">
           <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm max-h-[85vh] flex flex-col shadow-2xl">
-            <div className="p-4 border-b border-slate-800 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Car className="w-4 h-4 text-cyan-400" />
-                <h3 className="text-sm font-bold text-white">Selecionar Viatura</h3>
+            <div className="p-4 border-b border-slate-800 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Car className="w-4 h-4 text-cyan-400" />
+                  <h3 className="text-sm font-bold text-white">Selecionar Viatura</h3>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => carregarViaturasDoCondutor(motorista, motorista?.tenant_id)}
+                    disabled={carregandoViaturas}
+                    className="p-1.5 text-slate-400 hover:text-cyan-300 rounded-lg hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                    title="Atualizar Lista de Viaturas (Supabase / SQLite)"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${carregandoViaturas ? 'animate-spin text-cyan-400' : ''}`} />
+                  </button>
+                  <button
+                    onClick={() => setSelecaoManualAberta(false)}
+                    className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => carregarViaturasDoCondutor(motorista)}
-                  disabled={carregandoViaturas}
-                  className="p-1.5 text-slate-400 hover:text-cyan-300 rounded-lg hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-                  title="Recarregar viaturas (Supabase / SQLite)"
-                >
-                  <RefreshCw className={`w-4 h-4 ${carregandoViaturas ? 'animate-spin text-cyan-400' : ''}`} />
-                </button>
-                <button
-                  onClick={() => setSelecaoManualAberta(false)}
-                  className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+
+              {/* Faixa de diagnóstico multi-tenant (prefeitura/tenant ativo e origem da lista) */}
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-950/90 border border-slate-800 text-[10px]">
+                <span className="text-slate-400 truncate">
+                  Entidade:{' '}
+                  <strong className="text-cyan-300 font-mono">
+                    {motorista?.tenant_id || activeTenant?.id || getTenantAtivoConsistente()}
+                  </strong>
+                </span>
+                <span className="shrink-0 font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                  {origemViaturas === 'supabase'
+                    ? 'Supabase'
+                    : origemViaturas === 'sqlite'
+                    ? 'SQLite Offline'
+                    : carregandoViaturas
+                    ? 'Sincronizando...'
+                    : 'Sem cache'}
+                </span>
               </div>
             </div>
 
@@ -4335,17 +4399,43 @@ export const PainelCondutorNativo: React.FC = () => {
                   <p className="text-xs font-medium">Carregando viaturas (Supabase / SQLite)...</p>
                 </div>
               ) : veiculosDisponiveis.length === 0 ? (
-                <div className="py-6 text-center space-y-3">
-                  <p className="text-xs text-slate-400">
-                    Nenhuma viatura encontrada no momento. Verifique a conexão ou tente recarregar o cache local.
-                  </p>
+                <div className="py-5 text-center space-y-3">
+                  <div className="p-3 bg-slate-950 border border-amber-500/30 rounded-2xl text-left space-y-1.5 text-[11px]">
+                    <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>Nenhuma viatura disponível no momento</span>
+                    </div>
+                    <div className="text-slate-300">
+                      <strong>Tenant / Prefeitura:</strong>{' '}
+                      <span className="font-mono text-cyan-300">
+                        {motorista?.tenant_id || activeTenant?.id || getTenantAtivoConsistente()}
+                      </span>
+                      {activeTenant?.nome_fantasia && String(activeTenant.id) === String(motorista?.tenant_id)
+                        ? ` (${activeTenant.nome_fantasia})`
+                        : ''}
+                    </div>
+                    <div className="text-slate-400">
+                      <strong>Condutor:</strong> {motorista?.nome || 'Não identificado'}
+                      {motorista?.departamento_nome ? ` • ${motorista.departamento_nome}` : ''}
+                    </div>
+                    <div className="text-slate-400">
+                      <strong>Rede:</strong>{' '}
+                      {typeof navigator !== 'undefined' && navigator.onLine ? 'Online' : 'Offline (usando cache SQLite)'}
+                    </div>
+                    {diagnosticoViaturasErro && (
+                      <div className="text-rose-300 font-mono text-[10px] pt-1 border-t border-slate-800">
+                        Detalhe: {diagnosticoViaturasErro}
+                      </div>
+                    )}
+                  </div>
                   <button
                     type="button"
-                    onClick={() => carregarViaturasDoCondutor(motorista)}
-                    className="px-4 py-2 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/40 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    onClick={() => carregarViaturasDoCondutor(motorista, motorista?.tenant_id)}
+                    disabled={carregandoViaturas}
+                    className="w-full px-4 py-2.5 bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Recarregar Viaturas</span>
+                    <RefreshCw className={`w-3.5 h-3.5 ${carregandoViaturas ? 'animate-spin' : ''}`} />
+                    <span>Atualizar Lista de Viaturas</span>
                   </button>
                 </div>
               ) : (
@@ -4425,11 +4515,20 @@ export const PainelCondutorNativo: React.FC = () => {
               )}
             </div>
 
-            <div className="p-3 border-t border-slate-800 text-center">
+            <div className="p-3 border-t border-slate-800 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => carregarViaturasDoCondutor(motorista, motorista?.tenant_id)}
+                disabled={carregandoViaturas}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${carregandoViaturas ? 'animate-spin' : ''}`} />
+                <span>Atualizar Lista de Viaturas</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setSelecaoManualAberta(false)}
-                className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                className="px-3 py-1.5 text-xs text-slate-400 hover:text-white cursor-pointer"
               >
                 Voltar
               </button>

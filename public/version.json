@@ -1,10 +1,10 @@
 {
   "version": "1.3.0",
-  "build": "build-324",
+  "build": "build-325",
   "channel": "stable",
   "apkFileName": "frotas360.apk",
   "apkUrl": "https://github.com/Mazenkaleq/frotas360/releases/download/v1.3.0-build-321/frotas360.apk",
   "apkFallbackUrl": "",
-  "releaseNotes": "Libera QR Code da viatura e seleção manual para todos os condutores (Supabase + SQLite offline), transição imediata ao cockpit e auto-vínculo do MAC OBD2 conectado.",
-  "updatedAt": "2026-12-08T19:45:00Z"
+  "releaseNotes": "Corrige filtro multi-tenant de viaturas por prefeitura (sem bloquear viaturas compartilhadas por divergência de secretaria_id), fallback imediato SQLite e diagnóstico claro de tenant no modal.",
+  "updatedAt": "2026-12-08T20:15:00Z"
 }

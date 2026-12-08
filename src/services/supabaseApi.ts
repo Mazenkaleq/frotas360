@@ -401,13 +401,29 @@ class LocalCacheDatabase {
     this.save('frotas360_permissoes_v2', this.permissoes);
   }
 
-  getVeiculos(departamentoId?: string | number | null, tenantId?: string | number): Veiculo[] {
-    // Vincula dados de motorista, dispositivo e departamento aos veículos
-    const tid = tenantId || this.tenant.id;
-    let lista = this.veiculos.filter(v => String(v.tenant_id) === String(tid));
+  getVeiculos(
+    departamentoId?: string | number | null,
+    tenantId?: string | number,
+    bloqueioEstritoSecretaria: boolean = false
+  ): Veiculo[] {
+    // Vincula dados de motorista, dispositivo e departamento aos veículos do mesmo tenant/prefeitura
+    const tid = String(tenantId || this.tenant.id || '').trim();
+    let lista = this.veiculos.filter(v => {
+      const vTid = String(v.tenant_id || (v as any).prefeitura_id || '').trim();
+      return vTid === tid;
+    });
 
-    if (departamentoId) {
-      lista = lista.filter(v => String(v.departamento_id) === String(departamentoId));
+    // Só restringe por secretaria_id/departamento_id se houver bloqueio explícito;
+    // caso contrário preserva todas as viaturas da mesma prefeitura (incluindo departamento_id = null).
+    if (departamentoId && bloqueioEstritoSecretaria) {
+      lista = lista.filter(v => String(v.departamento_id || '') === String(departamentoId));
+    } else if (departamentoId) {
+      const depAlvo = String(departamentoId);
+      lista = [...lista].sort((a, b) => {
+        const aMatch = String(a.departamento_id || '') === depAlvo ? 0 : 1;
+        const bMatch = String(b.departamento_id || '') === depAlvo ? 0 : 1;
+        return aMatch - bMatch;
+      });
     }
 
     return lista.map(v => {
@@ -1422,15 +1438,51 @@ export class SupabaseApiClient {
     return true;
   }
 
-  public async getVeiculos(departamentoId?: string | number | null, tenantId?: string | number): Promise<Veiculo[]> {
-    const tid = tenantId || this.getTenantAtivoId();
+  public async getVeiculos(
+    departamentoId?: string | number | null,
+    tenantId?: string | number,
+    bloqueioEstritoSecretaria: boolean = false
+  ): Promise<Veiculo[]> {
+    const tid = String(tenantId || this.getTenantAtivoId() || '').trim();
+
+    const aplicarPoliticaSecretaria = (lista: Veiculo[]): Veiculo[] => {
+      if (!departamentoId) return lista;
+      const depAlvo = String(departamentoId);
+      if (bloqueioEstritoSecretaria) {
+        return lista.filter(v => String(v.departamento_id || '') === depAlvo);
+      }
+      // Não bloqueia viaturas da mesma prefeitura por divergência de secretaria_id (ou departamento_id = null);
+      // apenas prioriza as da mesma secretaria no topo da listagem.
+      return [...lista].sort((a, b) => {
+        const aMatch = String(a.departamento_id || '') === depAlvo ? 0 : 1;
+        const bMatch = String(b.departamento_id || '') === depAlvo ? 0 : 1;
+        return aMatch - bMatch;
+      });
+    };
+
+    const lerFallbackSqlite = async (): Promise<Veiculo[]> => {
+      try {
+        if (!sqliteStorage.isAvailable()) {
+          await sqliteStorage.init().catch(() => false);
+        }
+        if (sqliteStorage.isAvailable()) {
+          const cacheSqlite = await sqliteStorage.obterVeiculosCache(tid || undefined);
+          if (cacheSqlite.length > 0) {
+            return aplicarPoliticaSecretaria(cacheSqlite);
+          }
+        }
+      } catch (errSql) {
+        console.warn('[SupabaseApiClient] Aviso ao ler fallback SQLite de viaturas:', errSql);
+      }
+      return [];
+    };
 
     const d1Query = async (): Promise<Veiculo[]> => {
       if (this.isConfigured) {
         try {
           let sql = 'SELECT * FROM veiculos WHERE tenant_id = ?';
           const params: any[] = [tid];
-          if (departamentoId) {
+          if (departamentoId && bloqueioEstritoSecretaria) {
             sql += ' AND departamento_id = ?';
             params.push(departamentoId);
           }
@@ -1440,9 +1492,9 @@ export class SupabaseApiClient {
           if (res.success) {
             const rawVeics = res.results || [];
             const [deps, mots, disps] = await Promise.all([
-              this.getDepartamentos(tid),
-              this.getMotoristas(tid),
-              this.getDispositivos(tid)
+              this.getDepartamentos(tid).catch(() => []),
+              this.getMotoristas(tid).catch(() => []),
+              this.getDispositivos(tid).catch(() => [])
             ]);
 
             const veics: Veiculo[] = rawVeics.map(r => {
@@ -1521,28 +1573,24 @@ export class SupabaseApiClient {
 
             localDb.setVeiculos(veics, tid);
             sqliteStorage.salvarVeiculosCache(veics).catch(() => {});
-            return veics;
+            return aplicarPoliticaSecretaria(veics);
           }
         } catch (e) {
           console.warn('[SupabaseApiClient] Falha ao carregar veículos do Supabase/Cache:', e);
         }
       }
-      if (sqliteStorage.isAvailable()) {
-        const cacheSqlite = await sqliteStorage.obterVeiculosCache(tid);
-        if (cacheSqlite.length > 0) {
-          return departamentoId
-            ? cacheSqlite.filter(v => String(v.departamento_id) === String(departamentoId))
-            : cacheSqlite;
-        }
-      }
-      return localDb.getVeiculos(departamentoId, tid);
+      const cacheSqlite = await lerFallbackSqlite();
+      if (cacheSqlite.length > 0) return cacheSqlite;
+      return localDb.getVeiculos(departamentoId, tid, bloqueioEstritoSecretaria);
     };
 
     const supabaseQuery = async (): Promise<Veiculo[]> => {
       if (!isSupabaseConfigured || !supabase) return d1Query();
       let query = supabase.from('veiculos').select('*');
-      if (tid) query = query.eq('tenant_id', String(tid));
-      if (departamentoId) query = query.eq('departamento_id', String(departamentoId));
+      if (tid) query = query.eq('tenant_id', tid);
+      if (departamentoId && bloqueioEstritoSecretaria) {
+        query = query.eq('departamento_id', String(departamentoId));
+      }
       query = query.order('criado_em', { ascending: false });
 
       const { data, error } = await query;
@@ -1551,9 +1599,9 @@ export class SupabaseApiClient {
       }
 
       const [deps, mots, disps] = await Promise.all([
-        this.getDepartamentos(tid),
-        this.getMotoristas(tid),
-        this.getDispositivos(tid)
+        this.getDepartamentos(tid).catch(() => []),
+        this.getMotoristas(tid).catch(() => []),
+        this.getDispositivos(tid).catch(() => [])
       ]);
 
       const veics: Veiculo[] = data.map((r: any) => {
@@ -1630,21 +1678,22 @@ export class SupabaseApiClient {
 
       localDb.setVeiculos(veics, tid);
       sqliteStorage.salvarVeiculosCache(veics).catch(() => {});
-      return veics;
+      return aplicarPoliticaSecretaria(veics);
     };
 
     try {
-      return await dbRouter.executeRead(d1Query, supabaseQuery);
-    } catch (errRead) {
-      if (sqliteStorage.isAvailable()) {
-        const cacheSqlite = await sqliteStorage.obterVeiculosCache(tid);
-        if (cacheSqlite.length > 0) {
-          return departamentoId
-            ? cacheSqlite.filter(v => String(v.departamento_id) === String(departamentoId))
-            : cacheSqlite;
-        }
+      const resultadoOnline = await dbRouter.executeRead(d1Query, supabaseQuery);
+      if (resultadoOnline && resultadoOnline.length > 0) {
+        return resultadoOnline;
       }
-      const cacheLocal = localDb.getVeiculos(departamentoId, tid);
+      // Se o retorno online veio vazio (ex.: instabilidade/rede), tenta fallback imediato no SQLite do mesmo tenant
+      const cacheSqlite = await lerFallbackSqlite();
+      if (cacheSqlite.length > 0) return cacheSqlite;
+      return resultadoOnline || [];
+    } catch (errRead) {
+      const cacheSqlite = await lerFallbackSqlite();
+      if (cacheSqlite.length > 0) return cacheSqlite;
+      const cacheLocal = localDb.getVeiculos(departamentoId, tid, bloqueioEstritoSecretaria);
       if (cacheLocal.length > 0) return cacheLocal;
       throw errRead;
     }

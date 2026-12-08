@@ -214,6 +214,7 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
           CREATE TABLE IF NOT EXISTS veiculos_cache (
             id TEXT PRIMARY KEY,
             tenant_id TEXT NOT NULL,
+            departamento_id TEXT,
             placa TEXT NOT NULL,
             marca TEXT,
             modelo TEXT,
@@ -238,7 +239,8 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
           `ALTER TABLE telemetria_queue ADD COLUMN consumo_lh REAL DEFAULT 0;`,
           `ALTER TABLE telemetria_queue ADD COLUMN km_l REAL DEFAULT 0;`,
           `ALTER TABLE telemetria_queue ADD COLUMN sessao_segundo_utc TEXT;`,
-          `CREATE INDEX IF NOT EXISTS idx_telemetria_sessao_seg ON telemetria_queue (sessao_segundo_utc);`
+          `CREATE INDEX IF NOT EXISTS idx_telemetria_sessao_seg ON telemetria_queue (sessao_segundo_utc);`,
+          `ALTER TABLE veiculos_cache ADD COLUMN departamento_id TEXT;`
         ]) {
           try {
             await this.db.execute(alterSql);
@@ -771,6 +773,7 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
     if (!veiculo || !veiculo.id) return;
     if (!this.isAvailable() || !this.db) return;
     try {
+      const tenantIdResolvido = String(veiculo.tenant_id || (veiculo as any).prefeitura_id || '').trim();
       const macNorm = normalizarMacParaSqlite(
         veiculo.obd_mac_bluetooth ||
           veiculo.bluetooth_mac_dispositivo ||
@@ -780,17 +783,19 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       );
       const veiculoNormalizado: Veiculo = {
         ...veiculo,
+        tenant_id: tenantIdResolvido || veiculo.tenant_id,
         obd_mac_bluetooth: macNorm || null,
         bluetooth_mac_dispositivo: macNorm || null
       };
       await this.db.run(
         `INSERT OR REPLACE INTO veiculos_cache (
-          id, tenant_id, placa, marca, modelo, tipo_fonte_rastreamento,
+          id, tenant_id, departamento_id, placa, marca, modelo, tipo_fonte_rastreamento,
           nome_bluetooth, obd_mac_bluetooth, payload_json, atualizado_em
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
         [
           String(veiculo.id),
-          String(veiculo.tenant_id || ''),
+          tenantIdResolvido,
+          veiculo.departamento_id ? String(veiculo.departamento_id) : null,
           String(veiculo.placa || '').toUpperCase(),
           String(veiculo.marca || ''),
           String(veiculo.modelo || ''),
@@ -817,13 +822,16 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
   public async obterVeiculosCache(tenantId?: string | number): Promise<Veiculo[]> {
     if (!this.isAvailable() || !this.db) return [];
     try {
-      const res = tenantId
+      const tidNorm = tenantId ? String(tenantId).trim() : '';
+      // Filtra exclusivamente pelo tenant_id/prefeitura_id da entidade autenticada,
+      // sem restringir por departamento_id para não ocultar viaturas compartilhadas da prefeitura.
+      const res = tidNorm
         ? await this.db.query(
-            `SELECT payload_json, obd_mac_bluetooth, nome_bluetooth FROM veiculos_cache WHERE tenant_id = ? ORDER BY atualizado_em DESC;`,
-            [String(tenantId)]
+            `SELECT payload_json, tenant_id, departamento_id, obd_mac_bluetooth, nome_bluetooth FROM veiculos_cache WHERE TRIM(tenant_id) = ? ORDER BY atualizado_em DESC;`,
+            [tidNorm]
           )
         : await this.db.query(
-            `SELECT payload_json, obd_mac_bluetooth, nome_bluetooth FROM veiculos_cache ORDER BY atualizado_em DESC;`
+            `SELECT payload_json, tenant_id, departamento_id, obd_mac_bluetooth, nome_bluetooth FROM veiculos_cache ORDER BY atualizado_em DESC;`
           );
       if (!res.values || res.values.length === 0) return [];
       const lista: Veiculo[] = [];
@@ -831,6 +839,12 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
         try {
           const parsed = JSON.parse(String(row.payload_json || '{}')) as Veiculo;
           if (parsed && parsed.id) {
+            if (!parsed.tenant_id && row.tenant_id) {
+              parsed.tenant_id = row.tenant_id;
+            }
+            if (parsed.departamento_id === undefined && row.departamento_id !== undefined) {
+              parsed.departamento_id = row.departamento_id || null;
+            }
             const mac = normalizarMacParaSqlite(row.obd_mac_bluetooth || parsed.obd_mac_bluetooth || parsed.bluetooth_mac_dispositivo);
             parsed.obd_mac_bluetooth = mac || null;
             parsed.bluetooth_mac_dispositivo = mac || null;
