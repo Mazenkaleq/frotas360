@@ -987,13 +987,18 @@ export const PainelCondutorNativo: React.FC = () => {
     inicializarCondutor();
     descarregarFilaOffline();
 
-    // Inicia Foreground Service imediatamente no boot do APK para manter worker ativo em background
-    telemetriaService.ativarWakeLock().catch(() => {});
+    // IMPORTANTE: NÃO disparar ativarWakeLock / ForegroundService / otimização de bateria na abertura fria
+    // antes das permissões concedidas e antes de iniciar um turno ativo (evita fechamento no Android 14-16).
+    // O serviço nativo é ativado exclusivamente ao iniciar ou retomar uma sessão ativa (solicitarWakeLock).
 
     // Ativa loop de autoconexão por proximidade com OBD2 Bluetooth ao carregar o PWA/APK
     setTimeout(() => {
-      obdBluetoothService.iniciarRetryLoopAutonomo();
-    }, 800);
+      try {
+        obdBluetoothService.iniciarRetryLoopAutonomo();
+      } catch (e) {
+        console.warn('[CondutorPWA] Aviso ao iniciar retry loop OBD2:', e);
+      }
+    }, 1200);
 
     // No ambiente web/PWA (não nativo), verifica versão para atualização silenciosa
     if (typeof Capacitor !== 'undefined' && !Capacitor.isNativePlatform()) {

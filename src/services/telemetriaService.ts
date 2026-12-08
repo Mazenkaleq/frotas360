@@ -877,11 +877,10 @@ class TelemetriaService {
             }
           }
 
-          // Solicita exclusão de otimização de bateria se aplicável
-          if ((window as any).NativeForegroundService.isIgnoringBatteryOptimizations && 
-              !(window as any).NativeForegroundService.isIgnoringBatteryOptimizations()) {
-            (window as any).NativeForegroundService.requestIgnoreBatteryOptimizations();
-          }
+          // IMPORTANTE: NÃO chamar requestIgnoreBatteryOptimizations() automaticamente na abertura/ativarWakeLock.
+          // Disparar a tela nativa de otimização de bateria automaticamente durante o boot ou sem interação
+          // explícita do usuário pode causar fechamento/conflito de ciclo de vida no Android 12–16.
+          // Use solicitarExclusaoOtimizacaoBateriaManual() apenas sob ação explícita do condutor.
         } catch (e) {
           console.warn('[TelemetriaService] Erro ao iniciar NativeForegroundService:', e);
         }
@@ -899,6 +898,27 @@ class TelemetriaService {
       console.warn('[TelemetriaService] WakeLock não concedido pelo SO:', e);
     }
     return false;
+  }
+
+  /**
+   * Solicita exclusão de otimização de bateria exclusivamente sob ação manual do usuário,
+   * com captura total de erros para jamais derrubar o aplicativo.
+   */
+  public solicitarExclusaoOtimizacaoBateriaManual(): boolean {
+    try {
+      const bridge = typeof window !== 'undefined' ? (window as any).NativeForegroundService : null;
+      if (!bridge || typeof bridge.requestIgnoreBatteryOptimizations !== 'function') {
+        return false;
+      }
+      if (typeof bridge.isIgnoringBatteryOptimizations === 'function' && bridge.isIgnoringBatteryOptimizations()) {
+        return true;
+      }
+      bridge.requestIgnoreBatteryOptimizations();
+      return true;
+    } catch (e) {
+      console.warn('[TelemetriaService] Falha tratada ao abrir otimização de bateria:', e);
+      return false;
+    }
   }
 
   /**

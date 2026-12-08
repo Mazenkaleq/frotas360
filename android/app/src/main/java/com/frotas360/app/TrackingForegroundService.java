@@ -1073,18 +1073,38 @@ public class TrackingForegroundService extends Service implements LocationListen
             .setSound(null)
             .build();
 
-        // Conforme manuais Android: valida permissão antes de invocar ServiceCompat.startForeground com FOREGROUND_SERVICE_TYPE_LOCATION
-        boolean temPermissaoLocalizacao = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        // Conforme contrato estrito do Android 14–16 (targetSdk 36): só inclui cada foregroundServiceType
+        // se a respectiva permissão de runtime já estiver concedida, evitando SecurityException fatal.
+        try {
+            boolean temPermissaoLocalizacao = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                    || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+            boolean temPermissaoBluetooth = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                    || ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && temPermissaoLocalizacao) {
-            int serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+                int serviceType = 0;
+                if (temPermissaoLocalizacao) {
+                    serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+                }
+                if (temPermissaoBluetooth) {
+                    serviceType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+                }
+                if (serviceType == 0) {
+                    Log.w(TAG, "iniciarEmPrimeiroPlano adiado: sem permissão de localização ou Bluetooth no Android 14+. Encerrando serviço com segurança.");
+                    stopSelf();
+                    return;
+                }
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && temPermissaoLocalizacao) {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+            } else {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, 0);
             }
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType);
-        } else {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, 0);
+        } catch (Throwable errFgs) {
+            Log.e(TAG, "Exceção tratada em iniciarEmPrimeiroPlano (evitando crash do app): " + errFgs.getMessage());
+            try {
+                stopSelf();
+            } catch (Throwable ignored) {}
         }
     }
 

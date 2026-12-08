@@ -64,6 +64,10 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void startService() {
             try {
+                if (!temPermissaoBasicaForegroundService()) {
+                    Log.w(TAG, "startService ignorado: permissões de localização/Bluetooth ainda não concedidas.");
+                    return;
+                }
                 // TrackingForegroundService gerencia diretamente o WakeLock de CPU, amostragem contínua de GPS
                 // e sincronização REST com o Supabase sem dependência da WebView suspensa
                 Intent trackingIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
@@ -72,33 +76,37 @@ public class MainActivity extends BridgeActivity {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try {
                         startForegroundService(trackingIntent);
-                    } catch (Exception errTrack) {
-                        Log.e(TAG, "Erro ao iniciar TrackingForegroundService: " + errTrack.getMessage());
+                    } catch (Throwable errTrack) {
+                        Log.e(TAG, "Erro tratado ao iniciar TrackingForegroundService: " + errTrack.getMessage());
                     }
                 } else {
                     MainActivity.this.startService(trackingIntent);
                 }
-            } catch (Exception e) {
-                e.printStackTrace();
+            } catch (Throwable e) {
+                Log.w(TAG, "Exceção tratada em startService: " + e.getMessage());
             }
         }
 
         @JavascriptInterface
         public void acquireWakeLock() {
             try {
+                if (!temPermissaoBasicaForegroundService()) {
+                    Log.w(TAG, "acquireWakeLock ignorado: permissões de localização/Bluetooth ainda não concedidas.");
+                    return;
+                }
                 Intent trackingIntent = new Intent(MainActivity.this, TrackingForegroundService.class);
                 trackingIntent.setAction(TrackingForegroundService.ACTION_START_TRACKING);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try {
                         startForegroundService(trackingIntent);
-                    } catch (Exception err) {
-                        Log.e(TAG, "Erro ao iniciar TrackingForegroundService no acquireWakeLock: " + err.getMessage());
+                    } catch (Throwable errTrack) {
+                        Log.e(TAG, "Erro tratado ao iniciar TrackingForegroundService no acquireWakeLock: " + errTrack.getMessage());
                     }
                 } else {
                     MainActivity.this.startService(trackingIntent);
                 }
-            } catch (Exception e) {
-                e.printStackTrace();
+            } catch (Throwable e) {
+                Log.w(TAG, "Exceção tratada em acquireWakeLock: " + e.getMessage());
             }
         }
 
@@ -241,28 +249,54 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void requestIgnoreBatteryOptimizations() {
-            solicitarExclusaoOtimizacaoBateria();
+            // Executa sempre na UI thread com proteção completa contra falhas de Intent/OEM
+            runOnUiThread(() -> solicitarExclusaoOtimizacaoBateria());
+        }
+    }
+
+    private boolean temPermissaoBasicaForegroundService() {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                return true;
+            }
+            boolean locOk = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                    || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+            boolean btOk = ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+            return locOk || btOk;
+        } catch (Throwable t) {
+            return false;
         }
     }
 
     private void solicitarExclusaoOtimizacaoBateria() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
                 PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
                 if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
-                    Intent intent = new Intent();
-                    intent.setAction(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
                     intent.setData(Uri.parse("package:" + getPackageName()));
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(intent);
-                }
-            } catch (Exception e) {
-                try {
-                    // Fallback para tela geral de configurações de bateria se a intent direta falhar
+                    if (intent.resolveActivity(getPackageManager()) != null) {
+                        startActivity(intent);
+                        return;
+                    }
                     Intent fallbackIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-                    fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(fallbackIntent);
-                } catch (Exception ignored) {}
+                    if (fallbackIntent.resolveActivity(getPackageManager()) != null) {
+                        startActivity(fallbackIntent);
+                    }
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "Erro tratado ao solicitar exclusão de otimização de bateria: " + e.getMessage());
+                try {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Intent fallbackIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                        if (fallbackIntent.resolveActivity(getPackageManager()) != null) {
+                            startActivity(fallbackIntent);
+                        }
+                    }
+                } catch (Throwable ignored) {}
             }
         }
     }
