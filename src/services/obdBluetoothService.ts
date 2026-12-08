@@ -106,7 +106,29 @@ class ObdBluetoothService {
   }
 
   public isNativeAndroid(): boolean {
-    return typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
+    try {
+      return typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Verifica via ponte nativa se BLUETOOTH_CONNECT/BLUETOOTH_SCAN já foram concedidas
+   * no Android 12+ (API 31+) antes de chamar BluetoothSerial.list(), evitando
+   * SecurityException fatal na abertura do aplicativo logo após o splash.
+   */
+  private temPermissaoBluetoothNativa(): boolean {
+    if (!this.isNativeAndroid()) return true;
+    try {
+      const bridge = typeof window !== 'undefined' ? (window as any).NativeForegroundService : null;
+      if (bridge && typeof bridge.hasBluetoothPermissions === 'function') {
+        return Boolean(bridge.hasBluetoothPermissions());
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   public subscribe(listener: ObdListener): () => void {
@@ -292,6 +314,12 @@ class ObdBluetoothService {
    * Modo Nativo Android: Lista dispositivos emparelhados e conecta via SPP (RFCOMM)
    */
   private async conectarNativoSPP(): Promise<boolean> {
+    if (!this.temPermissaoBluetoothNativa()) {
+      this.telemetria.status = 'desconectado';
+      this.notify();
+      throw new Error('Permissão Bluetooth (Dispositivos Próximos) pendente. Conceda a permissão nas configurações do app.');
+    }
+
     this.telemetria.status = 'conectando';
     this.notify();
 
@@ -528,6 +556,12 @@ class ObdBluetoothService {
 
     try {
       if (this.isNativeAndroid()) {
+        if (!this.temPermissaoBluetoothNativa()) {
+          console.debug('[OBD Reconexão] Aguardando permissão BLUETOOTH_CONNECT/SCAN antes de listar dispositivos.');
+          this.isReconnecting = false;
+          return false;
+        }
+
         const isEnabled = await BluetoothSerial.isEnabled().catch(() => false);
         if (!isEnabled) {
           this.isReconnecting = false;

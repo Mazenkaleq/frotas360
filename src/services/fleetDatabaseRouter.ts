@@ -1,4 +1,5 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { sqliteStorage } from './sqliteStorageService';
 
 export type DatabaseProvider = 'supabase' | 'd1' | 'dual';
 
@@ -38,12 +39,35 @@ export class FleetDatabaseRouter {
   /**
    * Permite alterar dinamicamente o provedor ativo (mantido compatível)
    */
-  public setActiveProvider(provider: DatabaseProvider): void {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(PROVIDER_STORAGE_KEY, 'supabase');
-      localStorage.setItem(LEGACY_ENGINE_KEY, 'supabase');
-      window.dispatchEvent(new Event('frotas360-db-provider-changed'));
+  public setActiveProvider(_provider: DatabaseProvider): void {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(PROVIDER_STORAGE_KEY, 'supabase');
+        localStorage.setItem(LEGACY_ENGINE_KEY, 'supabase');
+      }
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new Event('frotas360-db-provider-changed'));
+      }
+    } catch (err) {
+      console.warn('[FleetRouter] Aviso ao gravar preferência de provedor:', err);
     }
+  }
+
+  /**
+   * Inicializa com segurança as camadas SQLite (offline) e Supabase (online)
+   * durante o boot do app sem jamais lançar exceção não tratada.
+   */
+  public async inicializarCamadasBanco(): Promise<{ sqlitePronto: boolean; supabasePronto: boolean }> {
+    let sqlitePronto = false;
+    try {
+      sqlitePronto = await sqliteStorage.init();
+    } catch (err) {
+      console.warn('[FleetRouter] SQLite não inicializado no boot (fallback seguro ativo):', err);
+      sqlitePronto = false;
+    }
+
+    const supabasePronto = this.isSupabaseReady();
+    return { sqlitePronto, supabasePronto };
   }
 
   /**
@@ -144,6 +168,17 @@ export class FleetDatabaseRouter {
    */
   public isSupabaseReady(): boolean {
     return isSupabaseConfigured && !!supabase;
+  }
+
+  /**
+   * Verifica se o SQLite nativo está pronto para persistência offline
+   */
+  public isSqliteReady(): boolean {
+    try {
+      return sqliteStorage.isAvailable();
+    } catch {
+      return false;
+    }
   }
 }
 

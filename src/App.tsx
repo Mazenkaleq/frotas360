@@ -22,6 +22,24 @@ import { Login } from './pages/Login';
 import { PainelCondutorNativo } from './pages/PainelCondutorNativo';
 import { AgenteOBD4G } from './pages/AgenteOBD4G';
 import { obdBluetoothService } from './services/obdBluetoothService';
+import { fleetDatabaseRouter } from './services/fleetDatabaseRouter';
+
+function isNativeCapacitorSafe(): boolean {
+  try {
+    return typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+function lerSessionStorageSeguro(chave: string): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    return window.sessionStorage.getItem(chave);
+  } catch {
+    return null;
+  }
+}
 
 export function useSilentAutoUpdate() {
   useEffect(() => {
@@ -68,57 +86,72 @@ const AppContent: React.FC = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
 
   useEffect(() => {
-    inicializar();
+    let montado = true;
 
-    // No ambiente móvel/APK ou PWA condutor, dispara reconexão automática e ativa Keep-Alive do OBD2 no boot global
-    const isNativePlatform = typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
+    // 1. Inicializa camadas de banco (SQLite offline + Supabase) de forma segura e não-bloqueante
+    fleetDatabaseRouter.inicializarCamadasBanco().catch((err) => {
+      console.warn('[App Boot] Falha não-fatal ao aquecer SQLite/Router:', err);
+    });
+
+    // 2. Inicializa estado global protegido contra queda de rede ou timeout na abertura
+    Promise.resolve(inicializar()).catch((err) => {
+      console.warn('[App Boot] Falha não-fatal na inicialização da store:', err);
+    });
+
+    // 3. No ambiente móvel/APK ou PWA condutor, inicia serviços de hardware de forma segura e adiada
+    //    para não conflitar com a tela de splash nem disparar SecurityException antes das permissões Android 12+.
+    const isNativePlatform = isNativeCapacitorSafe();
     const isRotaCondutor = typeof window !== 'undefined' && (
-      window.location.pathname.startsWith('/condutor') || 
+      window.location.pathname.startsWith('/condutor') ||
       window.location.pathname.startsWith('/motorista') ||
       isNativePlatform
     );
 
+    let bootHardwareTimer: ReturnType<typeof setTimeout> | null = null;
+
     if (isRotaCondutor) {
-      console.log('[App Boot] Disparando inicialização automática e reconexão silenciosa com OBD2 Bluetooth (Retry Loop a cada 8s)...');
-      obdBluetoothService.iniciarRetryLoopAutonomo();
+      bootHardwareTimer = setTimeout(() => {
+        if (!montado) return;
 
-      // Solicitação unificada em lote de permissões de hardware no primeiro acesso
-      const solicitarPermissoesHardware = async () => {
         try {
-          // 1. Permissão de Geolocalização (GPS)
-          if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
-            navigator.geolocation.getCurrentPosition(
-              () => console.log('[Permissoes] GPS autorizado com sucesso.'),
-              (err) => console.debug('[Permissoes] GPS status:', err.message),
-              { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
-            );
-          }
-
-          // 2. Permissão de Notificações
-          if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-            await Notification.requestPermission().catch(() => {});
-          }
-
-          // 3. Permissão de Câmera / Mídia (QR Code e Leitura Visual)
-          if (typeof navigator !== 'undefined' && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-            const cameraJaPedida = localStorage.getItem('frotas360_camera_solicitada');
-            if (!cameraJaPedida) {
-              localStorage.setItem('frotas360_camera_solicitada', 'true');
-              navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
-                .then(stream => {
-                  stream.getTracks().forEach(track => track.stop());
-                  console.log('[Permissoes] Câmera autorizada com sucesso.');
-                })
-                .catch(err => console.debug('[Permissoes] Câmera status:', err.message));
-            }
-          }
-        } catch (e) {
-          console.debug('[Permissoes] Solicitação em lote concluída com ressalvas:', e);
+          console.log('[App Boot] Iniciando monitor autônomo de OBD2 Bluetooth com guarda de permissão...');
+          obdBluetoothService.iniciarRetryLoopAutonomo();
+        } catch (obdErr) {
+          console.warn('[App Boot] Aviso ao iniciar retry loop OBD2:', obdErr);
         }
-      };
 
-      solicitarPermissoesHardware();
+        // Solicitação leve e tolerante a falhas de GPS/Notificações (câmera é solicitada sob demanda ao abrir o scanner)
+        const solicitarPermissoesBasicas = async () => {
+          try {
+            if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+              navigator.geolocation.getCurrentPosition(
+                () => console.log('[Permissoes] GPS autorizado com sucesso.'),
+                (err) => console.debug('[Permissoes] GPS status:', err?.message),
+                { enableHighAccuracy: false, timeout: 5000, maximumAge: 30000 }
+              );
+            }
+
+            if (
+              !isNativePlatform &&
+              typeof window !== 'undefined' &&
+              'Notification' in window &&
+              Notification.permission === 'default'
+            ) {
+              await Notification.requestPermission().catch(() => {});
+            }
+          } catch (e) {
+            console.debug('[Permissoes] Solicitação inicial concluída com ressalvas:', e);
+          }
+        };
+
+        solicitarPermissoesBasicas().catch(() => {});
+      }, isNativePlatform ? 1600 : 400);
     }
+
+    return () => {
+      montado = false;
+      if (bootHardwareTimer) clearTimeout(bootHardwareTimer);
+    };
   }, []);
 
   // Mapeamento de permissão para garantir que o usuário não fique preso em tela bloqueada
@@ -209,8 +242,12 @@ const AppContent: React.FC = () => {
 
   // MODO NATIVO CAPACITOR (APK ANDROID):
   // O APK é o cockpit operacional nativo do condutor com Bluetooth Serial SPP
-  const isNative = typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
-  const querLoginAdmin = typeof window !== 'undefined' && (window.location.pathname === '/login' || window.location.search.includes('admin=true') || window.sessionStorage.getItem('frotas360_acesso_admin') === '1');
+  const isNative = isNativeCapacitorSafe();
+  const querLoginAdmin =
+    typeof window !== 'undefined' &&
+    (window.location.pathname === '/login' ||
+      window.location.search.includes('admin=true') ||
+      lerSessionStorageSeguro('frotas360_acesso_admin') === '1');
 
   if (isNative && !querLoginAdmin && !usuarioAtual) {
     return <PainelCondutorNativo />;

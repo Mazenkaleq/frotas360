@@ -38,7 +38,11 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
   private initPromise: Promise<boolean> | null = null;
 
   constructor() {
-    this.isNative = Capacitor.isNativePlatform();
+    try {
+      this.isNative = typeof Capacitor !== 'undefined' && Capacitor.isNativePlatform();
+    } catch {
+      this.isNative = false;
+    }
   }
 
   public isAvailable(): boolean {
@@ -46,6 +50,7 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
   }
 
   public async init(): Promise<boolean> {
+    if (this.isInitialized && this.db !== null) return true;
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
@@ -56,7 +61,14 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
         return false;
       }
 
-      try {
+      if (!CapacitorSQLite) {
+        console.warn('[SqliteStorage] Plugin CapacitorSQLite indisponível no bridge nativo.');
+        this.isInitialized = false;
+        this.initPromise = null;
+        return false;
+      }
+
+      const executarInitInterno = async (): Promise<boolean> => {
         console.log('[SqliteStorage] Inicializando conexão SQLite nativa...');
         this.sqliteConnection = new SQLiteConnection(CapacitorSQLite);
 
@@ -230,9 +242,31 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
         this.isInitialized = true;
         console.log('[SqliteStorage] SQLite nativo inicializado e tabelas estruturadas com sucesso.');
         return true;
+      };
+
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
+      try {
+        const resultado = await Promise.race<boolean>([
+          executarInitInterno(),
+          new Promise<boolean>((resolve) => {
+            timeoutId = setTimeout(() => {
+              console.warn('[SqliteStorage] Timeout (8s) ao inicializar SQLite nativo no boot; prosseguindo sem travar a interface.');
+              resolve(false);
+            }, 8000);
+          })
+        ]);
+        if (timeoutId) clearTimeout(timeoutId);
+        if (!resultado) {
+          this.isInitialized = false;
+          this.initPromise = null;
+        }
+        return resultado;
       } catch (err) {
-        console.error('[SqliteStorage] Erro ao inicializar SQLite nativo:', err);
+        if (timeoutId) clearTimeout(timeoutId);
+        console.error('[SqliteStorage] Erro ao inicializar SQLite nativo (capturado com segurança):', err);
         this.isInitialized = false;
+        this.db = null;
+        this.initPromise = null;
         return false;
       }
     })();
