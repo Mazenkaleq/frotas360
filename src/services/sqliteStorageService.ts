@@ -1,8 +1,15 @@
 import { Capacitor } from '@capacitor/core';
 import { CapacitorSQLite, SQLiteConnection, SQLiteDBConnection } from '@capacitor-community/sqlite';
-import { PontoOfflineFila } from '../types';
+import { PontoOfflineFila, Veiculo } from '../types';
 
 export const SQLITE_DB_NAME = 'frotas360_local_db';
+
+function normalizarMacParaSqlite(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const hex = raw.trim().replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  if (!/^[0-9A-F]{12}$/.test(hex)) return '';
+  return hex.match(/.{2}/g)?.join(':') || '';
+}
 
 export interface ISqliteStorageService {
   isAvailable(): boolean;
@@ -28,6 +35,10 @@ export interface ISqliteStorageService {
   getConnection(): Promise<SQLiteDBConnection | null>;
   salvarPontoOfflineSeguro(ponto: { sessaoId: string; lat: number; lng: number; timestamp?: number }): Promise<void>;
   obterUltimosDiagnosticos(limite?: number): Promise<any[]>;
+  salvarVeiculosCache(veiculos: Veiculo[]): Promise<void>;
+  salvarVeiculoCache(veiculo: Veiculo): Promise<void>;
+  obterVeiculosCache(tenantId?: string | number): Promise<Veiculo[]>;
+  buscarVeiculoPorMacCache(mac: string, tenantId?: string | number): Promise<Veiculo | null>;
 }
 
 class SqliteStorageServiceImpl implements ISqliteStorageService {
@@ -199,6 +210,22 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
 
           CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sessao ON pontos_trajeto (sessao_id);
           CREATE INDEX IF NOT EXISTS idx_pontos_trajeto_sync ON pontos_trajeto (sincronizado);
+
+          CREATE TABLE IF NOT EXISTS veiculos_cache (
+            id TEXT PRIMARY KEY,
+            tenant_id TEXT NOT NULL,
+            placa TEXT NOT NULL,
+            marca TEXT,
+            modelo TEXT,
+            tipo_fonte_rastreamento TEXT,
+            nome_bluetooth TEXT,
+            obd_mac_bluetooth TEXT,
+            payload_json TEXT NOT NULL,
+            atualizado_em TEXT NOT NULL
+          );
+
+          CREATE INDEX IF NOT EXISTS idx_veiculos_cache_mac ON veiculos_cache (obd_mac_bluetooth);
+          CREATE INDEX IF NOT EXISTS idx_veiculos_cache_tenant ON veiculos_cache (tenant_id);
         `;
 
         await this.db.execute(ddl);
@@ -738,6 +765,114 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       sessao_id: 'aguardando_ciclo',
       criado_em: new Date().toISOString()
     }];
+  }
+
+  public async salvarVeiculoCache(veiculo: Veiculo): Promise<void> {
+    if (!veiculo || !veiculo.id) return;
+    if (!this.isAvailable() || !this.db) return;
+    try {
+      const macNorm = normalizarMacParaSqlite(
+        veiculo.obd_mac_bluetooth ||
+          veiculo.bluetooth_mac_dispositivo ||
+          veiculo.dispositivo?.mac_bluetooth ||
+          veiculo.dispositivo?.identificador_hardware ||
+          veiculo.dispositivo?.imei
+      );
+      const veiculoNormalizado: Veiculo = {
+        ...veiculo,
+        obd_mac_bluetooth: macNorm || null,
+        bluetooth_mac_dispositivo: macNorm || null
+      };
+      await this.db.run(
+        `INSERT OR REPLACE INTO veiculos_cache (
+          id, tenant_id, placa, marca, modelo, tipo_fonte_rastreamento,
+          nome_bluetooth, obd_mac_bluetooth, payload_json, atualizado_em
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        [
+          String(veiculo.id),
+          String(veiculo.tenant_id || ''),
+          String(veiculo.placa || '').toUpperCase(),
+          String(veiculo.marca || ''),
+          String(veiculo.modelo || ''),
+          String(veiculo.tipo_fonte_rastreamento || ''),
+          veiculo.nome_bluetooth || veiculo.bluetooth_nome_dispositivo || null,
+          macNorm || null,
+          JSON.stringify(veiculoNormalizado),
+          new Date().toISOString()
+        ]
+      );
+    } catch (err) {
+      console.warn('[SqliteStorage] Aviso ao salvar viatura no cache SQLite:', err);
+    }
+  }
+
+  public async salvarVeiculosCache(veiculos: Veiculo[]): Promise<void> {
+    if (!Array.isArray(veiculos) || veiculos.length === 0) return;
+    if (!this.isAvailable() || !this.db) return;
+    for (const v of veiculos) {
+      await this.salvarVeiculoCache(v);
+    }
+  }
+
+  public async obterVeiculosCache(tenantId?: string | number): Promise<Veiculo[]> {
+    if (!this.isAvailable() || !this.db) return [];
+    try {
+      const res = tenantId
+        ? await this.db.query(
+            `SELECT payload_json, obd_mac_bluetooth, nome_bluetooth FROM veiculos_cache WHERE tenant_id = ? ORDER BY atualizado_em DESC;`,
+            [String(tenantId)]
+          )
+        : await this.db.query(
+            `SELECT payload_json, obd_mac_bluetooth, nome_bluetooth FROM veiculos_cache ORDER BY atualizado_em DESC;`
+          );
+      if (!res.values || res.values.length === 0) return [];
+      const lista: Veiculo[] = [];
+      for (const row of res.values) {
+        try {
+          const parsed = JSON.parse(String(row.payload_json || '{}')) as Veiculo;
+          if (parsed && parsed.id) {
+            const mac = normalizarMacParaSqlite(row.obd_mac_bluetooth || parsed.obd_mac_bluetooth || parsed.bluetooth_mac_dispositivo);
+            parsed.obd_mac_bluetooth = mac || null;
+            parsed.bluetooth_mac_dispositivo = mac || null;
+            if (row.nome_bluetooth && !parsed.nome_bluetooth) {
+              parsed.nome_bluetooth = row.nome_bluetooth;
+            }
+            lista.push(parsed);
+          }
+        } catch {}
+      }
+      return lista;
+    } catch (err) {
+      console.warn('[SqliteStorage] Aviso ao ler viaturas do cache SQLite:', err);
+      return [];
+    }
+  }
+
+  public async buscarVeiculoPorMacCache(mac: string, tenantId?: string | number): Promise<Veiculo | null> {
+    const macNorm = normalizarMacParaSqlite(mac);
+    if (!macNorm) return null;
+    if (!this.isAvailable() || !this.db) return null;
+    try {
+      const res = tenantId
+        ? await this.db.query(
+            `SELECT payload_json, obd_mac_bluetooth, nome_bluetooth FROM veiculos_cache WHERE UPPER(obd_mac_bluetooth) = ? AND tenant_id = ? LIMIT 1;`,
+            [macNorm, String(tenantId)]
+          )
+        : await this.db.query(
+            `SELECT payload_json, obd_mac_bluetooth, nome_bluetooth FROM veiculos_cache WHERE UPPER(obd_mac_bluetooth) = ? LIMIT 1;`,
+            [macNorm]
+          );
+      if (!res.values || res.values.length === 0) return null;
+      const row = res.values[0];
+      const parsed = JSON.parse(String(row.payload_json || '{}')) as Veiculo;
+      if (!parsed || !parsed.id) return null;
+      parsed.obd_mac_bluetooth = macNorm;
+      parsed.bluetooth_mac_dispositivo = macNorm;
+      return parsed;
+    } catch (err) {
+      console.warn('[SqliteStorage] Aviso ao buscar viatura por MAC no SQLite:', err);
+      return null;
+    }
   }
 }
 

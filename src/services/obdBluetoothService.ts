@@ -16,6 +16,22 @@
 import { Capacitor } from '@capacitor/core';
 import { BluetoothSerial } from '@awesome-cordova-plugins/bluetooth-serial';
 import { supabase } from './supabaseClient';
+import { sqliteStorage } from './sqliteStorageService';
+
+/**
+ * Normaliza um endereço MAC Bluetooth para o formato canônico XX:XX:XX:XX:XX:XX (maiúsculo).
+ * Retorna string vazia se o valor não for um endereço MAC válido de 12 dígitos hexadecimais.
+ */
+export function normalizarMacBluetooth(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const hex = raw.trim().replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  if (!/^[0-9A-F]{12}$/.test(hex)) return '';
+  return hex.match(/.{2}/g)?.join(':') || '';
+}
+
+export function isMacBluetoothValido(raw: unknown): boolean {
+  return Boolean(normalizarMacBluetooth(raw));
+}
 
 export interface ObdTelemetria {
   rpm: number;
@@ -29,6 +45,7 @@ export interface ObdTelemetria {
   conectado?: boolean;
   ignicao?: boolean;
   dispositivoNome: string | null;
+  dispositivoMac?: string | null;
   ultimoComando?: string;
   atualizadoEm: string;
 }
@@ -81,6 +98,7 @@ class ObdBluetoothService {
   private reconnectBackoffMs: number = 2000;
   private maxReconnectBackoffMs: number = 4000;
   private reconnectTimeoutTimer: any = null;
+  private macsConhecidos: Set<string> = new Set();
 
   private telemetria: ObdTelemetria = {
     rpm: 0,
@@ -93,6 +111,7 @@ class ObdBluetoothService {
     status: 'desconectado',
     conectado: false,
     dispositivoNome: null,
+    dispositivoMac: null,
     atualizadoEm: new Date().toISOString()
   };
 
@@ -103,6 +122,21 @@ class ObdBluetoothService {
       ObdBluetoothService.instance = new ObdBluetoothService();
     }
     return ObdBluetoothService.instance;
+  }
+
+  public setMacsConhecidos(macs: Array<string | null | undefined>): void {
+    const proximo = new Set<string>();
+    for (const m of macs || []) {
+      const norm = normalizarMacBluetooth(m);
+      if (norm) proximo.add(norm);
+    }
+    this.macsConhecidos = proximo;
+  }
+
+  public getConnectedMac(): string {
+    return normalizarMacBluetooth(
+      this.telemetria.dispositivoMac || this.device?.address || this.device?.id
+    );
   }
 
   public isNativeAndroid(): boolean {
@@ -118,7 +152,7 @@ class ObdBluetoothService {
    * no Android 12+ (API 31+) antes de chamar BluetoothSerial.list(), evitando
    * SecurityException fatal na abertura do aplicativo logo após o splash.
    */
-  private temPermissaoBluetoothNativa(): boolean {
+  public temPermissaoBluetoothNativa(): boolean {
     if (!this.isNativeAndroid()) return true;
     try {
       const bridge = typeof window !== 'undefined' ? (window as any).NativeForegroundService : null;
@@ -349,19 +383,27 @@ class ObdBluetoothService {
         return false;
       }
 
-      // Procura primeiro pelo ID salvo ou por nomes padrão de adaptadores OBD2 / ELM327
-      const savedAddress = typeof localStorage !== 'undefined' ? localStorage.getItem('frotas360_obd_paired_id') : null;
-      let target = bondedDevices.find((d: any) => {
-        const nomeUpper = String(d.name || '').toUpperCase();
-        return (
-          (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
-          nomeUpper.includes('OBD') ||
-          nomeUpper.includes('ELM') ||
-          nomeUpper.includes('V-LINK') ||
-          nomeUpper.includes('VGATE') ||
-          nomeUpper.includes('CHX')
-        );
-      });
+      // 1. Prioriza MAC de viatura cadastrada no painel/SQLite; 2. ID salvo anteriormente; 3. Nomes padrão ELM327
+      const savedAddress = typeof localStorage !== 'undefined' ? (localStorage.getItem('frotas360_obd_paired_id') || localStorage.getItem('frotas360_obd_mac')) : null;
+      const savedMacNorm = normalizarMacBluetooth(savedAddress);
+      let target =
+        bondedDevices.find((d: any) => {
+          const devMac = normalizarMacBluetooth(d.address || d.id);
+          return Boolean(devMac) && this.macsConhecidos.has(devMac);
+        }) ||
+        bondedDevices.find((d: any) => {
+          const nomeUpper = String(d.name || '').toUpperCase();
+          const devMac = normalizarMacBluetooth(d.address || d.id);
+          return (
+            (savedMacNorm && devMac === savedMacNorm) ||
+            (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
+            nomeUpper.includes('OBD') ||
+            nomeUpper.includes('ELM') ||
+            nomeUpper.includes('V-LINK') ||
+            nomeUpper.includes('VGATE') ||
+            nomeUpper.includes('CHX')
+          );
+        });
 
       // Se não encontrou por filtro, utiliza o primeiro dispositivo emparelhado
       if (!target && bondedDevices.length > 0) {
@@ -375,7 +417,8 @@ class ObdBluetoothService {
       }
 
       const targetAddress = target.address || target.id;
-      console.log('[OBD Nativo SPP] Conectando a:', target.name, targetAddress);
+      const targetMacNorm = normalizarMacBluetooth(targetAddress);
+      console.log('[OBD Nativo SPP] Conectando a:', target.name, targetMacNorm || targetAddress);
 
       await this.conectarCanalRfcomm(targetAddress, 6000);
 
@@ -384,13 +427,15 @@ class ObdBluetoothService {
       this.device = target;
 
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('frotas360_obd_paired_id', targetAddress);
+        localStorage.setItem('frotas360_obd_paired_id', targetMacNorm || targetAddress);
+        localStorage.setItem('frotas360_obd_mac', targetMacNorm || targetAddress);
         localStorage.setItem('frotas360_obd_paired_name', target.name || 'OBD2 Serial');
       }
 
       this.telemetria.conectado = true;
       this.telemetria.status = 'conectado_bluetooth';
       this.telemetria.dispositivoNome = target.name || 'OBD2 Serial SPP';
+      this.telemetria.dispositivoMac = targetMacNorm || null;
       this.reconnectBackoffMs = 2000;
       this.tentativasReconexaoLoop = 0;
       this.notify();
@@ -575,17 +620,25 @@ class ObdBluetoothService {
         }
 
         const savedAddress = typeof localStorage !== 'undefined' ? (localStorage.getItem('frotas360_obd_paired_id') || localStorage.getItem('frotas360_obd_mac')) : null;
-        let target = bondedDevices.find((d: any) => {
-          const nomeUpper = String(d.name || '').toUpperCase();
-          return (
-            (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
-            nomeUpper.includes('OBD') ||
-            nomeUpper.includes('ELM') ||
-            nomeUpper.includes('V-LINK') ||
-            nomeUpper.includes('VGATE') ||
-            nomeUpper.includes('CHX')
-          );
-        });
+        const savedMacNorm = normalizarMacBluetooth(savedAddress);
+        let target =
+          bondedDevices.find((d: any) => {
+            const devMac = normalizarMacBluetooth(d.address || d.id);
+            return Boolean(devMac) && this.macsConhecidos.has(devMac);
+          }) ||
+          bondedDevices.find((d: any) => {
+            const nomeUpper = String(d.name || '').toUpperCase();
+            const devMac = normalizarMacBluetooth(d.address || d.id);
+            return (
+              (savedMacNorm && devMac === savedMacNorm) ||
+              (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
+              nomeUpper.includes('OBD') ||
+              nomeUpper.includes('ELM') ||
+              nomeUpper.includes('V-LINK') ||
+              nomeUpper.includes('VGATE') ||
+              nomeUpper.includes('CHX')
+            );
+          });
 
         // Se ainda não encontrou e houver dispositivo salvo, tenta ele; senão o primeiro dispositivo pareado
         if (!target && bondedDevices.length > 0) {
@@ -598,12 +651,13 @@ class ObdBluetoothService {
         }
 
         const targetAddress = target.address || target.id;
-        console.log('[OBD Auto SPP] Reconectando silenciosamente ao leitor:', target.name, targetAddress);
+        const targetMacNorm = normalizarMacBluetooth(targetAddress);
+        console.log('[OBD Auto SPP] Reconectando silenciosamente ao leitor:', target.name, targetMacNorm || targetAddress);
 
         try {
           if (typeof localStorage !== 'undefined') {
-            localStorage.setItem('frotas360_obd_paired_id', targetAddress);
-            localStorage.setItem('frotas360_obd_mac', targetAddress);
+            localStorage.setItem('frotas360_obd_paired_id', targetMacNorm || targetAddress);
+            localStorage.setItem('frotas360_obd_mac', targetMacNorm || targetAddress);
           }
         } catch (e) {}
 
@@ -625,6 +679,7 @@ class ObdBluetoothService {
         this.telemetria.conectado = true;
         this.telemetria.status = 'conectado_bluetooth';
         this.telemetria.dispositivoNome = target.name || 'OBD2 Serial SPP';
+        this.telemetria.dispositivoMac = targetMacNorm || null;
         this.reconnectBackoffMs = 2000;
         this.tentativasReconexaoLoop = 0;
         this.notify();
@@ -1503,6 +1558,68 @@ class ObdBluetoothService {
     return Math.round(this.distanciaAcumuladaMetros || 0);
   }
 
+  /**
+   * Conecta diretamente a um adaptador OBD2 Bluetooth específico pelo endereço MAC (ex.: vínculo da viatura).
+   */
+  public async conectarPorMac(macAddress: string, dispositivoNome?: string): Promise<boolean> {
+    const macNorm = normalizarMacBluetooth(macAddress);
+    if (!macNorm) return false;
+    if (!this.isNativeAndroid() || !this.temPermissaoBluetoothNativa()) return false;
+
+    if (this.isConnected && this.getConnectedMac() === macNorm) {
+      return true;
+    }
+
+    try {
+      const isEnabled = await BluetoothSerial.isEnabled().catch(() => false);
+      if (!isEnabled) return false;
+
+      try {
+        const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+        if (btRaw && typeof btRaw.disconnect === 'function') {
+          await new Promise<void>((res) => btRaw.disconnect(() => res(), () => res()));
+        }
+      } catch {}
+
+      this.telemetria.status = 'conectando';
+      this.notify();
+
+      await this.conectarCanalRfcomm(macNorm, 5000);
+
+      this.isConnected = true;
+      this.modoConexao = 'spp';
+      this.device = { name: dispositivoNome || 'OBD2 Serial SPP', address: macNorm, id: macNorm };
+
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('frotas360_obd_paired_id', macNorm);
+          localStorage.setItem('frotas360_obd_mac', macNorm);
+          if (dispositivoNome) localStorage.setItem('frotas360_obd_paired_name', dispositivoNome);
+        }
+      } catch {}
+
+      this.telemetria.conectado = true;
+      this.telemetria.status = 'conectado_bluetooth';
+      this.telemetria.dispositivoNome = dispositivoNome || 'OBD2 Serial SPP';
+      this.telemetria.dispositivoMac = macNorm;
+      this.reconnectBackoffMs = 2000;
+      this.tentativasReconexaoLoop = 0;
+      this.notify();
+
+      const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+      if (btRaw && typeof btRaw.unsubscribe === 'function') {
+        btRaw.unsubscribe(() => {}, () => {});
+      }
+
+      await this.inicializarChipELM();
+      this.iniciarKeepAliveLoop();
+      return true;
+    } catch (err) {
+      console.warn(`[OBD Nativo SPP] Falha ao conectar diretamente ao MAC ${macNorm}:`, err);
+      return false;
+    }
+  }
+
   public desconectar(tentarReconectarAutomaticamente: boolean = false): void {
     if (this.desconexaoAgendadaTimer) {
       clearTimeout(this.desconexaoAgendadaTimer);
@@ -1563,6 +1680,7 @@ class ObdBluetoothService {
       status: 'desconectado',
       conectado: false,
       dispositivoNome: null,
+      dispositivoMac: null,
       atualizadoEm: new Date().toISOString()
     };
     this.notify();
@@ -1578,108 +1696,14 @@ class ObdBluetoothService {
 export const obdBluetoothService = ObdBluetoothService.getInstance();
 
 /**
- * Tenta autoconexão por proximidade cruzando viaturas cadastradas no Supabase com dispositivos pareados no Android (Zero-Touch)
+ * Tenta autoconexão por proximidade cruzando viaturas cadastradas (Supabase/SQLite) com dispositivos pareados no Android (Zero-Touch)
  */
-export async function tentarAutoConexaoZeroTouch(): Promise<{ placa: string; conectado: boolean } | null> {
+export async function tentarAutoConexaoZeroTouch(): Promise<{ placa: string; conectado: boolean; macAddress?: string } | null> {
   try {
-    console.log("[ZERO-TOUCH] Iniciando varredura automática de proximidade OBD2...");
-
-    // 1. Busca no Supabase as viaturas cadastradas que usam OBD2 Bluetooth (tabela 'veiculos' ou 'viaturas')
-    let viaturas: any[] | null = null;
-    if (supabase) {
-      try {
-        const { data: vts, error: errVts } = await supabase
-          .from('viaturas')
-          .select('placa, modelo, obd_nome_bluetooth')
-          .eq('modalidade_rastreio', 'OBD2_BLUETOOTH');
-
-        if (!errVts && vts && vts.length > 0) {
-          viaturas = vts;
-        } else {
-          // Fallback para tabela padrão veiculos
-          const { data: veics } = await supabase
-            .from('veiculos')
-            .select('placa, modelo, obd_nome_bluetooth, modalidade_rastreio, tipo_fonte_rastreamento');
-          if (veics) {
-            viaturas = veics.filter((v: any) => 
-              v.modalidade_rastreio === 'OBD2_BLUETOOTH' || 
-              v.tipo_fonte_rastreamento === 'obd_bluetooth' || 
-              v.tipo_fonte_rastreamento === 'obd2' || 
-              Boolean(v.obd_nome_bluetooth)
-            );
-          }
-        }
-      } catch (errDb) {
-        console.warn("[ZERO-TOUCH] Falha ao consultar Supabase:", errDb);
-      }
+    const match = await executarAutoDetectZeroTouch();
+    if (match && match.placa) {
+      return { placa: match.placa, conectado: true, macAddress: match.macAddress };
     }
-
-    if (!viaturas || viaturas.length === 0) {
-      console.warn("[ZERO-TOUCH] Nenhuma viatura OBD2 encontrada no Supabase.");
-      return null;
-    }
-
-    // 2. Lista os dispositivos Bluetooth já pareados no celular Android
-    const btSerial = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
-    let pairedDevices: any[] = [];
-
-    if (btSerial && typeof btSerial.list === 'function') {
-      pairedDevices = await new Promise((resolve) => {
-        btSerial.list(
-          (devices: any[]) => resolve(devices || []),
-          () => resolve([])
-        );
-      });
-    } else {
-      try {
-        pairedDevices = await BluetoothSerial.list();
-      } catch {
-        pairedDevices = [];
-      }
-    }
-
-    if (!pairedDevices || pairedDevices.length === 0) {
-      console.warn("[ZERO-TOUCH] Nenhum dispositivo Bluetooth pareado no Android.");
-      return null;
-    }
-
-    // 3. Cruza os dispositivos pareados com as viaturas cadastradas no Supabase
-    for (const viatura of viaturas) {
-      const nomeAlvo = (viatura.obd_nome_bluetooth || 'OBDII').trim().toUpperCase();
-
-      const match = pairedDevices.find(dev => 
-        dev.name && dev.name.toUpperCase().includes(nomeAlvo)
-      );
-
-      if (match) {
-        console.log(`[ZERO-TOUCH] Viatura identificada por proximidade: ${viatura.placa} (${match.name})`);
-
-        // Tenta conexão serial automática com o MAC Address do OBD2 encontrado
-        let conectado = false;
-        if (btSerial && typeof btSerial.connect === 'function') {
-          conectado = await new Promise<boolean>((resolve) => {
-            btSerial.connect(
-              match.address || match.id,
-              () => resolve(true),
-              () => resolve(false)
-            );
-          });
-        } else {
-          try {
-            await BluetoothSerial.connect(match.address || match.id).toPromise();
-            conectado = true;
-          } catch {
-            conectado = false;
-          }
-        }
-
-        if (conectado) {
-          console.log(`[ZERO-TOUCH] Conexão bem-sucedida com o OBD2 da viatura ${viatura.placa}!`);
-          return { placa: viatura.placa, conectado: true };
-        }
-      }
-    }
-
     return null;
   } catch (err) {
     console.error("[ZERO-TOUCH] Erro na rotina de auto-detecção:", err);
@@ -1688,118 +1712,230 @@ export async function tentarAutoConexaoZeroTouch(): Promise<{ placa: string; con
 }
 
 export interface ViaturaDetectada {
+  veiculoId?: string | number;
   placa: string;
   modelo: string;
   obd_nome_bluetooth: string;
   macAddress: string;
+  matchPorMac?: boolean;
+}
+
+interface CandidatoViaturaObd {
+  id?: string | number;
+  placa: string;
+  modelo: string;
+  obd_nome_bluetooth: string;
+  obd_mac_bluetooth: string;
+}
+
+async function listarDispositivosPareadosAndroid(): Promise<any[]> {
+  if (!obdBluetoothService.temPermissaoBluetoothNativa()) {
+    return [];
+  }
+  const btSerial = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+  if (btSerial && typeof btSerial.list === 'function') {
+    return await new Promise((resolve) => {
+      btSerial.list(
+        (devices: any[]) => resolve(devices || []),
+        () => resolve([])
+      );
+    });
+  }
+  try {
+    return (await BluetoothSerial.list()) || [];
+  } catch {
+    return [];
+  }
+}
+
+async function coletarViaturasCandidatasObd(veiculosConhecidos?: Array<any>): Promise<CandidatoViaturaObd[]> {
+  const mapa = new Map<string, CandidatoViaturaObd>();
+
+  const registrar = (v: any, macExtra?: string) => {
+    const placa = String(v?.placa || '').trim().toUpperCase();
+    if (!placa) return;
+    const chave = v?.id ? String(v.id) : placa;
+    const mac = normalizarMacBluetooth(
+      macExtra ||
+        v?.obd_mac_bluetooth ||
+        v?.bluetooth_mac_dispositivo ||
+        v?.mac_bluetooth ||
+        v?.dispositivo?.mac_bluetooth ||
+        v?.dispositivo?.identificador_hardware ||
+        v?.dispositivo?.imei
+    );
+    const nomeBt = String(
+      v?.bluetooth_nome_dispositivo ||
+        v?.nome_bluetooth ||
+        v?.obd_nome_bluetooth ||
+        ''
+    ).trim();
+    const existente = mapa.get(chave);
+    mapa.set(chave, {
+      id: v?.id || existente?.id,
+      placa,
+      modelo: String(v?.modelo || existente?.modelo || 'Viatura'),
+      obd_nome_bluetooth: nomeBt || existente?.obd_nome_bluetooth || '',
+      obd_mac_bluetooth: mac || existente?.obd_mac_bluetooth || ''
+    });
+  };
+
+  // 1. Catálogo em memória já carregado no cockpit do condutor
+  if (Array.isArray(veiculosConhecidos)) {
+    for (const v of veiculosConhecidos) {
+      registrar(v);
+    }
+  }
+
+  // 2. Cache offline nativo em SQLite (funciona mesmo sem sinal de internet)
+  try {
+    if (sqliteStorage.isAvailable()) {
+      const cacheSqlite = await sqliteStorage.obterVeiculosCache();
+      for (const v of cacheSqlite) {
+        registrar(v);
+      }
+    }
+  } catch {}
+
+  // 3. Consulta online no Supabase (veiculos + dispositivos_rastreador.identificador_hardware)
+  if (supabase) {
+    try {
+      const [{ data: veics }, { data: disps }] = await Promise.all([
+        supabase
+          .from('veiculos')
+          .select('id, placa, modelo, bluetooth_nome_dispositivo, modalidade_rastreamento, dispositivo_id'),
+        supabase
+          .from('dispositivos_rastreador')
+          .select('id, veiculo_id, identificador_hardware, tipo_hardware')
+      ]);
+
+      const macPorDispId = new Map<string, string>();
+      const macPorVeicId = new Map<string, string>();
+      for (const d of disps || []) {
+        const mac = normalizarMacBluetooth(d?.identificador_hardware);
+        if (!mac) continue;
+        if (d?.id) macPorDispId.set(String(d.id), mac);
+        if (d?.veiculo_id) macPorVeicId.set(String(d.veiculo_id), mac);
+      }
+
+      for (const v of veics || []) {
+        const macDisp =
+          (v?.dispositivo_id ? macPorDispId.get(String(v.dispositivo_id)) : '') ||
+          (v?.id ? macPorVeicId.get(String(v.id)) : '') ||
+          '';
+        const ehObd =
+          Boolean(macDisp) ||
+          v?.modalidade_rastreamento === 'obd_bluetooth' ||
+          v?.modalidade_rastreamento === 'OBD2_BLUETOOTH' ||
+          Boolean(v?.bluetooth_nome_dispositivo);
+        if (ehObd) {
+          registrar(v, macDisp);
+        }
+      }
+    } catch (errDb) {
+      console.warn('[ZERO-TOUCH NATIVO] Falha não-fatal ao consultar Supabase (usando cache/SQLite):', errDb);
+    }
+  }
+
+  return Array.from(mapa.values());
 }
 
 /**
- * Executa a varredura Zero-Touch: busca viaturas no Supabase,
- * cruza com os dispositivos Bluetooth pareados e inicia a sessão.
+ * Executa a varredura Zero-Touch: cruza dispositivos Bluetooth pareados com viaturas
+ * cadastradas (priorizando correspondência exata pelo endereço MAC OBD2 Bluetooth),
+ * com suporte online (Supabase) e offline (SQLite).
  */
-export async function executarAutoDetectZeroTouch(motoristaId?: string): Promise<ViaturaDetectada | null> {
+export async function executarAutoDetectZeroTouch(
+  _motoristaId?: string,
+  veiculosConhecidos?: Array<any>
+): Promise<ViaturaDetectada | null> {
   try {
-    console.log("[ZERO-TOUCH NATIVO] Buscando viaturas OBD2 cadastradas no Supabase...");
+    console.log('[ZERO-TOUCH NATIVO] Iniciando identificação de viatura por MAC/Bluetooth OBD2...');
 
-    // 1. Consulta exclusiva no Supabase por viaturas com OBD2 Bluetooth ativado
-    let viaturas: any[] | null = null;
-    if (supabase) {
-      try {
-        const { data: vts, error: errVts } = await supabase
-          .from('viaturas')
-          .select('placa, modelo, obd_nome_bluetooth, modalidade_rastreio')
-          .eq('modalidade_rastreio', 'OBD2_BLUETOOTH');
-
-        if (!errVts && vts && vts.length > 0) {
-          viaturas = vts;
-        } else {
-          // Fallback para tabela padrão veiculos
-          const { data: veics } = await supabase
-            .from('veiculos')
-            .select('placa, modelo, obd_nome_bluetooth, modalidade_rastreio, tipo_fonte_rastreamento');
-          if (veics) {
-            viaturas = veics.filter((v: any) => 
-              v.modalidade_rastreio === 'OBD2_BLUETOOTH' || 
-              v.tipo_fonte_rastreamento === 'obd_bluetooth' || 
-              v.tipo_fonte_rastreamento === 'obd2' || 
-              Boolean(v.obd_nome_bluetooth)
-            );
-          }
-        }
-      } catch (errDb) {
-        console.warn("[ZERO-TOUCH NATIVO] Falha ao consultar Supabase:", errDb);
-      }
-    }
-
-    if (!viaturas || viaturas.length === 0) {
-      console.warn("[ZERO-TOUCH NATIVO] Nenhuma viatura com OBD2 encontrada no Supabase.");
+    const candidatos = await coletarViaturasCandidatasObd(veiculosConhecidos);
+    if (candidatos.length === 0) {
+      console.warn('[ZERO-TOUCH NATIVO] Nenhuma viatura OBD2 encontrada (Supabase/SQLite).');
       return null;
     }
 
-    // 2. Obtém a lista de dispositivos Bluetooth já pareados no Android
-    const btSerial = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
-    let pairedDevices: any[] = [];
+    // Alimenta os MACs cadastrados para priorização no serviço de reconexão OBD2
+    obdBluetoothService.setMacsConhecidos(candidatos.map(c => c.obd_mac_bluetooth));
 
-    if (btSerial && typeof btSerial.list === 'function') {
-      pairedDevices = await new Promise((resolve) => {
-        btSerial.list(
-          (devices: any[]) => resolve(devices || []),
-          () => resolve([])
-        );
-      });
-    } else {
-      try {
-        pairedDevices = await BluetoothSerial.list();
-      } catch {
-        pairedDevices = [];
+    // Se já houver um adaptador OBD2 conectado agora, tenta match imediato pelo MAC conectado
+    const macJaConectado = obdBluetoothService.getConnectedMac();
+    if (macJaConectado) {
+      const matchConectado = candidatos.find(c => c.obd_mac_bluetooth === macJaConectado);
+      if (matchConectado) {
+        console.log(`[ZERO-TOUCH NATIVO] Viatura identificada instantaneamente pelo MAC conectado: ${matchConectado.placa} (${macJaConectado})`);
+        return {
+          veiculoId: matchConectado.id,
+          placa: matchConectado.placa,
+          modelo: matchConectado.modelo,
+          obd_nome_bluetooth: obdBluetoothService.getTelemetria().dispositivoNome || matchConectado.obd_nome_bluetooth || 'OBDII',
+          macAddress: macJaConectado,
+          matchPorMac: true
+        };
       }
     }
 
+    const pairedDevices = await listarDispositivosPareadosAndroid();
     if (!pairedDevices || pairedDevices.length === 0) {
-      console.warn("[ZERO-TOUCH NATIVO] Nenhum dispositivo Bluetooth pareado no Android.");
+      console.warn('[ZERO-TOUCH NATIVO] Nenhum dispositivo Bluetooth pareado no Android.');
       return null;
     }
 
-    // 3. Identifica qual dispositivo pareado corresponde ao cadastro da viatura
-    for (const viatura of viaturas) {
-      const nomeAlvo = (viatura.obd_nome_bluetooth || 'OBDII').trim().toUpperCase();
+    // PRIORIDADE 1: Correspondência exata pelo endereço MAC cadastrado na viatura
+    for (const viatura of candidatos) {
+      if (!viatura.obd_mac_bluetooth) continue;
 
-      const match = pairedDevices.find(dev => 
-        dev.name && dev.name.toUpperCase().includes(nomeAlvo)
+      const matchMac = pairedDevices.find(dev => {
+        const devMac = normalizarMacBluetooth(dev?.address || dev?.id);
+        return devMac === viatura.obd_mac_bluetooth;
+      });
+
+      if (matchMac) {
+        const macAddress = normalizarMacBluetooth(matchMac.address || matchMac.id);
+        console.log(`[ZERO-TOUCH NATIVO] Viatura identificada por MAC exato: ${viatura.placa} (${matchMac.name || 'ELM327'} - ${macAddress})`);
+
+        const conectado = await obdBluetoothService.conectarPorMac(macAddress, matchMac.name || viatura.obd_nome_bluetooth || 'OBDII');
+        if (conectado) {
+          return {
+            veiculoId: viatura.id,
+            placa: viatura.placa,
+            modelo: viatura.modelo,
+            obd_nome_bluetooth: matchMac.name || viatura.obd_nome_bluetooth || 'OBDII',
+            macAddress,
+            matchPorMac: true
+          };
+        }
+      }
+    }
+
+    // PRIORIDADE 2 (Fallback): Correspondência pelo apelido/nome Bluetooth cadastrado
+    for (const viatura of candidatos) {
+      const nomeAlvo = (viatura.obd_nome_bluetooth || '').trim().toUpperCase();
+      if (!nomeAlvo) continue;
+
+      const matchNome = pairedDevices.find(
+        dev => dev?.name && String(dev.name).toUpperCase().includes(nomeAlvo)
       );
 
-      if (match) {
-        const macAddress = match.address || match.id || '';
-        console.log(`[ZERO-TOUCH NATIVO] Viatura localizada por proximidade: ${viatura.placa} (${match.name} - ${macAddress})`);
+      if (matchNome) {
+        const macAddress = normalizarMacBluetooth(matchNome.address || matchNome.id) || String(matchNome.address || matchNome.id || '');
+        console.log(`[ZERO-TOUCH NATIVO] Viatura localizada por nome Bluetooth: ${viatura.placa} (${matchNome.name} - ${macAddress})`);
 
-        // 4. Tenta o handshake serial com o OBD2 físico
-        let conectado = false;
-        if (btSerial && typeof btSerial.connect === 'function') {
-          conectado = await new Promise<boolean>((resolve) => {
-            btSerial.connect(
-              macAddress,
-              () => resolve(true),
-              () => resolve(false)
-            );
-          });
-        } else {
-          try {
-            await BluetoothSerial.connect(macAddress).toPromise();
-            conectado = true;
-          } catch {
-            conectado = false;
-          }
-        }
+        const conectado = isMacBluetoothValido(macAddress)
+          ? await obdBluetoothService.conectarPorMac(macAddress, matchNome.name)
+          : false;
 
         if (conectado) {
-          console.log(`[ZERO-TOUCH NATIVO] Conexão estabelecida com sucesso na viatura ${viatura.placa}!`);
-
           return {
+            veiculoId: viatura.id,
             placa: viatura.placa,
-            modelo: viatura.modelo || 'Viatura',
-            obd_nome_bluetooth: match.name,
-            macAddress: macAddress
+            modelo: viatura.modelo,
+            obd_nome_bluetooth: matchNome.name,
+            macAddress,
+            matchPorMac: false
           };
         }
       }
@@ -1807,7 +1943,7 @@ export async function executarAutoDetectZeroTouch(motoristaId?: string): Promise
 
     return null;
   } catch (err) {
-    console.error("[ZERO-TOUCH NATIVO] Erro crítico na rotina de auto-detecção:", err);
+    console.error('[ZERO-TOUCH NATIVO] Erro crítico na rotina de auto-detecção:', err);
     return null;
   }
 }

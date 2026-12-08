@@ -136,6 +136,7 @@ export const Veiculos: React.FC = () => {
     (v?.placa || '').toLowerCase().includes(buscaTermo) ||
     (v?.modelo || '').toLowerCase().includes(buscaTermo) ||
     (v?.marca || '').toLowerCase().includes(buscaTermo) ||
+    (v?.obd_mac_bluetooth && String(v.obd_mac_bluetooth).toLowerCase().includes(buscaTermo)) ||
     (v?.numero_patrimonio && String(v.numero_patrimonio).toLowerCase().includes(buscaTermo))
   );
 
@@ -405,7 +406,7 @@ export const Veiculos: React.FC = () => {
                       <span className="flex items-center gap-1.5 text-slate-400">
                         <Cpu className="w-4 h-4 text-amber-400" /> Dispositivo:
                       </span>
-                      <span className="font-mono text-[11px] text-slate-300">
+                      <span className="font-mono text-[11px] text-slate-300 text-right">
                         {v.tipo_fonte_rastreamento === 'obd_bluetooth'
                           ? `🔵 OBD2 BT (${v.nome_bluetooth || 'OBDII'}) + Celular`
                           : v.tipo_fonte_rastreamento === 'celular' || v.fonte_dado === 'celular'
@@ -417,6 +418,17 @@ export const Veiculos: React.FC = () => {
                           : '🔌 OBD2 4G Nativo'}
                       </span>
                     </div>
+
+                    {v.obd_mac_bluetooth && (
+                      <div className="flex items-center justify-between text-slate-300">
+                        <span className="flex items-center gap-1.5 text-slate-400">
+                          <Bluetooth className="w-4 h-4 text-indigo-400" /> MAC OBD2:
+                        </span>
+                        <span className="font-mono text-[11px] font-bold text-cyan-300 bg-indigo-500/15 border border-indigo-500/30 px-2 py-0.5 rounded-md">
+                          {v.obd_mac_bluetooth}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Telemetria Resumida */}

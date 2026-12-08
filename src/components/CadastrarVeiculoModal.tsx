@@ -18,6 +18,7 @@ import {
 import { useStore } from '../store/useStore';
 import { supabaseApi } from '../services/supabaseApi';
 import { gpsTrackerService } from '../services/gpsTrackerService';
+import { isMacBluetoothValido, normalizarMacBluetooth } from '../services/obdBluetoothService';
 import { compressImage } from '../utils/imageCompressor';
 import { 
   Veiculo, 
@@ -65,6 +66,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
   const [incluirRastreador, setIncluirRastreador] = useState(true);
   const [tipoFonte, setTipoFonte] = useState<TipoFonteRastreamento>('celular');
   const [nomeBluetooth, setNomeBluetooth] = useState('OBDII');
+  const [obdMacBluetooth, setObdMacBluetooth] = useState('');
   const [usoCompartilhado, setUsoCompartilhado] = useState(true);
   const [deviceUuid, setDeviceUuid] = useState(() => `DEV-${Math.random().toString(36).substring(2, 8).toUpperCase()}`);
   const [imei, setImei] = useState('');
@@ -99,6 +101,15 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         setMotoristaId(veiculoParaEditar.motorista_id ? String(veiculoParaEditar.motorista_id) : '');
         setTipoFonte((veiculoParaEditar.tipo_fonte_rastreamento as TipoFonteRastreamento) || 'celular');
         setNomeBluetooth(veiculoParaEditar.bluetooth_nome_dispositivo || veiculoParaEditar.nome_bluetooth || 'OBDII');
+        setObdMacBluetooth(
+          normalizarMacBluetooth(
+            veiculoParaEditar.obd_mac_bluetooth ||
+              veiculoParaEditar.bluetooth_mac_dispositivo ||
+              veiculoParaEditar.dispositivo?.mac_bluetooth ||
+              veiculoParaEditar.dispositivo?.identificador_hardware ||
+              veiculoParaEditar.dispositivo?.imei
+          )
+        );
         setUsoCompartilhado(
           veiculoParaEditar.viatura_compartilhada === 1 ||
           veiculoParaEditar.viatura_compartilhada === true ||
@@ -126,6 +137,7 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         setMotoristaId('');
         setTipoFonte('celular');
         setNomeBluetooth('OBDII');
+        setObdMacBluetooth('');
         setUsoCompartilhado(true);
         setVelocidadeMinima(3.0);
         setFotoUrl('');
@@ -172,14 +184,20 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         setErro('Informe o IMEI do dispositivo rastreador OBD2 4G.');
         return;
       }
+      if (tipoFonte === 'obd_bluetooth' && obdMacBluetooth.trim() && !isMacBluetoothValido(obdMacBluetooth)) {
+        setErro('Endereço MAC Bluetooth inválido. Use o formato XX:XX:XX:XX:XX:XX (ex.: 00:1D:A5:68:98:8B).');
+        return;
+      }
     }
 
     try {
       setSalvando(true);
 
       const tipoFonteFinal = tipoFonte;
+      const macNormalizado = tipoFonteFinal === 'obd_bluetooth' ? (normalizarMacBluetooth(obdMacBluetooth) || null) : null;
       const veiculoPayload: Partial<Veiculo> = {
         tenant_id: targetTid,
+        dispositivo_id: veiculoParaEditar?.dispositivo_id || undefined,
         placa: placa.toUpperCase().trim(),
         marca: marca.trim() || 'Genérica',
         modelo: modelo.trim(),
@@ -203,6 +221,8 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
         odometro_km: veiculoParaEditar?.odometro_km || 0,
         nome_bluetooth: tipoFonteFinal === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : null,
         bluetooth_nome_dispositivo: tipoFonteFinal === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : null,
+        obd_mac_bluetooth: macNormalizado,
+        bluetooth_mac_dispositivo: macNormalizado,
         uso_compartilhado: usoCompartilhado ? 1 : 0,
         viatura_compartilhada: usoCompartilhado ? 1 : 0,
         velocidade_minima_rastreio: Number(velocidadeMinima) || 3.0,
@@ -211,9 +231,15 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
       };
 
       const dispositivoPayload: Partial<DispositivoRastreador> | undefined = incluirRastreador ? {
+        id:
+          veiculoParaEditar?.dispositivo_id && String(veiculoParaEditar.dispositivo_id) !== 'celular'
+            ? veiculoParaEditar.dispositivo_id
+            : undefined,
         tenant_id: targetTid,
         tipo_fonte: tipoFonteFinal,
         nome_bluetooth: tipoFonteFinal === 'obd_bluetooth' ? (nomeBluetooth.trim() || 'OBDII') : undefined,
+        mac_bluetooth: macNormalizado,
+        identificador_hardware: tipoFonteFinal === 'obd_bluetooth' ? macNormalizado : undefined,
         device_uuid: tipoFonteFinal === 'celular' || tipoFonteFinal === 'obd_bluetooth' ? undefined : deviceUuid.trim(),
         imei: tipoFonteFinal === 'obd_bluetooth' || tipoFonteFinal === 'celular'
           ? undefined
@@ -688,21 +714,44 @@ export const CadastrarVeiculoModal: React.FC<CadastrarVeiculoModalProps> = ({
                       <span>Integração OBD2 Bluetooth (ELM327) + GPS do Smartphone</span>
                     </div>
 
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
-                        Apelido / Nome Bluetooth do Aparelho (ex: OBDII, ELM327, V-LINK) *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={nomeBluetooth}
-                        onChange={e => setNomeBluetooth(e.target.value)}
-                        placeholder="Ex: OBDII"
-                        className="w-full px-3.5 py-2 bg-slate-900 border border-indigo-500/40 rounded-xl text-xs font-mono font-bold text-indigo-200 focus:outline-none focus:border-indigo-400"
-                      />
-                      <span className="text-[10px] text-slate-400 block mt-1">
-                        Nome exibido na busca de dispositivos Bluetooth do celular ao conectar no veículo.
-                      </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-300 uppercase mb-1">
+                          Apelido / Nome Bluetooth (ex: OBDII, ELM327) *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={nomeBluetooth}
+                          onChange={e => setNomeBluetooth(e.target.value)}
+                          placeholder="Ex: OBDII"
+                          className="w-full px-3.5 py-2 bg-slate-900 border border-indigo-500/40 rounded-xl text-xs font-mono font-bold text-indigo-200 focus:outline-none focus:border-indigo-400"
+                        />
+                        <span className="text-[10px] text-slate-400 block mt-1">
+                          Nome exibido na busca Bluetooth do celular.
+                        </span>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-indigo-300 uppercase mb-1">
+                          Endereço MAC OBD2 Bluetooth (ELM327)
+                        </label>
+                        <input
+                          type="text"
+                          value={obdMacBluetooth}
+                          onChange={e => setObdMacBluetooth(e.target.value.toUpperCase())}
+                          onBlur={() => {
+                            const norm = normalizarMacBluetooth(obdMacBluetooth);
+                            if (norm) setObdMacBluetooth(norm);
+                          }}
+                          placeholder="Ex: 00:1D:A5:68:98:8B"
+                          maxLength={17}
+                          className="w-full px-3.5 py-2 bg-slate-900 border border-indigo-400/50 rounded-xl text-xs font-mono font-bold text-cyan-200 uppercase placeholder-slate-600 focus:outline-none focus:border-cyan-400"
+                        />
+                        <span className="text-[10px] text-slate-400 block mt-1">
+                          Vínculo único por MAC para reconhecer esta viatura automaticamente ao aproximar.
+                        </span>
+                      </div>
                     </div>
 
                     <label className="flex items-start gap-2.5 p-2.5 bg-slate-900/80 border border-indigo-500/20 rounded-xl cursor-pointer">

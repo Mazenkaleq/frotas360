@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { supabaseApi } from '../services/supabaseApi';
 import { gpsTrackerService, TrackerState, calcularDistanciaMetros } from '../services/gpsTrackerService';
-import { obdBluetoothService, ObdTelemetria } from '../services/obdBluetoothService';
+import { obdBluetoothService, ObdTelemetria, normalizarMacBluetooth } from '../services/obdBluetoothService';
 import { telemetriaService, calcularHaversineMetros, filtrarPontoValido, encerrarSessaoCompleta, finalizarSessaoVeiculo, iniciarSessaoSupabase, gravarPontoTelemetriaSupabase, gravarLoteTelemetriaSupabase, deduplicarPontosLoteEstrito, escolherPontoMaisCompleto, obterSegundoUtc, getTenantAtivoConsistente, PontoTelemetriaItem } from '../services/telemetriaService';
 import { telemetriaQueue } from '../services/telemetriaQueue';
 import { sqliteStorage } from '../services/sqliteStorageService';
@@ -986,23 +986,50 @@ export const PainelCondutorNativo: React.FC = () => {
           }
           // Jamais busca globalmente caso não encontre viaturas vinculadas ao tenant
           setVeiculosDisponiveis(todosVeics || []);
+          obdBluetoothService.setMacsConhecidos(
+            (todosVeics || []).map((v: Veiculo) =>
+              v.obd_mac_bluetooth || v.bluetooth_mac_dispositivo || v.dispositivo?.mac_bluetooth || v.dispositivo?.identificador_hardware
+            )
+          );
 
-          // ZERO-TOUCH NATIVO: Se não há sessão ativa, executa varredura de proximidade OBD2 com guarda de permissão
+          // ZERO-TOUCH NATIVO: Se não há sessão ativa, executa varredura de proximidade OBD2 (priorizando MAC exato)
           const btBridge = typeof window !== 'undefined' ? (window as any).NativeForegroundService : null;
           const btPermitido = !btBridge || typeof btBridge.hasBluetoothPermissions !== 'function' || Boolean(btBridge.hasBluetoothPermissions());
           if ((!sessao || sessao.status !== 'ativo') && btPermitido) {
-            console.log('[Zero-Touch] Executando varredura autônoma de viatura OBD2 pareada...');
-            executarAutoDetectZeroTouch(String(motAuth.id))
-              .then((match) => {
-                if (match && match.placa) {
-                  console.log(`[Zero-Touch] Viatura ${match.placa} encontrada via Bluetooth! Vinculando automaticamente...`);
-                  const viatAuto = (todosVeics || []).find((v: Veiculo) => v.placa.toUpperCase() === match.placa.toUpperCase());
-                  if (viatAuto) {
-                    try { audioFeedback.tocarInicioCorrida(); } catch {}
-                    assumirViaturaOperacional(viatAuto).catch((err) => {
-                      console.error('[Zero-Touch] Erro ao assumir viatura autônoma:', err);
-                    });
-                  }
+            console.log('[Zero-Touch] Executando varredura autônoma de viatura OBD2 pareada (MAC/Bluetooth)...');
+            executarAutoDetectZeroTouch(String(motAuth.id), todosVeics)
+              .then(async (match) => {
+                if (!match) return;
+                const macMatchNorm = normalizarMacBluetooth(match.macAddress);
+                let viatAuto =
+                  (match.veiculoId
+                    ? (todosVeics || []).find((v: Veiculo) => String(v.id) === String(match.veiculoId))
+                    : undefined) ||
+                  (macMatchNorm
+                    ? (todosVeics || []).find(
+                        (v: Veiculo) =>
+                          normalizarMacBluetooth(
+                            v.obd_mac_bluetooth ||
+                              v.bluetooth_mac_dispositivo ||
+                              v.dispositivo?.mac_bluetooth ||
+                              v.dispositivo?.identificador_hardware
+                          ) === macMatchNorm
+                      )
+                    : undefined) ||
+                  (match.placa
+                    ? (todosVeics || []).find((v: Veiculo) => v.placa.toUpperCase() === match.placa.toUpperCase())
+                    : undefined);
+
+                if (!viatAuto && macMatchNorm) {
+                  viatAuto = (await supabaseApi.buscarVeiculoPorMac(macMatchNorm, tenantAlvo).catch(() => null)) || undefined;
+                }
+
+                if (viatAuto) {
+                  console.log(`[Zero-Touch] Viatura ${viatAuto.placa} reconhecida automaticamente via ${match.matchPorMac ? `MAC ${macMatchNorm}` : 'Bluetooth'}!`);
+                  try { audioFeedback.tocarInicioCorrida(); } catch {}
+                  assumirViaturaOperacional(viatAuto).catch((err) => {
+                    console.error('[Zero-Touch] Erro ao assumir viatura autônoma:', err);
+                  });
                 }
               })
               .catch((err) => {
@@ -1084,6 +1111,68 @@ export const PainelCondutorNativo: React.FC = () => {
     }
   }, []);
 
+  // 3.4 Mantém lista de MACs cadastrados sincronizada com o serviço OBD2 e carrega viatura automaticamente ao conectar no MAC vinculado
+  useEffect(() => {
+    if (!veiculosDisponiveis || veiculosDisponiveis.length === 0) return;
+    obdBluetoothService.setMacsConhecidos(
+      veiculosDisponiveis.map((v: Veiculo) =>
+        v.obd_mac_bluetooth || v.bluetooth_mac_dispositivo || v.dispositivo?.mac_bluetooth || v.dispositivo?.identificador_hardware
+      )
+    );
+  }, [veiculosDisponiveis]);
+
+  useEffect(() => {
+    if (sessaoAtiva || iniciandoTurno || iniciandoAutonomoRef.current) return;
+    if (!motorista) return;
+
+    const obdConectado = obdBluetoothService.isConnectedDevice() || Boolean(obdData.conectado);
+    const macConectado = normalizarMacBluetooth(obdData.dispositivoMac || obdBluetoothService.getConnectedMac());
+    if (!obdConectado || !macConectado) return;
+
+    // Respeita janela de cooldown de 20s após encerramento manual recente
+    if (Date.now() - ultimoEncerramentoRef.current < 20000) return;
+
+    let cancelado = false;
+    (async () => {
+      try {
+        const tenantAlvo = motorista.tenant_id || activeTenant?.id;
+        let viaturaPorMac: Veiculo | null =
+          (veiculosDisponiveis || []).find(
+            (v: Veiculo) =>
+              normalizarMacBluetooth(
+                v.obd_mac_bluetooth ||
+                  v.bluetooth_mac_dispositivo ||
+                  v.dispositivo?.mac_bluetooth ||
+                  v.dispositivo?.identificador_hardware
+              ) === macConectado
+          ) || null;
+
+        if (!viaturaPorMac && sqliteStorage.isAvailable()) {
+          viaturaPorMac = await sqliteStorage.buscarVeiculoPorMacCache(macConectado, tenantAlvo);
+        }
+        if (!viaturaPorMac) {
+          viaturaPorMac = await supabaseApi.buscarVeiculoPorMac(macConectado, tenantAlvo);
+        }
+
+        if (cancelado || !viaturaPorMac || iniciandoAutonomoRef.current) return;
+
+        iniciandoAutonomoRef.current = true;
+        console.log(`[Zero-Touch MAC] Adaptador OBD2 (${macConectado}) conectado! Carregando viatura ${viaturaPorMac.placa} automaticamente...`);
+        try { audioFeedback.tocarInicioCorrida(); } catch {}
+
+        await assumirViaturaOperacional(viaturaPorMac);
+      } catch (err) {
+        console.warn('[Zero-Touch MAC] Falha ao vincular viatura automaticamente pelo MAC conectado:', err);
+      } finally {
+        setTimeout(() => { iniciandoAutonomoRef.current = false; }, 3000);
+      }
+    })();
+
+    return () => {
+      cancelado = true;
+    };
+  }, [sessaoAtiva, motorista, veiculosDisponiveis, obdData.conectado, obdData.dispositivoMac, iniciandoTurno, activeTenant?.id]);
+
   // 3.5 Gatilho Autônomo de Início (Zero-Touch Start)
   useEffect(() => {
     if (modoOperacaoCorridas === 'manual') return; // Se for estritamente manual, não auto-inicia
@@ -1092,6 +1181,7 @@ export const PainelCondutorNativo: React.FC = () => {
 
     const obdAoVivo = obdBluetoothService.getTelemetria();
     const obdConectado = obdBluetoothService.isConnectedDevice() || obdData.conectado || obdAoVivo.conectado;
+    const macConectado = normalizarMacBluetooth(obdAoVivo.dispositivoMac || obdData.dispositivoMac || obdBluetoothService.getConnectedMac());
     const rpmAtual = Number(obdAoVivo.rpm || obdData.rpm || 0);
     const tensaoAtual = Number(obdAoVivo.tensaoBateria || obdData.tensaoBateria || 0);
     const velAtual = Number(velocidade || 0);
@@ -1110,8 +1200,21 @@ export const PainelCondutorNativo: React.FC = () => {
     const ignicaoLigada = (obdConectado && (rpmAtual > 400 || tensaoAtual >= 13.2)) || (velAtual >= 3.5);
 
     if (ignicaoLigada) {
-      // Identifica a viatura (pelo vínculo cadastrado do motorista ou a primeira disponível do tenant)
-      const viaturaAlvo = veiculosDisponiveis.find((v: Veiculo) => v.motorista_id === motorista.id) || veiculosDisponiveis[0];
+      // Identifica a viatura priorizando: 1) MAC OBD2 conectado -> 2) vínculo cadastrado do motorista -> 3) primeira disponível do tenant
+      const viaturaAlvo =
+        (macConectado
+          ? veiculosDisponiveis.find(
+              (v: Veiculo) =>
+                normalizarMacBluetooth(
+                  v.obd_mac_bluetooth ||
+                    v.bluetooth_mac_dispositivo ||
+                    v.dispositivo?.mac_bluetooth ||
+                    v.dispositivo?.identificador_hardware
+                ) === macConectado
+            )
+          : undefined) ||
+        veiculosDisponiveis.find((v: Veiculo) => v.motorista_id === motorista.id) ||
+        veiculosDisponiveis[0];
 
       if (viaturaAlvo) {
         iniciandoAutonomoRef.current = true;
@@ -2552,10 +2655,25 @@ export const PainelCondutorNativo: React.FC = () => {
 
       setSelecaoManualAberta(false);
 
-      // Se a viatura utilizar OBD2 Bluetooth, prioriza reconexão silenciosa e autônoma sem diálogo
+      // Se a viatura utilizar OBD2 Bluetooth, prioriza conexão direta pelo MAC cadastrado e depois reconexão silenciosa
       if (veiculo.tipo_fonte_rastreamento === 'obd_bluetooth') {
         try {
-          const reconectado = await obdBluetoothService.tentarReconexaoSilenciosa();
+          const macVeiculo = normalizarMacBluetooth(
+            veiculo.obd_mac_bluetooth ||
+              veiculo.bluetooth_mac_dispositivo ||
+              veiculo.dispositivo?.mac_bluetooth ||
+              veiculo.dispositivo?.identificador_hardware
+          );
+          let reconectado = false;
+          if (macVeiculo) {
+            reconectado = await obdBluetoothService.conectarPorMac(
+              macVeiculo,
+              veiculo.nome_bluetooth || veiculo.bluetooth_nome_dispositivo || 'OBDII'
+            );
+          }
+          if (!reconectado) {
+            reconectado = await obdBluetoothService.tentarReconexaoSilenciosa();
+          }
           if (!reconectado) {
             // Se ainda não houver autorização prévia pelo admin, tenta conexão com gesture do clique
             await obdBluetoothService.conectar();
@@ -3399,11 +3517,35 @@ export const PainelCondutorNativo: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  executarAutoDetectZeroTouch(motorista?.id ? String(motorista.id) : undefined).then(match => {
-                    if (match && match.placa) {
-                      const v = veiculosDisponiveis.find(vi => vi.placa.toUpperCase() === match.placa.toUpperCase());
-                      if (v) assumirViaturaOperacional(v);
+                  executarAutoDetectZeroTouch(
+                    motorista?.id ? String(motorista.id) : undefined,
+                    veiculosDisponiveis
+                  ).then(async (match) => {
+                    if (!match) return;
+                    const macMatchNorm = normalizarMacBluetooth(match.macAddress);
+                    let v =
+                      (match.veiculoId
+                        ? veiculosDisponiveis.find(vi => String(vi.id) === String(match.veiculoId))
+                        : undefined) ||
+                      (macMatchNorm
+                        ? veiculosDisponiveis.find(
+                            vi =>
+                              normalizarMacBluetooth(
+                                vi.obd_mac_bluetooth ||
+                                  vi.bluetooth_mac_dispositivo ||
+                                  vi.dispositivo?.mac_bluetooth ||
+                                  vi.dispositivo?.identificador_hardware
+                              ) === macMatchNorm
+                          )
+                        : undefined) ||
+                      (match.placa
+                        ? veiculosDisponiveis.find(vi => vi.placa.toUpperCase() === match.placa.toUpperCase())
+                        : undefined);
+
+                    if (!v && macMatchNorm) {
+                      v = (await supabaseApi.buscarVeiculoPorMac(macMatchNorm, motorista?.tenant_id || activeTenant?.id).catch(() => null)) || undefined;
                     }
+                    if (v) assumirViaturaOperacional(v);
                   });
                 }}
                 className="w-full py-2.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2"

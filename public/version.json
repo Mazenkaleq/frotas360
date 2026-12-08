@@ -1,10 +1,10 @@
 {
   "version": "1.3.0",
-  "build": "build-322",
+  "build": "build-323",
   "channel": "stable",
   "apkFileName": "frotas360.apk",
   "apkUrl": "https://github.com/Mazenkaleq/frotas360/releases/download/v1.3.0-build-321/frotas360.apk",
   "apkFallbackUrl": "",
-  "releaseNotes": "Garante que o QR Code de download do APK codifique diretamente a URL completa do frotas360.apk (asset publicado v1.3.0-build-321 ou URL LAN configurada).",
-  "updatedAt": "2026-12-08T17:30:00Z"
+  "releaseNotes": "Vínculo de endereço MAC OBD2 Bluetooth (ELM327) no cadastro/edição da viatura (Supabase + SQLite) e reconhecimento automático da viatura ao aproximar/conectar.",
+  "updatedAt": "2026-12-08T19:00:00Z"
 }

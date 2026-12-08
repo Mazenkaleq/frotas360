@@ -229,6 +229,8 @@ export interface Veiculo {
   sincronizado_em?: string; // ISO 8601 da gravação no Supabase
   nome_bluetooth?: string | null; // Apelido ou nome Bluetooth do leitor ELM327 (ex: OBDII)
   bluetooth_nome_dispositivo?: string | null; // Aliás de nome_bluetooth
+  obd_mac_bluetooth?: string | null; // Endereço MAC do adaptador OBD2 Bluetooth ELM327 (ex: 00:1D:A5:68:98:8B)
+  bluetooth_mac_dispositivo?: string | null; // Aliás compatível com coluna dedicada no Supabase
   uso_compartilhado?: boolean | number; // 1 = compartilhado entre servidores / condutores, 0 = exclusivo
   viatura_compartilhada?: boolean | number; // Aliás de uso_compartilhado
   motorista_ativo_id?: string | number | null; // ID do condutor em turno
@@ -253,6 +255,8 @@ export interface DispositivoRastreador {
   tipo_fonte?: TipoFonteRastreamento; // 'celular' | 'obd_bluetooth' | 'obd2' | 'hibrido'
   device_uuid?: string; // Identificador único do aparelho celular (PWA)
   nome_bluetooth?: string; // Nome Bluetooth do leitor ELM327
+  identificador_hardware?: string | null; // IMEI (4G) ou endereço MAC Bluetooth (ELM327)
+  mac_bluetooth?: string | null; // Endereço MAC normalizado do adaptador OBD2 Bluetooth
   imei: string;
   modelo_hardware?: string; // Ex: Teltonika FMB920, Suntech ST310U, Coban TK303G, PWA Mobile GPS, ELM327 Bluetooth
   numero_chip_sim: string;

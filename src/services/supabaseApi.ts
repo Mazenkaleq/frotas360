@@ -39,6 +39,14 @@ import { Capacitor } from '@capacitor/core';
 import { telemetriaService, deduplicarPontosLoteEstrito, inserirLoteHistoricoPosicoesComTolerancia, isErroUniqueViolation23505, PontoTelemetriaItem } from './telemetriaService';
 import { dbRouter } from './fleetDatabaseRouter';
 import { supabase, isSupabaseConfigured, buscarTodosPontosPaginadosSupabase } from './supabaseClient';
+import { sqliteStorage } from './sqliteStorageService';
+
+function normalizarMacObdApi(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const hex = raw.trim().replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  if (!/^[0-9A-F]{12}$/.test(hex)) return '';
+  return hex.match(/.{2}/g)?.join(':') || '';
+}
 
 // Mapa de controle de contingência para modo Híbrido Automático (veiculo_id -> timestamp do último pacote 4G)
 const ultimosPacotes4GMap = new Map<string, number>();
@@ -1440,8 +1448,20 @@ export class SupabaseApiClient {
             const veics: Veiculo[] = rawVeics.map(r => {
               const dep = deps.find(d => String(d.id) === String(r.departamento_id));
               const mot = mots.find(m => String(m.id) === String(r.motorista_id || r.motorista_padrao_id));
-              const disp = disps.find(d => String(d.id) === String(r.dispositivo_id) || String(d.veiculo_id) === String(r.id));
+              const disp =
+                disps.find(d => r.dispositivo_id && String(d.id) === String(r.dispositivo_id)) ||
+                disps.find(d => String(d.veiculo_id) === String(r.id) && Boolean(normalizarMacObdApi(d.mac_bluetooth || d.identificador_hardware || d.imei))) ||
+                disps.find(d => String(d.veiculo_id) === String(r.id));
               const tipoFonte = (r.tipo_fonte_rastreamento || 'obd2') as TipoFonteRastreamento;
+              const macBluetooth =
+                normalizarMacObdApi(
+                  r.bluetooth_mac_dispositivo ||
+                    r.obd_mac_bluetooth ||
+                    r.mac_bluetooth ||
+                    disp?.mac_bluetooth ||
+                    disp?.identificador_hardware ||
+                    disp?.imei
+                ) || null;
 
               return {
                 id: r.id,
@@ -1481,6 +1501,9 @@ export class SupabaseApiClient {
                 sincronizado_em: r.sincronizado_em || new Date().toISOString(),
                 ultima_atualizacao: r.ultima_atualizacao || 'Agora',
                 nome_bluetooth: r.nome_bluetooth || disp?.nome_bluetooth || null,
+                bluetooth_nome_dispositivo: r.bluetooth_nome_dispositivo || r.nome_bluetooth || disp?.nome_bluetooth || null,
+                obd_mac_bluetooth: macBluetooth,
+                bluetooth_mac_dispositivo: macBluetooth,
                 uso_compartilhado: r.uso_compartilhado !== undefined ? (Number(r.uso_compartilhado) ? 1 : 0) : 1,
                 motorista_ativo_id: r.motorista_ativo_id || null,
                 motorista_ativo_nome: r.motorista_ativo_nome || null,
@@ -1497,10 +1520,19 @@ export class SupabaseApiClient {
             });
 
             localDb.setVeiculos(veics, tid);
+            sqliteStorage.salvarVeiculosCache(veics).catch(() => {});
             return veics;
           }
         } catch (e) {
           console.warn('[SupabaseApiClient] Falha ao carregar veículos do Supabase/Cache:', e);
+        }
+      }
+      if (sqliteStorage.isAvailable()) {
+        const cacheSqlite = await sqliteStorage.obterVeiculosCache(tid);
+        if (cacheSqlite.length > 0) {
+          return departamentoId
+            ? cacheSqlite.filter(v => String(v.departamento_id) === String(departamentoId))
+            : cacheSqlite;
         }
       }
       return localDb.getVeiculos(departamentoId, tid);
@@ -1527,8 +1559,20 @@ export class SupabaseApiClient {
       const veics: Veiculo[] = data.map((r: any) => {
         const dep = deps.find(d => String(d.id) === String(r.departamento_id));
         const mot = mots.find(m => String(m.id) === String(r.motorista_id || r.motorista_padrao_id));
-        const disp = disps.find(d => String(d.id) === String(r.dispositivo_id) || String(d.veiculo_id) === String(r.id));
+        const disp =
+          disps.find(d => r.dispositivo_id && String(d.id) === String(r.dispositivo_id)) ||
+          disps.find(d => String(d.veiculo_id) === String(r.id) && Boolean(normalizarMacObdApi(d.mac_bluetooth || d.identificador_hardware || d.imei))) ||
+          disps.find(d => String(d.veiculo_id) === String(r.id));
         const tipoFonte = (r.modalidade_rastreamento || r.tipo_fonte_rastreamento || 'obd2') as TipoFonteRastreamento;
+        const macBluetooth =
+          normalizarMacObdApi(
+            r.bluetooth_mac_dispositivo ||
+              r.obd_mac_bluetooth ||
+              r.mac_bluetooth ||
+              disp?.mac_bluetooth ||
+              disp?.identificador_hardware ||
+              disp?.imei
+          ) || null;
 
         return {
           id: r.id,
@@ -1568,6 +1612,9 @@ export class SupabaseApiClient {
           sincronizado_em: r.atualizado_em || new Date().toISOString(),
           ultima_atualizacao: r.ultima_atualizacao || 'Agora',
           nome_bluetooth: r.bluetooth_nome_dispositivo || disp?.nome_bluetooth || null,
+          bluetooth_nome_dispositivo: r.bluetooth_nome_dispositivo || disp?.nome_bluetooth || null,
+          obd_mac_bluetooth: macBluetooth,
+          bluetooth_mac_dispositivo: macBluetooth,
           uso_compartilhado: r.viatura_compartilhada !== undefined ? (Number(r.viatura_compartilhada) ? 1 : 0) : 1,
           motorista_ativo_id: r.motorista_ativo_id || null,
           motorista_ativo_nome: r.motorista_ativo_nome || null,
@@ -1582,10 +1629,111 @@ export class SupabaseApiClient {
       });
 
       localDb.setVeiculos(veics, tid);
+      sqliteStorage.salvarVeiculosCache(veics).catch(() => {});
       return veics;
     };
 
-    return await dbRouter.executeRead(d1Query, supabaseQuery);
+    try {
+      return await dbRouter.executeRead(d1Query, supabaseQuery);
+    } catch (errRead) {
+      if (sqliteStorage.isAvailable()) {
+        const cacheSqlite = await sqliteStorage.obterVeiculosCache(tid);
+        if (cacheSqlite.length > 0) {
+          return departamentoId
+            ? cacheSqlite.filter(v => String(v.departamento_id) === String(departamentoId))
+            : cacheSqlite;
+        }
+      }
+      const cacheLocal = localDb.getVeiculos(departamentoId, tid);
+      if (cacheLocal.length > 0) return cacheLocal;
+      throw errRead;
+    }
+  }
+
+  public async buscarVeiculoPorMac(mac: string, tenantId?: string | number): Promise<Veiculo | null> {
+    const macNorm = normalizarMacObdApi(mac);
+    if (!macNorm) return null;
+    const tid = tenantId || this.getTenantAtivoId();
+
+    // 1. Consulta online no Supabase (dispositivos_rastreador.identificador_hardware + catálogo veiculos)
+    if (isSupabaseConfigured && supabase) {
+      try {
+        const veicsOnline = await this.getVeiculos(undefined, tid);
+        const matchOnline = veicsOnline.find(
+          v => normalizarMacObdApi(v.obd_mac_bluetooth || v.bluetooth_mac_dispositivo || v.dispositivo?.mac_bluetooth || v.dispositivo?.identificador_hardware || v.dispositivo?.imei) === macNorm
+        );
+        if (matchOnline) return matchOnline;
+
+        // Busca direta em dispositivos_rastreador caso o tenant não esteja filtrado localmente
+        let qDisp = supabase
+          .from('dispositivos_rastreador')
+          .select('veiculo_id, tenant_id, identificador_hardware')
+          .ilike('identificador_hardware', macNorm)
+          .limit(1);
+        if (tid) qDisp = qDisp.eq('tenant_id', String(tid));
+        const { data: dispRows } = await qDisp;
+        const veicIdEncontrado = dispRows?.[0]?.veiculo_id;
+        if (veicIdEncontrado) {
+          const { data: vRows } = await supabase
+            .from('veiculos')
+            .select('*')
+            .eq('id', String(veicIdEncontrado))
+            .limit(1);
+          const r = vRows?.[0];
+          if (r) {
+            const veicResolvido: Veiculo = {
+              id: r.id,
+              tenant_id: r.tenant_id,
+              dispositivo_id: r.dispositivo_id || null,
+              motorista_id: r.motorista_id || r.motorista_padrao_id || null,
+              departamento_id: r.departamento_id || null,
+              numero_patrimonio: r.numero_patrimonio || r.patrimonio_numero || null,
+              placa: String(r.placa || '').toUpperCase(),
+              marca: r.marca || '',
+              modelo: r.modelo || '',
+              ano: Number(r.ano || r.ano_fabricacao) || 2024,
+              cor: r.cor || 'Branco',
+              chassi: r.chassi || '',
+              renavam: r.renavam || '',
+              tipo_combustivel: r.tipo_combustivel || 'Diesel S10',
+              odometro_km: Number(r.odometro_km || r.odometro_atual_km || r.hodometro_atual) || 0,
+              horimetro_horas: Number(r.horimetro_horas || r.horimetro_atual) || 0,
+              status_operacional: (r.status_operacional || 'desligado') as any,
+              ultima_latitude: Number(r.ultima_latitude) || 0,
+              ultima_longitude: Number(r.ultima_longitude) || 0,
+              ultima_velocidade: Number(r.ultima_velocidade) || 0,
+              ultimo_rumo: Number(r.ultimo_rumo) || 0,
+              ultima_ignicao: r.ultima_ignicao ? 1 : 0,
+              ultima_atualizacao: r.ultima_atualizacao || 'Agora',
+              tipo_fonte_rastreamento: (r.modalidade_rastreamento || r.tipo_fonte_rastreamento || 'obd_bluetooth') as TipoFonteRastreamento,
+              fonte_dado: 'obd_bluetooth',
+              nome_bluetooth: r.bluetooth_nome_dispositivo || 'OBDII',
+              bluetooth_nome_dispositivo: r.bluetooth_nome_dispositivo || 'OBDII',
+              obd_mac_bluetooth: macNorm,
+              bluetooth_mac_dispositivo: macNorm
+            };
+            sqliteStorage.salvarVeiculoCache(veicResolvido).catch(() => {});
+            return veicResolvido;
+          }
+        }
+      } catch (err) {
+        console.warn('[SupabaseApiClient] Falha ao buscar viatura por MAC no Supabase (usando cache/SQLite):', err);
+      }
+    }
+
+    // 2. Fallback offline no SQLite nativo
+    if (sqliteStorage.isAvailable()) {
+      const matchSqlite = await sqliteStorage.buscarVeiculoPorMacCache(macNorm, tid);
+      if (matchSqlite) return matchSqlite;
+    }
+
+    // 3. Fallback no cache local em memória
+    const locais = localDb.getVeiculos(undefined, tid);
+    return (
+      locais.find(
+        v => normalizarMacObdApi(v.obd_mac_bluetooth || v.bluetooth_mac_dispositivo || v.dispositivo?.mac_bluetooth || v.dispositivo?.identificador_hardware || v.dispositivo?.imei) === macNorm
+      ) || null
+    );
   }
 
   public async cadastrarVeiculoComRastreador(
@@ -1598,16 +1746,28 @@ export class SupabaseApiClient {
     }
     const veicId = veiculoData.id || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `veic-${Date.now()}`);
     const tipoFonte = dispositivoData?.tipo_fonte || veiculoData.tipo_fonte_rastreamento || 'obd2';
+    const macBluetooth =
+      normalizarMacObdApi(
+        veiculoData.obd_mac_bluetooth ||
+          veiculoData.bluetooth_mac_dispositivo ||
+          dispositivoData?.mac_bluetooth ||
+          dispositivoData?.identificador_hardware
+      ) || null;
     let dispCriado: DispositivoRastreador | undefined;
 
-    if (dispositivoData && (dispositivoData.imei || tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth' || dispositivoData.device_uuid)) {
-      const dispId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `disp-${Date.now()}`;
+    if (dispositivoData && (dispositivoData.imei || macBluetooth || tipoFonte === 'celular' || tipoFonte === 'obd_bluetooth' || dispositivoData.device_uuid)) {
+      const dispId =
+        tipoFonte === 'obd_bluetooth'
+          ? `disp-obd-${veicId}`
+          : (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `disp-${Date.now()}`);
       
       const sufixoUnico = (typeof crypto !== 'undefined' && crypto.randomUUID) 
         ? crypto.randomUUID().replace(/-/g, '').substring(0, 12).toUpperCase()
         : `${Date.now().toString().slice(-6)}${Math.floor(Math.random() * 10000)}`;
 
-      const imeiTratado = (dispositivoData.imei && dispositivoData.imei.trim() !== 'CEL-COMPARTILHADO' && !dispositivoData.imei.startsWith('BT-'))
+      const imeiTratado = macBluetooth
+        ? macBluetooth
+        : (dispositivoData.imei && dispositivoData.imei.trim() !== 'CEL-COMPARTILHADO' && !dispositivoData.imei.startsWith('BT-'))
         ? dispositivoData.imei.trim()
         : (
           tipoFonte === 'obd_bluetooth' ? `OBD-${sufixoUnico}` :
@@ -1621,6 +1781,9 @@ export class SupabaseApiClient {
         veiculo_id: veicId,
         tipo_fonte: tipoFonte,
         device_uuid: dispositivoData.device_uuid || (tipoFonte === 'celular' ? `cel-${sufixoUnico.slice(-6).toLowerCase()}` : undefined),
+        nome_bluetooth: dispositivoData.nome_bluetooth || veiculoData.nome_bluetooth || undefined,
+        identificador_hardware: imeiTratado,
+        mac_bluetooth: macBluetooth,
         imei: imeiTratado,
         modelo_hardware: dispositivoData.modelo_hardware || (tipoFonte === 'celular' ? 'PWA Mobile GPS' : tipoFonte === 'obd_bluetooth' ? 'OBD2 Bluetooth ELM327' : 'Teltonika FMB920 4G'),
         numero_chip_sim: dispositivoData.numero_chip_sim || (tipoFonte === 'celular' ? 'GPS Nativo / Web API' : tipoFonte === 'obd_bluetooth' ? 'Bluetooth BLE' : '+5511999990000'),
@@ -1754,13 +1917,30 @@ export class SupabaseApiClient {
           console.warn('[Supabase] Erro ao cadastrar veiculo:', sbVeicErr);
         }
 
+        // Espelho opcional caso a coluna dedicada bluetooth_mac_dispositivo já exista no schema Supabase
+        if (macBluetooth) {
+          try {
+            await supabase
+              .from('veiculos')
+              .update({ bluetooth_mac_dispositivo: macBluetooth })
+              .eq('id', String(veicId));
+          } catch {}
+        }
+
         if (dispCriado) {
           const payloadDisp = {
             id: String(dispCriado.id),
             tenant_id: String(tid),
             veiculo_id: String(veicId),
+            tipo_hardware:
+              tipoFonte === 'obd_bluetooth'
+                ? 'OBD2_BLUETOOTH'
+                : tipoFonte === 'celular'
+                ? 'CELULAR_GPS'
+                : 'OBD2_4G',
+            identificador_hardware: macBluetooth || dispCriado.imei || null,
             protocolo: dispCriado.protocolo || 'pwa_gps',
-            status_conexao: 'conectado',
+            status_conexao: 'online',
             ultima_comunicacao: new Date().toISOString(),
             criado_em: new Date().toISOString()
           };
@@ -1801,13 +1981,18 @@ export class SupabaseApiClient {
       ultimo_rpm: tipoFonte === 'celular' ? (undefined as any) : 700,
       ultima_tensao_bateria: tipoFonte === 'celular' ? (undefined as any) : 14.2,
       tipo_fonte_rastreamento: tipoFonte,
-      fonte_dado: tipoFonte === 'celular' ? 'celular' : 'obd2',
+      fonte_dado: tipoFonte === 'obd_bluetooth' ? 'obd_bluetooth' : (tipoFonte === 'celular' ? 'celular' : 'obd2'),
       precisao_gps: tipoFonte === 'celular' ? 5 : 2,
       capturado_em: new Date().toISOString(),
       sincronizado_em: new Date().toISOString(),
       ultima_atualizacao: 'Agora',
+      nome_bluetooth: veiculoData.nome_bluetooth || veiculoData.bluetooth_nome_dispositivo || (tipoFonte === 'obd_bluetooth' ? 'OBDII' : null),
+      bluetooth_nome_dispositivo: veiculoData.bluetooth_nome_dispositivo || veiculoData.nome_bluetooth || (tipoFonte === 'obd_bluetooth' ? 'OBDII' : null),
+      obd_mac_bluetooth: macBluetooth,
+      bluetooth_mac_dispositivo: macBluetooth,
       velocidade_minima_rastreio: Number(veiculoData.velocidade_minima_rastreio) || 3.0,
-      foto_url: veiculoData.foto_url || undefined
+      foto_url: veiculoData.foto_url || undefined,
+      dispositivo: dispCriado
     };
 
     if (typeof localStorage !== 'undefined') {
@@ -1815,6 +2000,7 @@ export class SupabaseApiClient {
     }
 
     localDb.salvarVeiculo(novoVeic);
+    sqliteStorage.salvarVeiculoCache(novoVeic).catch(() => {});
     if (dispCriado) {
       localDb.setDispositivos([...localDb.getDispositivos(), dispCriado]);
     }
@@ -1840,7 +2026,20 @@ export class SupabaseApiClient {
     const tipoFonte = veiculoData.tipo_fonte_rastreamento || 'celular';
     const fonteDado = tipoFonte === 'obd_bluetooth' ? 'obd_bluetooth' : (tipoFonte === 'celular' ? 'celular' : 'obd2');
     const nomeBluetooth = veiculoData.nome_bluetooth ? veiculoData.nome_bluetooth.trim() : (tipoFonte === 'obd_bluetooth' ? 'OBDII' : null);
-    const dispositivoId = veiculoData.dispositivo_id || (tipoFonte === 'obd_bluetooth' ? `disp-obd-${id}` : (tipoFonte === 'celular' ? 'celular' : null));
+    const macBluetooth =
+      normalizarMacObdApi(
+        veiculoData.obd_mac_bluetooth ||
+          veiculoData.bluetooth_mac_dispositivo ||
+          dispositivoData?.mac_bluetooth ||
+          dispositivoData?.identificador_hardware
+      ) || null;
+    const dispIdInformado = veiculoData.dispositivo_id && String(veiculoData.dispositivo_id) !== 'celular'
+      ? String(veiculoData.dispositivo_id)
+      : null;
+    const dispositivoId =
+      tipoFonte === 'obd_bluetooth'
+        ? (dispIdInformado || `disp-obd-${id}`)
+        : (veiculoData.dispositivo_id || (tipoFonte === 'celular' ? 'celular' : null));
 
     if (this.isConfigured) {
       const d1Action = async () => {
@@ -1959,6 +2158,43 @@ export class SupabaseApiClient {
         if (sbErr) {
           console.warn('[Supabase] Erro ao editar veiculo:', sbErr);
         }
+
+        // Persiste o endereço MAC do adaptador OBD2 Bluetooth no registro de hardware vinculado à viatura
+        if ((tipoFonte === 'obd_bluetooth' || Boolean(macBluetooth) || Boolean(dispositivoData?.imei)) && tid) {
+          const dispIdAlvo = String(dispositivoData?.id || dispositivoId || `disp-obd-${id}`);
+          const fallbackHardwareId =
+            dispositivoData?.imei?.trim() ||
+            `OBD-${String(placa || id).replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`;
+          const payloadDispUpsert = {
+            id: dispIdAlvo,
+            tenant_id: String(tid),
+            veiculo_id: String(id),
+            tipo_hardware:
+              tipoFonte === 'obd_bluetooth'
+                ? 'OBD2_BLUETOOTH'
+                : tipoFonte === 'celular'
+                ? 'CELULAR_GPS'
+                : 'OBD2_4G',
+            identificador_hardware: macBluetooth || fallbackHardwareId,
+            protocolo: tipoFonte === 'obd_bluetooth' ? 'pwa_gps' : (dispositivoData?.protocolo || 'teltonika'),
+            status_conexao: 'online',
+            ultima_comunicacao: new Date().toISOString()
+          };
+          const { error: sbDispErr } = await supabase
+            .from('dispositivos_rastreador')
+            .upsert([payloadDispUpsert], { onConflict: 'id' });
+          if (sbDispErr) {
+            console.warn('[Supabase] Erro ao persistir MAC OBD2 em dispositivos_rastreador:', sbDispErr);
+          }
+        }
+
+        // Espelho opcional na tabela veiculos caso a coluna bluetooth_mac_dispositivo exista no schema
+        try {
+          await supabase
+            .from('veiculos')
+            .update({ bluetooth_mac_dispositivo: tipoFonte === 'obd_bluetooth' ? macBluetooth : null })
+            .eq('id', String(id));
+        } catch {}
       };
 
       await dbRouter.executeWrite(d1Action, supabaseAction);
@@ -1968,7 +2204,7 @@ export class SupabaseApiClient {
       ? Number(veiculoData.velocidade_minima_rastreio) 
       : (Number(typeof localStorage !== 'undefined' ? localStorage.getItem(`frotas360_vel_min_${id}`) : null) || 3.0);
 
-    localDb.editarVeiculo(id, {
+    const veicEditadoLocal: Partial<Veiculo> = {
       ...veiculoData,
       placa,
       marca,
@@ -1981,11 +2217,53 @@ export class SupabaseApiClient {
       motorista_id: motoristaId,
       tipo_fonte_rastreamento: tipoFonte,
       fonte_dado: fonteDado,
-      nome_bluetooth: veiculoData.nome_bluetooth || 'OBDII',
+      nome_bluetooth: nomeBluetooth,
+      bluetooth_nome_dispositivo: nomeBluetooth,
+      obd_mac_bluetooth: tipoFonte === 'obd_bluetooth' ? macBluetooth : null,
+      bluetooth_mac_dispositivo: tipoFonte === 'obd_bluetooth' ? macBluetooth : null,
       dispositivo_id: dispositivoId || 'celular',
       status: 'ativo',
       velocidade_minima_rastreio: velMinFinal
-    });
+    };
+
+    localDb.editarVeiculo(id, veicEditadoLocal);
+
+    const veicAtualizadoCache = localDb.getVeiculos().find(v => String(v.id) === String(id));
+    if (veicAtualizadoCache) {
+      sqliteStorage.salvarVeiculoCache(veicAtualizadoCache).catch(() => {});
+    } else if (tid) {
+      sqliteStorage.salvarVeiculoCache({
+        ...(veicEditadoLocal as Veiculo),
+        id,
+        tenant_id: tid
+      }).catch(() => {});
+    }
+
+    if (tipoFonte === 'obd_bluetooth' && tid) {
+      const dispIdAlvo = String(dispositivoData?.id || dispositivoId || `disp-obd-${id}`);
+      const dispsAtuais = localDb.getDispositivos();
+      const semAntigo = dispsAtuais.filter(d => String(d.id) !== dispIdAlvo);
+      const dispAtualizado: DispositivoRastreador = {
+        id: dispIdAlvo,
+        tenant_id: tid,
+        veiculo_id: id,
+        tipo_fonte: 'obd_bluetooth',
+        nome_bluetooth: nomeBluetooth || 'OBDII',
+        identificador_hardware: macBluetooth || `OBD-${String(placa || id).replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`,
+        mac_bluetooth: macBluetooth,
+        imei: macBluetooth || `OBD-${String(placa || id).replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`,
+        modelo_hardware: `OBD2 Bluetooth ELM327 (${nomeBluetooth || 'OBDII'})`,
+        numero_chip_sim: 'BLE Virtual',
+        operadora: 'Bluetooth BLE / Smartphone',
+        protocolo: 'pwa_gps',
+        porta_servidor: 443,
+        status_conexao: 'online',
+        ultima_comunicacao: new Date().toISOString(),
+        veiculo_placa: placa,
+        veiculo_modelo: `${marca} ${modelo}`.trim()
+      };
+      localDb.setDispositivos([...semAntigo, dispAtualizado], tid);
+    }
 
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(`frotas360_vel_min_${id}`, String(velMinFinal));
@@ -4038,10 +4316,14 @@ export class SupabaseApiClient {
             'Vivo M2M 4G LTE'
           );
 
+          const macDetectado = normalizarMacObdApi(r.identificador_hardware || r.mac_bluetooth || r.imei) || null;
+
           return {
             id: r.id,
             tenant_id: r.tenant_id,
             veiculo_id: r.veiculo_id || (v ? v.id : undefined),
+            identificador_hardware: r.identificador_hardware || null,
+            mac_bluetooth: macDetectado,
             imei: imeiCalculado,
             modelo_hardware: modeloCalculado,
             numero_chip_sim: r.numero_chip_sim || (tipoFonte === 'obd_bluetooth' ? 'BLE Virtual' : tipoFonte === 'celular' ? 'SIM do Aparelho' : '+5511999990000'),
