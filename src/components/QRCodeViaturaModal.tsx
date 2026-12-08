@@ -61,7 +61,10 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
         setApkOrigemLabel(obterRotuloOrigemApk(urlSegura, res.origemAtiva));
         setApkStatus(res.resultadoAtivo.status);
       })
-      .catch(() => setApkStatus('indisponivel'))
+      .catch(() => {
+        setApkUrlAtiva(APP_DEFAULT_APK_URL);
+        setApkStatus('indisponivel');
+      })
       .finally(() => setVerificandoApk(false));
   };
 

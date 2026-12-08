@@ -23,6 +23,7 @@ export type StatusDisponibilidadeApk = 'verificando' | 'disponivel' | 'rede_loca
 
 export type CodigoErroApk =
   | '404'
+  | 'REPO_PRIVADO'
   | 'NO_SUCH_BUCKET'
   | 'ASSET_AUSENTE'
   | 'HTML_FALLBACK'
@@ -118,9 +119,9 @@ export function salvarUrlLanConfigurada(raw: string, originAtual?: string): stri
 }
 
 /**
- * Valida e normaliza uma URL pública de download do APK.
- * Aceita apenas http(s):// ou caminhos relativos iniciados com "/" em origem HTTP(S).
- * Rejeita file://, caminhos locais Windows (C:\...), placeholders e strings inválidas.
+ * Valida e normaliza uma URL direta de download de arquivo .apk.
+ * Aceita apenas http(s):// apontando diretamente para um arquivo .apk (incluindo URLs LAN http://192.168.x.x:porta/frotas360.apk).
+ * Rejeita file://, caminhos locais Windows (C:\...), placeholders e páginas HTML genéricas como a raiz de um repositório GitHub.
  */
 export function normalizarUrlPublicaApk(raw: unknown, originAtual?: string): string {
   if (typeof raw !== 'string') return '';
@@ -154,6 +155,30 @@ export function normalizarUrlPublicaApk(raw: unknown, originAtual?: string): str
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return '';
     }
+
+    const hostLower = parsed.hostname.toLowerCase();
+    const pathLower = parsed.pathname.toLowerCase();
+
+    // Em URLs do GitHub, exige obrigatoriamente caminho direto de download de asset .apk (/releases/download/.../*.apk)
+    // Nunca aceita a raiz do repositório (ex.: https://github.com/Mazenkaleq/frotas360)
+    if (hostLower === 'github.com' || hostLower === 'www.github.com') {
+      if (!/^\/[^/]+\/[^/]+\/releases\/download\/[^/]+\/[^/]+\.apk$/i.test(parsed.pathname)) {
+        return '';
+      }
+      return parsed.toString();
+    }
+
+    // Se for servidor local LAN e o operador informou apenas http://192.168.x.x:porta/, completa com /frotas360.apk
+    if (isUrlRedeLocalLan(parsed.toString()) && (pathLower === '' || pathLower === '/')) {
+      parsed.pathname = `/${APP_APK_FILENAME}`;
+      return parsed.toString();
+    }
+
+    // Exige que o caminho termine diretamente em .apk para garantir link direto de download
+    if (!pathLower.endsWith('.apk')) {
+      return '';
+    }
+
     return parsed.toString();
   } catch {
     return '';
@@ -300,6 +325,31 @@ export async function verificarDisponibilidadeUrlApk(url: string): Promise<Resul
       });
 
       if (res.status === 404) {
+        // Distingue repositório privado (que retorna 404 para qualquer consulta sem login)
+        // de release ainda não publicada em repositório público.
+        let repoPrivado = false;
+        try {
+          const resRepo = await fetch(`https://api.github.com/repos/${ghInfo.owner}/${ghInfo.repo}`, {
+            headers: { Accept: 'application/vnd.github+json' },
+            cache: 'no-store',
+            signal: criarTimeoutSignal(4000)
+          });
+          if (resRepo.status === 404) {
+            repoPrivado = true;
+          }
+        } catch {}
+
+        if (repoPrivado) {
+          return {
+            url: urlValida,
+            status: 'indisponivel',
+            httpStatus: 404,
+            codigoErro: 'REPO_PRIVADO',
+            motivo: `Repositório ${ghInfo.owner}/${ghInfo.repo} está privado no GitHub (exige visibilidade Pública para download sem login pelo QR Code no celular).`,
+            verificadoEm
+          };
+        }
+
         return {
           url: urlValida,
           status: 'indisponivel',

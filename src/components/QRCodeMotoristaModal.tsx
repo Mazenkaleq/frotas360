@@ -291,7 +291,9 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
     }
 
     const rotuloIndisp =
-      resultadoSelecionado?.codigoErro === 'NO_SUCH_BUCKET'
+      resultadoSelecionado?.codigoErro === 'REPO_PRIVADO'
+        ? 'Repo privado no GitHub'
+        : resultadoSelecionado?.codigoErro === 'NO_SUCH_BUCKET'
         ? 'Indisponível no host'
         : 'Release pendente';
 
@@ -547,12 +549,12 @@ export const QRCodeMotoristaModal: React.FC<QRCodeMotoristaModalProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
-              <input
-                type="text"
-                readOnly
-                value={urlAtual}
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-300 font-mono select-all focus:outline-none"
-              />
+              <div
+                title={urlAtual}
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-[11px] text-slate-300 font-mono select-all break-all leading-snug"
+              >
+                {urlAtual}
+              </div>
               <button
                 type="button"
                 onClick={handleCopiarLink}
