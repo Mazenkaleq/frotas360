@@ -515,7 +515,6 @@ export async function carregarManifestoApk(originAtual?: string): Promise<ApkRel
         ? data.apkFileName.trim()
         : manifestBase.apkFileName;
 
-    const urlDerivadaVersao = `https://github.com/Mazenkaleq/frotas360/releases/download/v${version}-${build}/${apkFileName}`;
     const apkUrlJson = normalizarUrlPublicaApk(data?.apkUrl, originAtual);
     const apkFallbackJson = normalizarUrlPublicaApk(data?.apkFallbackUrl, originAtual);
 
@@ -525,7 +524,7 @@ export async function carregarManifestoApk(originAtual?: string): Promise<ApkRel
       build,
       channel,
       apkFileName,
-      apkUrl: apkUrlJson || envApkUrl || urlDerivadaVersao,
+      apkUrl: apkUrlJson || envApkUrl || APP_DEFAULT_APK_URL,
       apkFallbackUrl: apkFallbackJson || envFallbackUrl || '',
       releaseNotes: typeof data?.releaseNotes === 'string' ? data.releaseNotes.trim() : undefined,
       updatedAt: typeof data?.updatedAt === 'string' ? data.updatedAt.trim() : undefined
@@ -569,13 +568,18 @@ export async function resolverDistribuicaoApk(
 
   let origemAtiva: OrigemApk = 'principal';
   let fallbackAutomatico = false;
+  const lanExplicitaAgora = Boolean(normalizarUrlPublicaApk(urlLanOverride, originAtual));
 
-  // Se o operador configurou explicitamente uma URL local LAN válida na sessão, prioriza para uso imediato no Wi-Fi
-  if (resultadoLan && statusUtil(resultadoLan.status)) {
+  // Prioriza a URL oficial ativa (apkUrl) sempre que estiver disponível;
+  // usa LAN imediatamente se o operador acabou de aplicar uma URL LAN ou se a principal não estiver disponível.
+  if (lanExplicitaAgora && resultadoLan && statusUtil(resultadoLan.status)) {
     origemAtiva = 'lan';
     fallbackAutomatico = true;
   } else if (statusUtil(resultadoPrincipal.status)) {
     origemAtiva = 'principal';
+  } else if (resultadoLan && statusUtil(resultadoLan.status)) {
+    origemAtiva = 'lan';
+    fallbackAutomatico = true;
   } else if (resultadoFallback && statusUtil(resultadoFallback.status)) {
     origemAtiva = 'fallback';
     fallbackAutomatico = true;
