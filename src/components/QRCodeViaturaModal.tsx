@@ -19,6 +19,7 @@ import { Veiculo } from '../types';
 import { useStore } from '../store/useStore';
 import { APP_APK_FILENAME, APP_DEFAULT_APK_URL } from '../version';
 import {
+  StatusDisponibilidadeApk,
   normalizarUrlPublicaApk,
   obterRotuloOrigemApk,
   resolverDistribuicaoApk
@@ -41,6 +42,7 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
   const [apkUrlAtiva, setApkUrlAtiva] = useState<string>(APP_DEFAULT_APK_URL);
   const [apkFileName, setApkFileName] = useState<string>(APP_APK_FILENAME);
   const [apkOrigemLabel, setApkOrigemLabel] = useState<string>('Bluetooth Serial');
+  const [apkStatus, setApkStatus] = useState<StatusDisponibilidadeApk>('verificando');
   const [verificandoApk, setVerificandoApk] = useState(false);
 
   const originAtual =
@@ -50,14 +52,16 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
 
   const atualizarApkUrl = () => {
     setVerificandoApk(true);
+    setApkStatus('verificando');
     resolverDistribuicaoApk(originAtual)
       .then(res => {
         const urlSegura = normalizarUrlPublicaApk(res.urlAtiva, originAtual) || APP_DEFAULT_APK_URL;
         setApkUrlAtiva(urlSegura);
         setApkFileName(res.manifest.apkFileName || APP_APK_FILENAME);
         setApkOrigemLabel(obterRotuloOrigemApk(urlSegura, res.origemAtiva));
+        setApkStatus(res.resultadoAtivo.status);
       })
-      .catch(() => {})
+      .catch(() => setApkStatus('indisponivel'))
       .finally(() => setVerificandoApk(false));
   };
 
@@ -282,7 +286,18 @@ export const QRCodeViaturaModal: React.FC<QRCodeViaturaModalProps> = ({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border border-teal-500/30 font-bold transition shadow-sm"
               title={`Baixar ${apkFileName} (${apkOrigemLabel})`}
             >
-              <span>🤖 Baixar {apkFileName} ({apkOrigemLabel})</span>
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  apkStatus === 'disponivel'
+                    ? 'bg-emerald-400'
+                    : apkStatus === 'rede_local'
+                    ? 'bg-cyan-400'
+                    : apkStatus === 'indisponivel'
+                    ? 'bg-amber-400'
+                    : 'bg-slate-400'
+                }`}
+              />
+              <span>Baixar {apkFileName} ({apkOrigemLabel})</span>
             </a>
             <button
               type="button"
