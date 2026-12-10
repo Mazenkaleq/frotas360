@@ -1,10 +1,10 @@
 {
   "version": "1.3.0",
-  "build": "build-326",
+  "build": "build-327",
   "channel": "stable",
   "apkFileName": "frotas360.apk",
   "apkUrl": "https://github.com/Mazenkaleq/frotas360/releases/download/v1.3.0-build-321/frotas360.apk",
   "apkFallbackUrl": "",
-  "releaseNotes": "Modo 100% Zero-Touch consolidado: reconhecimento automático multi-adaptador ELM327 por MAC (SQLite + Supabase), modal automático para MAC novo, encerramento automático após 18s de ignição desligada com retenção segura no SQLite em Modo Avião.",
-  "updatedAt": "2026-12-10T11:25:00Z"
+  "releaseNotes": "Deduplicação estrita e upsert canônico em dispositivos_rastreador (por tenant_id + identificador_hardware e por viatura OBD2) + migration SQL idempotente com índice único parcial.",
+  "updatedAt": "2026-12-10T12:15:00Z"
 }

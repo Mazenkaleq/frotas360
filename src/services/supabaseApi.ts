@@ -48,6 +48,66 @@ function normalizarMacObdApi(raw: unknown): string {
   return hex.match(/.{2}/g)?.join(':') || '';
 }
 
+function normalizarIdentificadorHardwareApi(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const limpo = raw.trim().toUpperCase();
+  if (!limpo) return null;
+  const macNorm = normalizarMacObdApi(limpo);
+  return macNorm || limpo;
+}
+
+function pontuarDispositivoParaDedup(d: DispositivoRastreador, criadoEmMs?: number): number {
+  let score = 0;
+  const hw = normalizarIdentificadorHardwareApi(d.identificador_hardware || d.mac_bluetooth || d.imei);
+  if (d.mac_bluetooth || normalizarMacObdApi(hw)) score += 1000;
+  else if (hw && !hw.startsWith('CEL-') && hw !== 'CELULAR') score += 500;
+  if (d.veiculo_id) score += 200;
+  const st = String(d.status_conexao || '').toLowerCase();
+  if (st === 'online' || st === 'conectado') score += 100;
+  const commMs = d.ultima_comunicacao ? Date.parse(String(d.ultima_comunicacao)) : NaN;
+  if (Number.isFinite(commMs)) score += Math.floor(commMs / 1000000);
+  else if (criadoEmMs && Number.isFinite(criadoEmMs)) score += Math.floor(criadoEmMs / 10000000);
+  return score;
+}
+
+function deduplicarDispositivosRastreador(
+  lista: Array<DispositivoRastreador & { _criadoEmMs?: number }>
+): DispositivoRastreador[] {
+  const ordenados = [...lista].sort(
+    (a, b) => pontuarDispositivoParaDedup(b, b._criadoEmMs) - pontuarDispositivoParaDedup(a, a._criadoEmMs)
+  );
+
+  const chavesHardware = new Set<string>();
+  const chavesVeiculoTipo = new Set<string>();
+  const resultado: DispositivoRastreador[] = [];
+
+  for (const item of ordenados) {
+    const tid = String(item.tenant_id || '').trim().toLowerCase();
+    const hwNorm = normalizarIdentificadorHardwareApi(item.identificador_hardware || item.imei);
+    const chaveHw = hwNorm ? `${tid}::HW::${hwNorm}` : '';
+    const tipoFonteNorm = String(item.tipo_fonte || 'obd2').toLowerCase();
+    const ehObd = tipoFonteNorm === 'obd_bluetooth' || tipoFonteNorm === 'obd2' || tipoFonteNorm === 'obd_4g';
+    const chaveVeic =
+      item.veiculo_id && ehObd ? `${tid}::VEIC::${String(item.veiculo_id)}::${tipoFonteNorm}` : '';
+
+    // Ignora registro órfão legado "celular" sem vínculo de veículo quando marcado incorretamente como OBD2
+    if (String(item.id).toLowerCase() === 'celular' && !item.veiculo_id && !item.identificador_hardware) {
+      continue;
+    }
+
+    if (chaveHw && chavesHardware.has(chaveHw)) continue;
+    if (chaveVeic && chavesVeiculoTipo.has(chaveVeic)) continue;
+
+    if (chaveHw) chavesHardware.add(chaveHw);
+    if (chaveVeic) chavesVeiculoTipo.add(chaveVeic);
+
+    const { _criadoEmMs: _ignored, ...limpo } = item;
+    resultado.push(limpo);
+  }
+
+  return resultado;
+}
+
 // Mapa de controle de contingência para modo Híbrido Automático (veiculo_id -> timestamp do último pacote 4G)
 const ultimosPacotes4GMap = new Map<string, number>();
 
@@ -1786,6 +1846,179 @@ export class SupabaseApiClient {
   }
 
   /**
+   * Executa UPSERT estrito em `dispositivos_rastreador` no Supabase evitando duplicatas:
+   * - Normaliza `identificador_hardware` (trim + uppercase / MAC canônico)
+   * - Procura registro existente por `(tenant_id, identificador_hardware)` ou `(tenant_id, veiculo_id, tipo_hardware/protocolo)`
+   * - Se já existir dispositivo vinculado no mesmo tenant, executa UPDATE no registro existente em vez de INSERT
+   * - Evita que sessões web/PWA criem duplicatas OBD2 quando já há hardware vinculado à viatura
+   */
+  private async upsertDispositivoRastreadorEstrito(params: {
+    idSugerido: string;
+    tenantId: string;
+    veiculoId?: string | null;
+    tipoHardware: 'OBD2_BLUETOOTH' | 'OBD2_4G' | 'CELULAR_GPS';
+    identificadorHardware?: string | null;
+    protocolo: string;
+    statusConexao?: string;
+    ultimaComunicacao?: string;
+    evitarCriacaoPwaSeExistir?: boolean;
+  }): Promise<string> {
+    const tid = String(params.tenantId || '').trim();
+    const veicId = params.veiculoId ? String(params.veiculoId).trim() : null;
+    const hwNorm = normalizarIdentificadorHardwareApi(params.identificadorHardware);
+    const tipoHwNorm = String(params.tipoHardware || 'OBD2_BLUETOOTH').trim().toUpperCase();
+    const protocoloNorm = String(params.protocolo || 'pwa_gps').trim().toLowerCase();
+    const agoraIso = params.ultimaComunicacao || new Date().toISOString();
+
+    if (!isSupabaseConfigured || !supabase || !tid) {
+      return params.idSugerido;
+    }
+
+    try {
+      const { data: existentes } = await supabase
+        .from('dispositivos_rastreador')
+        .select('*')
+        .eq('tenant_id', tid);
+
+      const listaTenant: any[] = Array.isArray(existentes) ? existentes : [];
+
+      const escolherMaisRecente = (candidatos: any[]): any | null => {
+        if (!candidatos.length) return null;
+        return [...candidatos].sort((a, b) => {
+          const aMac = normalizarMacObdApi(a.identificador_hardware) ? 1 : 0;
+          const bMac = normalizarMacObdApi(b.identificador_hardware) ? 1 : 0;
+          if (bMac !== aMac) return bMac - aMac;
+          const aHw = normalizarIdentificadorHardwareApi(a.identificador_hardware) ? 1 : 0;
+          const bHw = normalizarIdentificadorHardwareApi(b.identificador_hardware) ? 1 : 0;
+          if (bHw !== aHw) return bHw - aHw;
+          const aTime = Date.parse(String(a.ultima_comunicacao || a.criado_em || '')) || 0;
+          const bTime = Date.parse(String(b.ultima_comunicacao || b.criado_em || '')) || 0;
+          return bTime - aTime;
+        })[0];
+      };
+
+      // 1. Correspondência exata por (tenant_id, UPPER(TRIM(identificador_hardware)))
+      const matchPorHardware = hwNorm
+        ? escolherMaisRecente(
+            listaTenant.filter(
+              r => normalizarIdentificadorHardwareApi(r.identificador_hardware) === hwNorm
+            )
+          )
+        : null;
+
+      // 2. Correspondência por (tenant_id, veiculo_id, tipo_hardware/protocolo)
+      const ehObdTipo = tipoHwNorm === 'OBD2_BLUETOOTH' || tipoHwNorm === 'OBD2_4G';
+      const matchPorViatura = veicId
+        ? escolherMaisRecente(
+            listaTenant.filter(r => {
+              if (String(r.veiculo_id || '') !== veicId) return false;
+              const rTipo = String(r.tipo_hardware || '').trim().toUpperCase();
+              const rProt = String(r.protocolo || '').trim().toLowerCase();
+              if (ehObdTipo) {
+                return rTipo === tipoHwNorm || rTipo.includes('OBD') || rProt === protocoloNorm;
+              }
+              return rTipo === tipoHwNorm || rProt === protocoloNorm;
+            })
+          )
+        : null;
+
+      // 3. Correspondência por ID sugerido
+      const matchPorId = listaTenant.find(r => String(r.id) === String(params.idSugerido)) || null;
+
+      const existente = matchPorHardware || matchPorViatura || matchPorId;
+
+      if (existente) {
+        // Se for chamada automática de sessão web/PWA e já houver hardware real vinculado à viatura,
+        // apenas atualiza comunicação sem sobrescrever o identificador real nem duplicar o card.
+        const hwExistente = normalizarIdentificadorHardwareApi(existente.identificador_hardware);
+        const novoEhMacReal = Boolean(normalizarMacObdApi(hwNorm));
+        const existenteEhMacReal = Boolean(normalizarMacObdApi(hwExistente));
+
+        const hwFinal =
+          novoEhMacReal
+            ? hwNorm
+            : existenteEhMacReal
+            ? hwExistente
+            : hwNorm || hwExistente || null;
+
+        const updatePayload: Record<string, any> = {
+          veiculo_id: veicId || existente.veiculo_id || null,
+          tipo_hardware:
+            params.evitarCriacaoPwaSeExistir && String(existente.tipo_hardware || '').toUpperCase().includes('OBD')
+              ? existente.tipo_hardware
+              : tipoHwNorm,
+          identificador_hardware: hwFinal,
+          protocolo:
+            params.evitarCriacaoPwaSeExistir && existente.protocolo
+              ? existente.protocolo
+              : protocoloNorm,
+          status_conexao: params.statusConexao || 'online',
+          ultima_comunicacao: agoraIso
+        };
+
+        const { error: errUpd } = await supabase
+          .from('dispositivos_rastreador')
+          .update(updatePayload)
+          .eq('id', String(existente.id));
+
+        if (errUpd) {
+          console.warn('[Supabase] Erro ao atualizar dispositivo_rastreador existente:', errUpd);
+        }
+
+        // Mantém veiculos.dispositivo_id alinhado ao registro canônico atualizado
+        if (veicId) {
+          await supabase
+            .from('veiculos')
+            .update({ dispositivo_id: String(existente.id) })
+            .eq('id', veicId);
+        }
+
+        return String(existente.id);
+      }
+
+      // Evita que sessões web/PWA criem dispositivo OBD2 duplicado se já existir qualquer dispositivo na viatura
+      if (params.evitarCriacaoPwaSeExistir && veicId) {
+        const qualquerNaViatura = listaTenant.find(r => String(r.veiculo_id || '') === veicId);
+        if (qualquerNaViatura) {
+          return String(qualquerNaViatura.id);
+        }
+      }
+
+      const insertPayload = {
+        id: String(params.idSugerido),
+        tenant_id: tid,
+        veiculo_id: veicId,
+        tipo_hardware: tipoHwNorm,
+        identificador_hardware: hwNorm,
+        protocolo: protocoloNorm,
+        status_conexao: params.statusConexao || 'online',
+        ultima_comunicacao: agoraIso,
+        criado_em: agoraIso
+      };
+
+      const { error: errIns } = await supabase
+        .from('dispositivos_rastreador')
+        .upsert([insertPayload], { onConflict: 'id' });
+
+      if (errIns) {
+        console.warn('[Supabase] Erro ao inserir dispositivo_rastreador:', errIns);
+      }
+
+      if (veicId) {
+        await supabase
+          .from('veiculos')
+          .update({ dispositivo_id: String(params.idSugerido) })
+          .eq('id', veicId);
+      }
+
+      return String(params.idSugerido);
+    } catch (err) {
+      console.warn('[Supabase] Falha no upsert estrito de dispositivo_rastreador:', err);
+      return params.idSugerido;
+    }
+  }
+
+  /**
    * Vincula o endereço MAC do adaptador OBD2 Bluetooth conectado à viatura no Supabase
    * (dispositivos_rastreador.identificador_hardware + espelho opcional em veiculos)
    * e no cache local/SQLite nativo, sem bloquear o fluxo offline.
@@ -1795,53 +2028,29 @@ export class SupabaseApiClient {
     if (!veiculo?.id || !macNorm) return false;
 
     const tid = String(veiculo.tenant_id || this.getTenantAtivoId() || '');
-    const dispIdAlvo =
+    const dispIdSugerido =
       veiculo.dispositivo_id && String(veiculo.dispositivo_id) !== 'celular'
         ? String(veiculo.dispositivo_id)
         : `disp-obd-${veiculo.id}`;
 
-    const veiculoAtualizado: Veiculo = {
-      ...veiculo,
-      dispositivo_id: dispIdAlvo,
-      tipo_fonte_rastreamento: veiculo.tipo_fonte_rastreamento || 'obd_bluetooth',
-      obd_mac_bluetooth: macNorm,
-      bluetooth_mac_dispositivo: macNorm,
-      dispositivo: veiculo.dispositivo
-        ? { ...veiculo.dispositivo, id: dispIdAlvo, identificador_hardware: macNorm, mac_bluetooth: macNorm, imei: macNorm }
-        : undefined
-    };
-
-    // 1. Atualiza imediatamente o cache em memória e o SQLite nativo (offline-first)
-    localDb.editarVeiculo(veiculo.id, {
-      dispositivo_id: dispIdAlvo,
-      obd_mac_bluetooth: macNorm,
-      bluetooth_mac_dispositivo: macNorm
-    });
-    sqliteStorage.salvarVeiculoCache(veiculoAtualizado).catch(() => {});
-
-    // 2. Persiste no Supabase (dispositivos_rastreador + veiculos.dispositivo_id + espelho opcional)
+    // 2. Persiste no Supabase com UPSERT estrito (atualiza registro existente em vez de duplicar)
+    let dispIdCanonico = dispIdSugerido;
     if (isSupabaseConfigured && supabase && tid) {
       try {
-        await supabase.from('dispositivos_rastreador').upsert(
-          [
-            {
-              id: dispIdAlvo,
-              tenant_id: tid,
-              veiculo_id: String(veiculo.id),
-              tipo_hardware: 'OBD2_BLUETOOTH',
-              identificador_hardware: macNorm,
-              protocolo: 'pwa_gps',
-              status_conexao: 'online',
-              ultima_comunicacao: new Date().toISOString()
-            }
-          ],
-          { onConflict: 'id' }
-        );
+        dispIdCanonico = await this.upsertDispositivoRastreadorEstrito({
+          idSugerido: dispIdSugerido,
+          tenantId: tid,
+          veiculoId: String(veiculo.id),
+          tipoHardware: 'OBD2_BLUETOOTH',
+          identificadorHardware: macNorm,
+          protocolo: 'pwa_gps',
+          statusConexao: 'online'
+        });
 
         await supabase
           .from('veiculos')
           .update({
-            dispositivo_id: dispIdAlvo,
+            dispositivo_id: dispIdCanonico,
             atualizado_em: new Date().toISOString()
           })
           .eq('id', String(veiculo.id));
@@ -1856,6 +2065,25 @@ export class SupabaseApiClient {
         console.warn('[SupabaseApiClient] Aviso ao sincronizar vínculo MAC OBD2 no Supabase (mantido no SQLite):', err);
       }
     }
+
+    const veiculoAtualizado: Veiculo = {
+      ...veiculo,
+      dispositivo_id: dispIdCanonico,
+      tipo_fonte_rastreamento: veiculo.tipo_fonte_rastreamento || 'obd_bluetooth',
+      obd_mac_bluetooth: macNorm,
+      bluetooth_mac_dispositivo: macNorm,
+      dispositivo: veiculo.dispositivo
+        ? { ...veiculo.dispositivo, id: dispIdCanonico, identificador_hardware: macNorm, mac_bluetooth: macNorm, imei: macNorm }
+        : undefined
+    };
+
+    // 1. Atualiza o cache em memória e o SQLite nativo (offline-first)
+    localDb.editarVeiculo(veiculo.id, {
+      dispositivo_id: dispIdCanonico,
+      obd_mac_bluetooth: macNorm,
+      bluetooth_mac_dispositivo: macNorm
+    });
+    sqliteStorage.salvarVeiculoCache(veiculoAtualizado).catch(() => {});
 
     return true;
   }
@@ -2052,26 +2280,20 @@ export class SupabaseApiClient {
         }
 
         if (dispCriado) {
-          const payloadDisp = {
-            id: String(dispCriado.id),
-            tenant_id: String(tid),
-            veiculo_id: String(veicId),
-            tipo_hardware:
+          await this.upsertDispositivoRastreadorEstrito({
+            idSugerido: String(dispCriado.id),
+            tenantId: String(tid),
+            veiculoId: String(veicId),
+            tipoHardware:
               tipoFonte === 'obd_bluetooth'
                 ? 'OBD2_BLUETOOTH'
                 : tipoFonte === 'celular'
                 ? 'CELULAR_GPS'
                 : 'OBD2_4G',
-            identificador_hardware: macBluetooth || dispCriado.imei || null,
+            identificadorHardware: normalizarIdentificadorHardwareApi(macBluetooth || dispCriado.imei),
             protocolo: dispCriado.protocolo || 'pwa_gps',
-            status_conexao: 'online',
-            ultima_comunicacao: new Date().toISOString(),
-            criado_em: new Date().toISOString()
-          };
-          const { error: sbDispErr } = await supabase.from('dispositivos_rastreador').upsert([payloadDisp], { onConflict: 'id' });
-          if (sbDispErr) {
-            console.warn('[Supabase] Erro ao cadastrar dispositivo_rastreador:', sbDispErr);
-          }
+            statusConexao: 'online'
+          });
         }
       };
 
@@ -2126,7 +2348,7 @@ export class SupabaseApiClient {
     localDb.salvarVeiculo(novoVeic);
     sqliteStorage.salvarVeiculoCache(novoVeic).catch(() => {});
     if (dispCriado) {
-      localDb.setDispositivos([...localDb.getDispositivos(), dispCriado]);
+      localDb.setDispositivos(deduplicarDispositivosRastreador([...localDb.getDispositivos(), dispCriado]), tid);
     }
 
     return { veiculo: novoVeic, dispositivo: dispCriado };
@@ -2283,33 +2505,27 @@ export class SupabaseApiClient {
           console.warn('[Supabase] Erro ao editar veiculo:', sbErr);
         }
 
-        // Persiste o endereço MAC do adaptador OBD2 Bluetooth no registro de hardware vinculado à viatura
+        // Persiste o endereço MAC / IMEI do rastreador com UPSERT estrito (UPDATE se já existir no tenant/viatura)
         if ((tipoFonte === 'obd_bluetooth' || Boolean(macBluetooth) || Boolean(dispositivoData?.imei)) && tid) {
           const dispIdAlvo = String(dispositivoData?.id || dispositivoId || `disp-obd-${id}`);
           const fallbackHardwareId =
-            dispositivoData?.imei?.trim() ||
+            normalizarIdentificadorHardwareApi(dispositivoData?.imei) ||
             `OBD-${String(placa || id).replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`;
-          const payloadDispUpsert = {
-            id: dispIdAlvo,
-            tenant_id: String(tid),
-            veiculo_id: String(id),
-            tipo_hardware:
+
+          await this.upsertDispositivoRastreadorEstrito({
+            idSugerido: dispIdAlvo,
+            tenantId: String(tid),
+            veiculoId: String(id),
+            tipoHardware:
               tipoFonte === 'obd_bluetooth'
                 ? 'OBD2_BLUETOOTH'
                 : tipoFonte === 'celular'
                 ? 'CELULAR_GPS'
                 : 'OBD2_4G',
-            identificador_hardware: macBluetooth || fallbackHardwareId,
+            identificadorHardware: normalizarIdentificadorHardwareApi(macBluetooth || fallbackHardwareId),
             protocolo: tipoFonte === 'obd_bluetooth' ? 'pwa_gps' : (dispositivoData?.protocolo || 'teltonika'),
-            status_conexao: 'online',
-            ultima_comunicacao: new Date().toISOString()
-          };
-          const { error: sbDispErr } = await supabase
-            .from('dispositivos_rastreador')
-            .upsert([payloadDispUpsert], { onConflict: 'id' });
-          if (sbDispErr) {
-            console.warn('[Supabase] Erro ao persistir MAC OBD2 em dispositivos_rastreador:', sbDispErr);
-          }
+            statusConexao: 'online'
+          });
         }
 
         // Espelho opcional na tabela veiculos caso a coluna bluetooth_mac_dispositivo exista no schema
@@ -2386,7 +2602,7 @@ export class SupabaseApiClient {
         veiculo_placa: placa,
         veiculo_modelo: `${marca} ${modelo}`.trim()
       };
-      localDb.setDispositivos([...semAntigo, dispAtualizado], tid);
+      localDb.setDispositivos(deduplicarDispositivosRastreador([...semAntigo, dispAtualizado]), tid);
     }
 
     if (typeof localStorage !== 'undefined') {
@@ -4415,14 +4631,15 @@ export class SupabaseApiClient {
           }
         }
 
-        const disps: DispositivoRastreador[] = (dbDisps || []).map((r: any) => {
+        const dispsBrutos: Array<DispositivoRastreador & { _criadoEmMs?: number }> = (dbDisps || []).map((r: any) => {
           const v = r.veiculo_id ? mapaVeics.get(String(r.veiculo_id)) : undefined;
           const tipoHardwareUpper = String(r.tipo_hardware || '').toUpperCase();
           const tipoFonte: 'obd2' | 'obd_bluetooth' | 'celular' = 
             tipoHardwareUpper.includes('BLUETOOTH') ? 'obd_bluetooth' :
             (r.id === 'celular' || tipoHardwareUpper.includes('CELULAR')) ? 'celular' : 'obd2';
 
-          const imeiCalculado = r.identificador_hardware || r.imei || (
+          const hwNormalizado = normalizarIdentificadorHardwareApi(r.identificador_hardware || r.imei);
+          const imeiCalculado = hwNormalizado || (
             String(r.id).startsWith('disp-obd-') ? `OBD-${String(r.id).replace('disp-obd-', '').slice(-6).toUpperCase()}` :
             String(r.id).startsWith('disp-') ? `DISP-${String(r.id).replace('disp-', '').slice(-6).toUpperCase()}` :
             (v?.placa ? `OBD-${String(v.placa).toUpperCase()}` : String(r.id).toUpperCase())
@@ -4440,13 +4657,13 @@ export class SupabaseApiClient {
             'Vivo M2M 4G LTE'
           );
 
-          const macDetectado = normalizarMacObdApi(r.identificador_hardware || r.mac_bluetooth || r.imei) || null;
+          const macDetectado = normalizarMacObdApi(hwNormalizado || r.mac_bluetooth) || null;
 
           return {
             id: r.id,
             tenant_id: r.tenant_id,
             veiculo_id: r.veiculo_id || (v ? v.id : undefined),
-            identificador_hardware: r.identificador_hardware || null,
+            identificador_hardware: hwNormalizado,
             mac_bluetooth: macDetectado,
             imei: imeiCalculado,
             modelo_hardware: modeloCalculado,
@@ -4458,58 +4675,57 @@ export class SupabaseApiClient {
             ultima_comunicacao: r.ultima_comunicacao || v?.ultima_atualizacao || 'Ativo',
             tipo_fonte: tipoFonte,
             veiculo_placa: v?.placa,
-            veiculo_modelo: v ? `${v.marca || ''} ${v.modelo || ''}`.trim() : undefined
+            veiculo_modelo: v ? `${v.marca || ''} ${v.modelo || ''}`.trim() : undefined,
+            _criadoEmMs: Date.parse(String(r.criado_em || '')) || 0
           };
         });
 
-        // 2. Auto-descoberta: Veículos com telemetria ativa que ainda não constem em dispositivos_rastreador
+        // 2. Auto-descoberta segura: somente para veículos que realmente não possuem NENHUM dispositivo no banco
+        // Evita criar registros PWA/OBD duplicados para viaturas que já possuem hardware cadastrado.
         if (dbVeics && dbVeics.length > 0) {
-          const idsDispositivosExistentes = new Set(disps.map(d => String(d.id)));
-          const idsVeiculosVinculados = new Set(disps.map(d => String(d.veiculo_id)).filter(Boolean));
+          const idsDispositivosExistentes = new Set(dispsBrutos.map(d => String(d.id)));
+          const idsVeiculosVinculados = new Set(dispsBrutos.map(d => String(d.veiculo_id)).filter(Boolean));
 
           for (const v of dbVeics) {
             const vMod = String(v.modalidade_rastreamento || '').toLowerCase();
             const jaTemDisp = idsVeiculosVinculados.has(String(v.id)) || (v.dispositivo_id && idsDispositivosExistentes.has(String(v.dispositivo_id)));
 
-            if (!jaTemDisp && (vMod.includes('obd') || vMod.includes('celular') || v.dispositivo_id)) {
+            if (!jaTemDisp && (vMod.includes('obd') || vMod.includes('celular'))) {
               const tipoFonteAuto: 'obd2' | 'obd_bluetooth' | 'celular' = 
                 vMod.includes('bluetooth') ? 'obd_bluetooth' :
                 vMod.includes('celular') ? 'celular' : 'obd2';
 
-              const dispId = v.dispositivo_id || (tipoFonteAuto === 'celular' ? `celular-${v.id}` : `disp-obd-${v.id}`);
+              const dispId = v.dispositivo_id && String(v.dispositivo_id) !== 'celular'
+                ? String(v.dispositivo_id)
+                : (tipoFonteAuto === 'celular' ? `celular-${v.id}` : `disp-obd-${v.id}`);
               const dispImei = `OBD-${String(v.placa || v.id).replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase()}`;
               const dispModelo = tipoFonteAuto === 'obd_bluetooth' ? 'OBD2 Bluetooth (ELM327)' : tipoFonteAuto === 'celular' ? 'Smartphone GPS / Telemetria' : 'Rastreador OBD2 4G';
               const dispOperadora = tipoFonteAuto === 'obd_bluetooth' ? 'Bluetooth BLE' : tipoFonteAuto === 'celular' ? 'Rede Móvel / WiFi' : 'Vivo M2M 4G LTE';
-              const dispProtocolo = tipoFonteAuto === 'obd_bluetooth' ? 'pwa_gps' : 'gt06';
+              const dispProtocolo = tipoFonteAuto === 'obd_bluetooth' || tipoFonteAuto === 'celular' ? 'pwa_gps' : 'gt06';
 
-              // Persiste no Supabase em background para sincronização definitiva
-              if (supabase) {
-                const sbClient = supabase;
-                (async () => {
-                  try {
-                    await sbClient.from('dispositivos_rastreador').upsert([{
-                      id: dispId,
-                      tenant_id: String(v.tenant_id),
-                      veiculo_id: String(v.id),
-                      tipo_hardware: tipoFonteAuto === 'obd_bluetooth' ? 'OBD2_BLUETOOTH' : tipoFonteAuto === 'celular' ? 'CELULAR_GPS' : 'OBD2_4G',
-                      identificador_hardware: dispImei,
-                      protocolo: dispProtocolo,
-                      status_conexao: 'online',
-                      ultima_comunicacao: v.ultima_atualizacao || new Date().toISOString()
-                    }], { onConflict: 'id' });
-                    if (!v.dispositivo_id) {
-                      await sbClient.from('veiculos').update({ dispositivo_id: dispId }).eq('id', String(v.id));
-                    }
-                  } catch (eUpsert) {
-                    console.warn('[Supabase] Auto-sync rastreador falhou:', eUpsert);
-                  }
-                })();
-              }
+              // Persiste via upsert estrito em background sem jamais duplicar dispositivos existentes
+              this.upsertDispositivoRastreadorEstrito({
+                idSugerido: dispId,
+                tenantId: String(v.tenant_id),
+                veiculoId: String(v.id),
+                tipoHardware:
+                  tipoFonteAuto === 'obd_bluetooth'
+                    ? 'OBD2_BLUETOOTH'
+                    : tipoFonteAuto === 'celular'
+                    ? 'CELULAR_GPS'
+                    : 'OBD2_4G',
+                identificadorHardware: dispImei,
+                protocolo: dispProtocolo,
+                statusConexao: 'online',
+                ultimaComunicacao: v.ultima_atualizacao || new Date().toISOString(),
+                evitarCriacaoPwaSeExistir: true
+              }).catch(() => {});
 
-              disps.push({
+              dispsBrutos.push({
                 id: dispId,
                 tenant_id: v.tenant_id,
                 veiculo_id: v.id,
+                identificador_hardware: dispImei,
                 imei: dispImei,
                 modelo_hardware: dispModelo,
                 numero_chip_sim: tipoFonteAuto === 'obd_bluetooth' ? 'BLE Virtual' : tipoFonteAuto === 'celular' ? 'SIM do Aparelho' : '+5511999990000',
@@ -4526,6 +4742,7 @@ export class SupabaseApiClient {
           }
         }
 
+        const disps = deduplicarDispositivosRastreador(dispsBrutos);
         localDb.setDispositivos(disps, tid);
         return disps;
       } catch (eSb) {
@@ -4574,8 +4791,8 @@ export class SupabaseApiClient {
       }
     }
 
-    const locais = localDb.getDispositivos(tid);
-    const todosVeics = localDb.getVeiculos(tid);
+    const locais = deduplicarDispositivosRastreador(localDb.getDispositivos(tid));
+    const todosVeics = localDb.getVeiculos(null, tid);
     return locais.map(d => {
       if (d.veiculo_placa) return d;
       const v = todosVeics.find(ve => String(ve.id) === String(d.veiculo_id));
