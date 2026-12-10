@@ -191,44 +191,82 @@ export class TelemetriaQueueService {
   }
 
   /**
-   * Adiciona um ou mais pontos à fila local exclusiva no SQLite nativo
-   * Calcula métricas localmente (velocidade fallback, distância delta, odômetro, consumo) antes de persistir
-   * e aplica pré-filtro estrito por (sessao_id + segundo UTC).
+   * Adiciona um ponto à fila local exclusiva no SQLite nativo.
+   * Resolve automaticamente sessao_id ativo, calcula distância/velocidade fallback,
+   * blinda monotonicidade do odômetro por veículo (sem regressão espúria) e
+   * aplica pré-filtro estrito por (veiculo_id + segundo UTC).
    */
-  private ultimoPontoEnfileirado: { timeMs: number; segundoUtc: number; lat: number; lng: number; vel: number; rpm: number; sessaoId?: string; odoKm?: number | null; distM?: number | null } | null = null;
+  private ultimoPontoPorVeiculoMap = new Map<string, { timeMs: number; segundoUtc: number; lat: number; lng: number; vel: number; rpm: number; sessaoId: string; odoKm: number | null; distM: number | null }>();
 
   public async enfileirarPonto(ponto: PontoOfflineFila): Promise<void> {
-    const timeMs = ponto.capturado_em ? new Date(ponto.capturado_em).getTime() : Date.now();
-    const segundoUtc = Math.floor((Number.isFinite(timeMs) ? timeMs : Date.now()) / 1000);
+    const capturadoIso = ponto.capturado_em || new Date().toISOString();
+    const timeMs = new Date(capturadoIso).getTime();
+    const timeMsValido = Number.isFinite(timeMs) ? timeMs : Date.now();
+    const segundoUtc = Math.floor(timeMsValido / 1000);
     const lat = Number(ponto.latitude);
     const lng = Number(ponto.longitude);
-    const sessaoStr = String(ponto.sessao_id || '');
+    const veicStr = String(ponto.veiculo_id || '');
+    let sessaoStr = String(ponto.sessao_id || '').trim();
+
+    // Associa sessao_id automaticamente se houver turno ativo para esta viatura
+    if (!sessaoStr && veicStr) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const rawSess = localStorage.getItem('frotas360_sessao_ativa');
+          if (rawSess) {
+            const parsed = JSON.parse(rawSess);
+            if (parsed?.id && String(parsed.veiculo_id || '') === veicStr) {
+              sessaoStr = String(parsed.id);
+            }
+          }
+        }
+      } catch {}
+      if (!sessaoStr && sqliteStorage.isAvailable()) {
+        try {
+          const sessLocal = await sqliteStorage.obterSessaoAtivaLocal();
+          if (sessLocal?.id && String(sessLocal.veiculo_id) === veicStr) {
+            sessaoStr = String(sessLocal.id);
+          }
+        } catch {}
+      }
+    }
 
     let vel = Number(ponto.velocidade || 0);
     let rpm = Number(ponto.rpm || 0);
     let odoKm = ponto.odometro_km !== undefined && ponto.odometro_km !== null ? Number(ponto.odometro_km) : null;
     let distM = ponto.distancia_percorrida_m !== undefined && ponto.distancia_percorrida_m !== null ? Number(ponto.distancia_percorrida_m) : null;
 
-    // Enriquecimento cinemático e cálculo local offline antes de gravar no SQLite nativo
-    if (this.ultimoPontoEnfileirado && String(this.ultimoPontoEnfileirado.sessaoId || '') === sessaoStr) {
-      const deltaMs = timeMs - this.ultimoPontoEnfileirado.timeMs;
-      const deltaSec = deltaMs / 1000;
-      const deltaDist = calcularHaversineMetros(this.ultimoPontoEnfileirado.lat, this.ultimoPontoEnfileirado.lng, lat, lng);
+    const ultimoVeic = this.ultimoPontoPorVeiculoMap.get(veicStr) || null;
 
-      if ((distM === null || distM <= 0) && deltaDist >= 2 && deltaDist <= 1500) {
-        distM = Number(deltaDist.toFixed(2));
+    // Enriquecimento cinemático e blindagem de monotonicidade do odômetro por veículo
+    if (ultimoVeic) {
+      const deltaMs = timeMsValido - ultimoVeic.timeMs;
+      const deltaSec = deltaMs / 1000;
+      const mesmaSessaoOuSemSessao = !sessaoStr || !ultimoVeic.sessaoId || ultimoVeic.sessaoId === sessaoStr;
+      const deltaDist = (ultimoVeic.lat !== 0 || ultimoVeic.lng !== 0) && (lat !== 0 || lng !== 0)
+        ? calcularHaversineMetros(ultimoVeic.lat, ultimoVeic.lng, lat, lng)
+        : 0;
+
+      if (mesmaSessaoOuSemSessao && (distM === null || distM <= 0) && deltaDist >= 2 && deltaDist <= 1500) {
+        if (deltaSec <= 0 || deltaSec > 180 || (deltaDist / deltaSec) <= 50) {
+          distM = Number(deltaDist.toFixed(2));
+        }
       }
 
-      if (vel < 1.5 && deltaSec >= 0.5 && deltaSec <= 30 && deltaDist >= 2) {
+      if (mesmaSessaoOuSemSessao && vel < 1.5 && deltaSec >= 0.5 && deltaSec <= 30 && deltaDist >= 2) {
         const velEst = Math.min(140, (deltaDist / deltaSec) * 3.6);
         if (velEst >= 1.5) {
           vel = Math.round(velEst);
         }
       }
 
-      if ((odoKm === null || odoKm <= 0) && this.ultimoPontoEnfileirado.odoKm && this.ultimoPontoEnfileirado.odoKm > 0) {
+      // Nunca permite regressão de odômetro abaixo do último odômetro válido do veículo
+      if (ultimoVeic.odoKm !== null && ultimoVeic.odoKm > 0) {
         const incKm = (distM && distM > 0) ? distM / 1000 : 0;
-        odoKm = Number((this.ultimoPontoEnfileirado.odoKm + incKm).toFixed(2));
+        const minimoMonotonico = Number((ultimoVeic.odoKm + incKm).toFixed(2));
+        if (odoKm === null || odoKm <= 0 || odoKm < ultimoVeic.odoKm) {
+          odoKm = minimoMonotonico;
+        }
       }
     }
 
@@ -246,37 +284,49 @@ export class TelemetriaQueueService {
       ignicao: Boolean(ponto.ignicao) || vel >= 1.5 || rpm > 0
     });
 
-    // Descarte prévio por (sessao_id + segundo UTC) ou coordenada idêntica no mesmo segundo
-    if (this.ultimoPontoEnfileirado) {
-      const diffTempo = Math.abs(timeMs - this.ultimoPontoEnfileirado.timeMs);
-      const diffLat = Math.abs(lat - this.ultimoPontoEnfileirado.lat);
-      const diffLng = Math.abs(lng - this.ultimoPontoEnfileirado.lng);
-      const mesmaSessao = String(this.ultimoPontoEnfileirado.sessaoId || '') === sessaoStr;
-      const mesmoSegundoUtc = this.ultimoPontoEnfileirado.segundoUtc === segundoUtc;
+    // Descarte prévio estrito por (veiculo_id + segundo UTC) ou coordenada idêntica < 1s
+    if (ultimoVeic) {
+      const diffTempo = Math.abs(timeMsValido - ultimoVeic.timeMs);
+      const diffLat = Math.abs(lat - ultimoVeic.lat);
+      const diffLng = Math.abs(lng - ultimoVeic.lng);
+      const mesmoSegundoUtc = ultimoVeic.segundoUtc === segundoUtc;
 
-      if (mesmaSessao && mesmoSegundoUtc) {
-        const pontoEhConsolidado = (odoKm !== null && odoKm > 0) || (distM !== null && distM > 0);
-        const anteriorEhZerado = (this.ultimoPontoEnfileirado.odoKm === null || this.ultimoPontoEnfileirado.odoKm === undefined) &&
-                                (this.ultimoPontoEnfileirado.distM === null || this.ultimoPontoEnfileirado.distM === 0);
-        // Só permite substituir/passar se o novo ponto for mais completo que um anterior zerado;
-        // pacotes fantasmas/zerados no mesmo segundo UTC são descartados na origem.
-        if (!(pontoEhConsolidado && anteriorEhZerado)) {
+      if (mesmoSegundoUtc) {
+        const novoMaisCompleto =
+          (Boolean(sessaoStr) && !ultimoVeic.sessaoId) ||
+          ((odoKm || 0) > (ultimoVeic.odoKm || 0)) ||
+          ((distM || 0) > (ultimoVeic.distM || 0));
+        if (!novoMaisCompleto) {
           return;
         }
       }
 
-      if (mesmaSessao && diffLat < 0.00003 && diffLng < 0.00003) {
-        // Janela < 1000 ms com velocidades/RPM equivalentes
-        if (diffTempo < 1000 && Math.abs(vel - this.ultimoPontoEnfileirado.vel) <= 1 && Math.abs(rpm - this.ultimoPontoEnfileirado.rpm) <= 20) {
+      if (diffLat < 0.00003 && diffLng < 0.00003) {
+        if (diffTempo < 1000 && Math.abs(vel - ultimoVeic.vel) <= 1 && Math.abs(rpm - ultimoVeic.rpm) <= 20) {
           return;
         }
       }
     }
 
-    this.ultimoPontoEnfileirado = { timeMs, segundoUtc, lat, lng, vel, rpm, sessaoId: sessaoStr, odoKm, distM };
+    // Atualiza referência apenas se o timestamp for >= último gravado (ou primeira entrada)
+    if (!ultimoVeic || timeMsValido >= ultimoVeic.timeMs) {
+      this.ultimoPontoPorVeiculoMap.set(veicStr, {
+        timeMs: timeMsValido,
+        segundoUtc,
+        lat,
+        lng,
+        vel,
+        rpm,
+        sessaoId: sessaoStr || ultimoVeic?.sessaoId || '',
+        odoKm: Math.max(ultimoVeic?.odoKm || 0, odoKm || 0) || null,
+        distM
+      });
+    }
 
     const pontoComStatus: PontoOfflineFila = {
       ...ponto,
+      sessao_id: sessaoStr || ponto.sessao_id,
+      capturado_em: capturadoIso,
       tenant_id: getTenantAtivoConsistente(ponto.tenant_id),
       velocidade: vel,
       rpm,

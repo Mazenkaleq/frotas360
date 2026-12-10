@@ -89,20 +89,144 @@ function extrairDistanciaSessoesKm(sessoes: RelatorioSessao[]): number {
   return Number(total.toFixed(2));
 }
 
+function extrairTimestampPontoMs(p: HistoricoPosicao): number {
+  return parseTimestampSegura(
+    p?.capturado_em || p?.data_hora_gps || p?.data_hora || (p as any)?.criado_em || (p as any)?.data_hora_servidor
+  );
+}
+
+function pesoCompletudeHistorico(p: HistoricoPosicao): number {
+  let peso = 0;
+  if (p?.sessao_id) peso += 12;
+  const odo = Number(p?.odometro || (p as any)?.odometro_km || 0);
+  if (odo > 0) peso += 10;
+  const distM = Number((p as any)?.distancia_percorrida_m || 0);
+  if (distM > 0) peso += 5;
+  if ((Number(p?.rpm) || 0) > 0) peso += 2;
+  if ((Number(p?.temperatura_motor) || 0) > 0) peso += 2;
+  if ((Number(p?.tensao_bateria) || 0) > 0) peso += 2;
+  if ((Number(p?.velocidade) || 0) > 0) peso += 1;
+  return peso;
+}
+
 /**
- * Calcula a distância canônica (km) de um conjunto de pontos já ordenados,
- * aplicando filtro anti-zigue-zague, anti-teletransporte (> 180 km/h), quebra por sessão
- * e reconciliação por variação de odômetro por sessão (sem somar saltos entre corridas).
+ * Ordena cronologicamente por capturado_em / criado_em, deduplica colisões no mesmo segundo UTC
+ * por veículo (preservando o ponto mais completo) e blinda a monotonicidade do odômetro
+ * impedindo regressões espúrias entre pontos ou sessões.
+ */
+export function normalizarPontosEOrdenarOdometro(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
+  if (!Array.isArray(pontos) || pontos.length === 0) return [];
+
+  const ordenados = [...pontos].sort((a, b) => {
+    const tA = extrairTimestampPontoMs(a);
+    const tB = extrairTimestampPontoMs(b);
+    if (!isNaN(tA) && !isNaN(tB) && tA !== tB) return tA - tB;
+    const cA = parseTimestampSegura((a as any)?.criado_em || (a as any)?.data_hora_servidor);
+    const cB = parseTimestampSegura((b as any)?.criado_em || (b as any)?.data_hora_servidor);
+    if (!isNaN(cA) && !isNaN(cB) && cA !== cB) return cA - cB;
+    return String(a?.id || '').localeCompare(String(b?.id || ''));
+  });
+
+  // 1. Deduplicação por (veiculo_id + segundo UTC), preservando o registro mais completo
+  const porChave = new Map<string, number>();
+  const deduplicados: HistoricoPosicao[] = [];
+
+  for (const p of ordenados) {
+    if (!p) continue;
+    const ts = extrairTimestampPontoMs(p);
+    const veicKey = String(p.veiculo_id || 'veic');
+    if (!isNaN(ts)) {
+      const segUtc = Math.floor(ts / 1000);
+      const chave = `${veicKey}_${segUtc}`;
+      const idxExist = porChave.get(chave);
+      if (idxExist !== undefined) {
+        const atual = deduplicados[idxExist];
+        if (pesoCompletudeHistorico(p) > pesoCompletudeHistorico(atual)) {
+          deduplicados[idxExist] = {
+            ...atual,
+            ...p,
+            sessao_id: p.sessao_id || atual.sessao_id,
+            odometro: Math.max(Number(p.odometro || (p as any).odometro_km || 0), Number(atual.odometro || (atual as any).odometro_km || 0))
+          };
+        } else if (!atual.sessao_id && p.sessao_id) {
+          deduplicados[idxExist] = { ...atual, sessao_id: p.sessao_id };
+        }
+        continue;
+      }
+      porChave.set(chave, deduplicados.length);
+    }
+    deduplicados.push(p);
+  }
+
+  // 2. Blindagem estrita de odômetro monotônico crescente por veículo
+  const ultimoEstadoPorVeic = new Map<string, { odo: number; lat: number; lng: number; sessaoId: string }>();
+
+  return deduplicados.map((p) => {
+    const veicKey = String(p.veiculo_id || 'veic');
+    const sessKey = String(p.sessao_id || '');
+    const lat = Number(p.latitude);
+    const lng = Number(p.longitude);
+    const coordValida = !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
+    const odoBruto = Number(p.odometro || (p as any).odometro_km || 0);
+    let distM = Number((p as any).distancia_percorrida_m || 0);
+    const prev = ultimoEstadoPorVeic.get(veicKey);
+
+    let odoSeguro = isFinite(odoBruto) && odoBruto > 0 ? Number(odoBruto.toFixed(2)) : 0;
+
+    if (prev) {
+      let deltaDist = 0;
+      if (coordValida && prev.lat !== 0 && prev.lng !== 0 && (!sessKey || !prev.sessaoId || sessKey === prev.sessaoId)) {
+        const d = calcularDistanciaMetros(prev.lat, prev.lng, lat, lng);
+        if (d >= 2.0 && d <= 1500.0) {
+          deltaDist = d;
+        }
+      }
+      if (distM <= 0 && deltaDist >= 2.0) {
+        distM = Number(deltaDist.toFixed(2));
+      }
+
+      // Impede qualquer regressão artificial de odômetro (queda abaixo do último odômetro válido)
+      if (prev.odo > 0) {
+        const esperadoMin = Number((prev.odo + (distM > 0 ? distM / 1000 : 0)).toFixed(2));
+        if (odoSeguro <= 0 || odoSeguro < prev.odo) {
+          odoSeguro = esperadoMin;
+        }
+      }
+    }
+
+    if (coordValida || odoSeguro > 0) {
+      ultimoEstadoPorVeic.set(veicKey, {
+        odo: Math.max(prev?.odo || 0, odoSeguro),
+        lat: coordValida ? lat : (prev?.lat || 0),
+        lng: coordValida ? lng : (prev?.lng || 0),
+        sessaoId: sessKey || prev?.sessaoId || ''
+      });
+    }
+
+    return {
+      ...p,
+      odometro: odoSeguro,
+      ...(distM > 0 ? { distancia_percorrida_m: distM } : {})
+    } as HistoricoPosicao;
+  });
+}
+
+/**
+ * Calcula a distância canônica (km) de um conjunto de pontos,
+ * garantindo ordenação cronológica por capturado_em/criado_em, deduplicação por segundo UTC,
+ * filtro anti-zigue-zague, anti-teletransporte (> 180 km/h), quebra por sessão
+ * e reconciliação por variação monotônica de odômetro por sessão.
  */
 export function calcularDistanciaCanonicaKm(
-  pontosOrdenados: HistoricoPosicao[],
+  pontosEntrada: HistoricoPosicao[],
   sessoes: RelatorioSessao[] = []
 ): { distanciaKm: number; velocidadeMaximaDireta: number } {
+  const pontosOrdenados = normalizarPontosEOrdenarOdometro(Array.isArray(pontosEntrada) ? pontosEntrada : []);
   let distMetros = 0;
   let vMax = 0;
 
-  // Agrupa leituras válidas de odômetro por sessão para evitar distorção entre corridas distintas
-  const odometrosPorSessao = new Map<string, { min: number; max: number; count: number }>();
+  // Agrupa leituras válidas (já monotônicas) de odômetro por sessão para evitar distorção entre corridas distintas
+  const odometrosPorSessao = new Map<string, { primeiro: number; ultimo: number; count: number }>();
 
   for (let i = 0; i < pontosOrdenados.length; i++) {
     const p = pontosOrdenados[i];
@@ -112,10 +236,9 @@ export function calcularDistanciaCanonicaKm(
       const sKey = p.sessao_id ? String(p.sessao_id) : '__unica__';
       const cur = odometrosPorSessao.get(sKey);
       if (!cur) {
-        odometrosPorSessao.set(sKey, { min: odo, max: odo, count: 1 });
+        odometrosPorSessao.set(sKey, { primeiro: odo, ultimo: odo, count: 1 });
       } else {
-        if (odo < cur.min) cur.min = odo;
-        if (odo > cur.max) cur.max = odo;
+        if (odo > cur.ultimo) cur.ultimo = odo;
         cur.count += 1;
       }
     }
@@ -176,11 +299,11 @@ export function calcularDistanciaCanonicaKm(
 
   let distKm = Number((distMetros / 1000).toFixed(2));
 
-  // Reconciliação com odômetro contínuo gravado pelo serviço nativo/ECU (evita divergência por pacotes descartados)
+  // Reconciliação com odômetro monotônico gravado pelo serviço nativo/ECU (evita divergência por pacotes descartados)
   let variacaoOdoTotalKm = 0;
   odometrosPorSessao.forEach((info) => {
-    if (info.count >= 2 && info.max > info.min) {
-      variacaoOdoTotalKm += info.max - info.min;
+    if (info.count >= 2 && info.ultimo > info.primeiro) {
+      variacaoOdoTotalKm += info.ultimo - info.primeiro;
     }
   });
   variacaoOdoTotalKm = Number(variacaoOdoTotalKm.toFixed(2));

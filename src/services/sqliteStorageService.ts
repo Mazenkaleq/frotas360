@@ -162,6 +162,7 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
             fonte_dado TEXT DEFAULT 'obd2',
             capturado_em TEXT NOT NULL,
             sessao_segundo_utc TEXT,
+            veiculo_segundo_utc TEXT,
             sync_status TEXT CHECK(sync_status IN ('PENDING', 'SYNCING', 'SYNCED', 'ERROR')) DEFAULT 'PENDING',
             tentativas INTEGER DEFAULT 0,
             ultimo_erro TEXT,
@@ -171,6 +172,7 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
           CREATE INDEX IF NOT EXISTS idx_telemetria_sync_status ON telemetria_queue (sync_status, capturado_em);
           CREATE INDEX IF NOT EXISTS idx_telemetria_sessao ON telemetria_queue (sessao_id);
           CREATE INDEX IF NOT EXISTS idx_telemetria_sessao_seg ON telemetria_queue (sessao_segundo_utc);
+          CREATE INDEX IF NOT EXISTS idx_telemetria_veic_seg ON telemetria_queue (veiculo_segundo_utc);
 
           CREATE TABLE IF NOT EXISTS eventos_sessao_queue (
             evento_id TEXT PRIMARY KEY,
@@ -239,7 +241,9 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
           `ALTER TABLE telemetria_queue ADD COLUMN consumo_lh REAL DEFAULT 0;`,
           `ALTER TABLE telemetria_queue ADD COLUMN km_l REAL DEFAULT 0;`,
           `ALTER TABLE telemetria_queue ADD COLUMN sessao_segundo_utc TEXT;`,
+          `ALTER TABLE telemetria_queue ADD COLUMN veiculo_segundo_utc TEXT;`,
           `CREATE INDEX IF NOT EXISTS idx_telemetria_sessao_seg ON telemetria_queue (sessao_segundo_utc);`,
+          `CREATE INDEX IF NOT EXISTS idx_telemetria_veic_seg ON telemetria_queue (veiculo_segundo_utc);`,
           `ALTER TABLE veiculos_cache ADD COLUMN departamento_id TEXT;`
         ]) {
           try {
@@ -311,39 +315,92 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
     const capturadoIso = ponto.capturado_em || new Date().toISOString();
     const timeMs = new Date(capturadoIso).getTime();
     const segundoUtc = Math.floor((Number.isFinite(timeMs) ? timeMs : Date.now()) / 1000);
-    const sessaoStr = String(ponto.sessao_id || '');
     const veicStr = String(ponto.veiculo_id || '');
-    const sessaoSegundoKey = sessaoStr ? `sess_${sessaoStr}_${segundoUtc}` : `veic_${veicStr}_${segundoUtc}`;
+    let sessaoStr = String(ponto.sessao_id || '').trim();
 
-    // Deduplicação estrita no SQLite por (sessao_id + segundo UTC de capturado_em),
-    // mantendo sempre o registro mais completo (odometro_km > 0 / distancia_percorrida_m > 0)
+    // Se há turno ativo local para a mesma viatura e o ponto veio sem sessao_id, associa automaticamente
+    if (!sessaoStr && veicStr) {
+      try {
+        const sessAtiva = await this.obterSessaoAtivaLocal();
+        if (sessAtiva?.id && String(sessAtiva.veiculo_id) === veicStr) {
+          sessaoStr = String(sessAtiva.id);
+        }
+      } catch {}
+    }
+
+    const veiculoSegundoKey = `veic_${veicStr}_${segundoUtc}`;
+    const sessaoSegundoKey = sessaoStr ? `sess_${sessaoStr}_${segundoUtc}` : veiculoSegundoKey;
+
+    // Blindagem de monotonicidade do odômetro no SQLite (impede regressão abaixo do último odômetro da viatura)
+    let odoSeguro = Number(ponto.odometro_km || 0);
+    let distSeguraM = Number(ponto.distancia_percorrida_m || 0);
+    if (veicStr) {
+      try {
+        const maxOdoRes = await this.db.query(
+          `SELECT MAX(odometro_km) AS max_odo FROM telemetria_queue WHERE veiculo_id = ?;`,
+          [veicStr]
+        );
+        const maxOdoFila = Number(maxOdoRes.values?.[0]?.max_odo || 0);
+        if (maxOdoFila > 0) {
+          const minEsperado = Number((maxOdoFila + (distSeguraM > 0 ? distSeguraM / 1000 : 0)).toFixed(2));
+          if (odoSeguro <= 0 || odoSeguro < maxOdoFila) {
+            odoSeguro = minEsperado;
+          }
+        }
+      } catch {}
+    }
+
+    // Deduplicação estrita no SQLite por (veiculo_id + segundo UTC) e (sessao_id + segundo UTC),
+    // mantendo sempre o registro mais completo (sessao_id preenchido, maior odometro_km, distancia > 0, ECU)
     let pontoId = (ponto.id && String(ponto.id).trim().length > 0)
       ? String(ponto.id)
       : `pt-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
 
     try {
       const existingRes = await this.db.query(
-        `SELECT id, odometro_km, distancia_percorrida_m, velocidade, rpm FROM telemetria_queue WHERE sessao_segundo_utc = ? LIMIT 1;`,
-        [sessaoSegundoKey]
+        `SELECT id, sessao_id, odometro_km, distancia_percorrida_m, velocidade, rpm, temperatura_motor, tensao_bateria
+         FROM telemetria_queue
+         WHERE veiculo_segundo_utc = ? OR sessao_segundo_utc = ?
+         LIMIT 1;`,
+        [veiculoSegundoKey, sessaoSegundoKey]
       );
       if (existingRes.values && existingRes.values.length > 0) {
         const ex = existingRes.values[0];
         const pesoExistente =
+          (String(ex.sessao_id || '').trim() ? 12 : 0) +
           (Number(ex.odometro_km || 0) > 0 ? 10 : 0) +
           (Number(ex.distancia_percorrida_m || 0) > 0 ? 5 : 0) +
           (Number(ex.velocidade || 0) > 0 ? 2 : 0) +
-          (Number(ex.rpm || 0) > 0 ? 1 : 0);
+          (Number(ex.rpm || 0) > 0 ? 2 : 0) +
+          (Number(ex.temperatura_motor || 0) > 0 ? 2 : 0) +
+          (Number(ex.tensao_bateria || 0) > 0 ? 2 : 0);
         const pesoNovo =
-          (Number(ponto.odometro_km || 0) > 0 ? 10 : 0) +
-          (Number(ponto.distancia_percorrida_m || 0) > 0 ? 5 : 0) +
+          (sessaoStr ? 12 : 0) +
+          (odoSeguro > 0 ? 10 : 0) +
+          (distSeguraM > 0 ? 5 : 0) +
           (Number(ponto.velocidade || 0) > 0 ? 2 : 0) +
-          (Number(ponto.rpm || 0) > 0 ? 1 : 0);
+          (Number(ponto.rpm || 0) > 0 ? 2 : 0) +
+          (Number(ponto.temperatura_motor || 0) > 0 ? 2 : 0) +
+          (Number(ponto.tensao_bateria || 0) > 0 ? 2 : 0);
 
         if (pesoNovo <= pesoExistente) {
+          // Apenas preserva o maior odômetro/distância/sessao_id se o novo ponto trouxer algo a mais
+          const odoMesclado = Math.max(Number(ex.odometro_km || 0), odoSeguro);
+          const distMesclada = Math.max(Number(ex.distancia_percorrida_m || 0), distSeguraM);
+          const sessMesclada = String(ex.sessao_id || '').trim() || sessaoStr;
+          if (odoMesclado > Number(ex.odometro_km || 0) || distMesclada > Number(ex.distancia_percorrida_m || 0) || (sessMesclada && !String(ex.sessao_id || '').trim())) {
+            await this.db.run(
+              `UPDATE telemetria_queue SET sessao_id = ?, odometro_km = ?, distancia_percorrida_m = ? WHERE id = ?;`,
+              [sessMesclada, odoMesclado, distMesclada, String(ex.id)]
+            );
+          }
           return;
         }
-        // Substitui a cópia menos completa mantendo 1 única linha por (sessao_id + segundo UTC)
+        // Substitui a cópia menos completa mantendo 1 única linha por (veiculo_id + segundo UTC)
         pontoId = String(ex.id);
+        sessaoStr = sessaoStr || String(ex.sessao_id || '').trim();
+        odoSeguro = Math.max(Number(ex.odometro_km || 0), odoSeguro);
+        distSeguraM = Math.max(Number(ex.distancia_percorrida_m || 0), distSeguraM);
       }
     } catch {}
 
@@ -352,8 +409,8 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
         id, sessao_id, veiculo_id, tenant_id, latitude, longitude,
         velocidade, rpm, ignicao, distancia_percorrida_m, odometro_km,
         precisao_gps, tensao_bateria, temperatura_motor, consumo_lh, km_l, rumo,
-        fonte_dado, capturado_em, sessao_segundo_utc, sync_status, tentativas
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0);
+        fonte_dado, capturado_em, sessao_segundo_utc, veiculo_segundo_utc, sync_status, tentativas
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0);
     `;
 
     const params = [
@@ -366,8 +423,8 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       ponto.velocidade || 0,
       ponto.rpm || 0,
       ponto.ignicao ? 1 : 0,
-      ponto.distancia_percorrida_m || 0,
-      ponto.odometro_km || 0,
+      distSeguraM,
+      odoSeguro,
       ponto.precisao_gps || ponto.precisao || 0,
       ponto.tensao_bateria || 0,
       ponto.temperatura_motor || 0,
@@ -376,7 +433,8 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
       ponto.rumo || 0,
       ponto.fonte_dado || 'obd2',
       capturadoIso,
-      sessaoSegundoKey
+      sessaoSegundoKey,
+      veiculoSegundoKey
     ];
 
     await this.db.run(query, params);
@@ -401,7 +459,7 @@ class SqliteStorageServiceImpl implements ISqliteStorageService {
              fonte_dado, capturado_em, sync_status
       FROM telemetria_queue
       WHERE sync_status = 'PENDING' OR (sync_status = 'ERROR' AND tentativas < 5)
-      ORDER BY capturado_em ASC
+      ORDER BY capturado_em ASC, criado_em ASC, id ASC
       LIMIT ?;
     `;
 

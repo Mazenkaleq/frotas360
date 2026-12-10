@@ -286,6 +286,8 @@ export interface HistoricoPosicao {
   rpm?: number;
   tensao_bateria?: number;
   odometro: number;
+  odometro_km?: number;
+  distancia_percorrida_m?: number;
   fonte_dado?: FonteDadoPosicao;
   precisao_gps?: number;
   capturado_em?: string;

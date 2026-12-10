@@ -1,10 +1,10 @@
 {
   "version": "1.3.0",
-  "build": "build-328",
+  "build": "build-329",
   "channel": "stable",
   "apkFileName": "frotas360.apk",
   "apkUrl": "https://github.com/Mazenkaleq/frotas360/releases/download/v1.3.0-build-321/frotas360.apk",
   "apkFallbackUrl": "",
-  "releaseNotes": "Fonte única de métricas entre Histórico e Dossiê PDF, marcadores Início/Fim exatos nas coordenadas válidas, ponte OBD2 nativa completa (updateObdTelemetryFull) com persistência SQLite/Supabase e ciclo Zero-Touch consolidado.",
-  "updatedAt": "2026-12-10T14:00:00Z"
+  "releaseNotes": "Blindagem de odômetro monotônico crescente, ordenação cronológica estrita, prevenção de duplicatas em historico_posicoes (SQLite, fila offline, Supabase e serviço nativo Android) + migration SQL idempotente com índice único.",
+  "updatedAt": "2026-12-10T14:25:00Z"
 }

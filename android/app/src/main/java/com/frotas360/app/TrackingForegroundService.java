@@ -78,6 +78,7 @@ public class TrackingForegroundService extends Service implements LocationListen
     public static final String PREF_SUPABASE_KEY = "tracking_supabase_key";
     public static final String PREF_ODOMETRO_BASE_KM = "tracking_odometro_base_km";
     public static final String PREF_DISTANCIA_TOTAL_M = "tracking_distancia_total_m";
+    public static final String PREF_ULTIMO_ODOMETRO_KM = "tracking_ultimo_odometro_km";
 
     private static final long WAKELOCK_TIMEOUT_MS = 12L * 60 * 60 * 1000; // teto de segurança: 12h
     private static final long WAKELOCK_RENOVACAO_MS = 30L * 60 * 1000;    // renova o teto a cada 30min
@@ -109,7 +110,9 @@ public class TrackingForegroundService extends Service implements LocationListen
     private static volatile double ultimoNivelCombustivel = 0.0;
     private static volatile long ultimoObdUpdateMs = 0L;
     private static volatile double odometroBaseKm = 0.0;
+    private static volatile double ultimoOdometroMonotonicoKm = 0.0;
     private static volatile double distanciaAcumuladaMetros = 0.0;
+    private static volatile long ultimoSegundoUtcGravado = -1L;
     private static volatile double ultimaVelocidadeKmh = 0.0;
     private static volatile double ultimaLatitudeFix = 0.0;
     private static volatile double ultimaLongitudeFix = 0.0;
@@ -231,10 +234,19 @@ public class TrackingForegroundService extends Service implements LocationListen
     }
 
     public static void configurarContextoRastreamento(String veiculoId, String sessaoId, String tenantId, String url, String anonKey, double odoBase) {
+        boolean mudouVeiculo = (veiculoId != null && !veiculoId.isEmpty() && !veiculoId.equals(veiculoIdAtivo));
         if (veiculoId != null && !veiculoId.isEmpty()) veiculoIdAtivo = veiculoId;
+        if (mudouVeiculo) {
+            ultimoOdometroMonotonicoKm = 0.0;
+            ultimoSegundoUtcGravado = -1L;
+        }
         if (sessaoId != null && !sessaoId.isEmpty()) {
             if (!sessaoId.equals(sessaoIdAtiva)) {
-                // Nova sessão/corrida: zera a distância acumulada nativa e leituras OBD2 residuais
+                // Nova sessão/corrida: consolida a base do odômetro antes de zerar a distância parcial da corrida
+                double odoAtualizado = odometroBaseKm + (distanciaAcumuladaMetros / 1000.0);
+                if (odoAtualizado > ultimoOdometroMonotonicoKm && !mudouVeiculo) {
+                    ultimoOdometroMonotonicoKm = Math.round(odoAtualizado * 100.0) / 100.0;
+                }
                 distanciaAcumuladaMetros = 0.0;
                 ultimoRpm = 0;
                 ultimaTemperaturaMotor = 0.0;
@@ -249,7 +261,17 @@ public class TrackingForegroundService extends Service implements LocationListen
         if (tenantId != null && !tenantId.isEmpty()) tenantIdAtivo = tenantId;
         if (url != null && !url.isEmpty()) supabaseUrl = url;
         if (anonKey != null && !anonKey.isEmpty()) supabaseAnonKey = anonKey;
-        if (odoBase >= 0.0) odometroBaseKm = odoBase;
+        if (odoBase >= 0.0) {
+            // Impede regressão espúria de odômetro para a mesma viatura
+            if (!mudouVeiculo && ultimoOdometroMonotonicoKm > 0.0 && odoBase < ultimoOdometroMonotonicoKm) {
+                odometroBaseKm = ultimoOdometroMonotonicoKm;
+            } else {
+                odometroBaseKm = odoBase;
+                if (odoBase > ultimoOdometroMonotonicoKm) {
+                    ultimoOdometroMonotonicoKm = odoBase;
+                }
+            }
+        }
 
         TrackingForegroundService s = instancia;
         if (s != null) {
@@ -262,12 +284,13 @@ public class TrackingForegroundService extends Service implements LocationListen
                 if (supabaseAnonKey != null) editor.putString(PREF_SUPABASE_KEY, supabaseAnonKey);
                 editor.putFloat(PREF_ODOMETRO_BASE_KM, (float) odometroBaseKm);
                 editor.putFloat(PREF_DISTANCIA_TOTAL_M, (float) distanciaAcumuladaMetros);
+                editor.putFloat(PREF_ULTIMO_ODOMETRO_KM, (float) ultimoOdometroMonotonicoKm);
                 editor.apply();
             } catch (Exception e) {
                 Log.w(TAG, "Erro ao persistir contexto em SharedPreferences: " + e.getMessage());
             }
         }
-        Log.d(TAG, "Contexto de rastreamento nativo configurado: veiculo=" + veiculoIdAtivo + ", sessao=" + sessaoIdAtiva + ", odoBase=" + odometroBaseKm);
+        Log.d(TAG, "Contexto de rastreamento nativo configurado: veiculo=" + veiculoIdAtivo + ", sessao=" + sessaoIdAtiva + ", odoBase=" + odometroBaseKm + ", odoMono=" + ultimoOdometroMonotonicoKm);
         if (s != null) {
             s.gravarBatimentoDiagnostico("CONTEXTO_CONFIGURADO");
         }
@@ -397,8 +420,9 @@ public class TrackingForegroundService extends Service implements LocationListen
             if (tenantIdAtivo == null) tenantIdAtivo = prefs.getString(PREF_TENANT_ID, "tenant-pmcv");
             if (supabaseUrl == null) supabaseUrl = prefs.getString(PREF_SUPABASE_URL, supabaseUrl);
             if (supabaseAnonKey == null) supabaseAnonKey = prefs.getString(PREF_SUPABASE_KEY, supabaseAnonKey);
-            odometroBaseKm = prefs.getFloat(PREF_ODOMETRO_BASE_KM, (float) odometroBaseKm);
-            distanciaAcumuladaMetros = prefs.getFloat(PREF_DISTANCIA_TOTAL_M, (float) distanciaAcumuladaMetros);
+            odometroBaseKm = Math.max(odometroBaseKm, prefs.getFloat(PREF_ODOMETRO_BASE_KM, (float) odometroBaseKm));
+            distanciaAcumuladaMetros = Math.max(distanciaAcumuladaMetros, prefs.getFloat(PREF_DISTANCIA_TOTAL_M, (float) distanciaAcumuladaMetros));
+            ultimoOdometroMonotonicoKm = Math.max(ultimoOdometroMonotonicoKm, prefs.getFloat(PREF_ULTIMO_ODOMETRO_KM, (float) ultimoOdometroMonotonicoKm));
             Log.d(TAG, "onStartCommand: Retomando rastreamento resiliente (START_STICKY / tracking_ativo=true)");
             iniciarRastreamento();
         }
@@ -692,19 +716,49 @@ public class TrackingForegroundService extends Service implements LocationListen
             final double head = loc.hasBearing() ? loc.getBearing() : -1.0;
             final String prov = loc.getProvider() != null ? loc.getProvider() : "gps";
             final long ts = loc.getTime() > 0 ? loc.getTime() : System.currentTimeMillis();
+            final long segundoUtc = ts / 1000L;
+
+            // Trava estrita anti-duplicidade por segundo UTC no serviço nativo
+            if (segundoUtc == ultimoSegundoUtcGravado) {
+                return;
+            }
+            ultimoSegundoUtcGravado = segundoUtc;
+
             final int rpmSnap = ultimoRpm;
             final boolean ignSnap = ultimaIgnicao;
             final double tempMotorSnap = ultimaTemperaturaMotor;
             final double tensaoBateriaSnap = ultimaTensaoBateria;
 
-            // CÁLCULO NATIVO DE DISTÂNCIA E ODÔMETRO (ETAPA 2)
+            // CÁLCULO NATIVO MONOTÔNICO DE DISTÂNCIA E ODÔMETRO (sem zerar deslocamento real nem regredir odômetro)
             double deltaMetros = 0.0;
-            if (distanciaDeslocamento >= 2.0f && distanciaDeslocamento <= 500.0f) {
+            boolean deslocamentoFisicamenteValido = distanciaDeslocamento >= 2.0f && distanciaDeslocamento <= 1500.0f;
+            if (deslocamentoFisicamenteValido && diffTempo > 0L) {
+                double velMediaTrechoMs = distanciaDeslocamento / Math.max(1.0, diffTempo / 1000.0);
+                if (velMediaTrechoMs > 50.0) { // > 180 km/h: salto espúrio
+                    deslocamentoFisicamenteValido = false;
+                }
+            }
+            if (deslocamentoFisicamenteValido) {
                 deltaMetros = Math.round(distanciaDeslocamento * 100.0) / 100.0;
                 distanciaAcumuladaMetros += deltaMetros;
             }
             final double distanciaMFinal = deltaMetros;
-            final double odometroCalculadoKm = Math.round((odometroBaseKm + (distanciaAcumuladaMetros / 1000.0)) * 100.0) / 100.0;
+            double odometroCalculadoBruto = Math.round((odometroBaseKm + (distanciaAcumuladaMetros / 1000.0)) * 100.0) / 100.0;
+            if (ultimoOdometroMonotonicoKm > 0.0 && odometroCalculadoBruto < ultimoOdometroMonotonicoKm) {
+                odometroCalculadoBruto = Math.round((ultimoOdometroMonotonicoKm + (deltaMetros / 1000.0)) * 100.0) / 100.0;
+            }
+            ultimoOdometroMonotonicoKm = Math.max(ultimoOdometroMonotonicoKm, odometroCalculadoBruto);
+            final double odometroCalculadoKm = ultimoOdometroMonotonicoKm;
+
+            // Persiste progresso de distância/odômetro em SharedPreferences para sobreviver a reinícios START_STICKY sem regressão
+            if (deltaMetros > 0.0) {
+                try {
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                        .putFloat(PREF_DISTANCIA_TOTAL_M, (float) distanciaAcumuladaMetros)
+                        .putFloat(PREF_ULTIMO_ODOMETRO_KM, (float) ultimoOdometroMonotonicoKm)
+                        .apply();
+                } catch (Exception ignored) {}
+            }
 
             ultimaVelocidadeKmh = vel;
             ultimaLatitudeFix = lat;
@@ -729,7 +783,8 @@ public class TrackingForegroundService extends Service implements LocationListen
                 distanciaMFinal,
                 odometroCalculadoKm,
                 prov,
-                capturadoIso
+                capturadoIso,
+                segundoUtc
             );
 
             // 2. Fila em memória para consumo do JS quando a WebView estiver ativa
@@ -770,17 +825,18 @@ public class TrackingForegroundService extends Service implements LocationListen
         String pontoUuid, String sessaoId, String veiculoId, String tenantId,
         double lat, double lng, double vel, double acc, double alt, double rumo,
         int rpm, int ignicao, double tempMotor, double tensaoBateria,
-        double distanciaM, double odometroKm, String provedor, String capturadoEmIso
+        double distanciaM, double odometroKm, String provedor, String capturadoEmIso, long segundoUtc
     ) {
         httpExecutor.execute(() -> {
             try {
                 SQLiteDatabase db = obterOuCriarBancoLocal();
                 if (db != null && db.isOpen()) {
+                    String veicSegundoChave = veiculoId + "_" + segundoUtc;
                     String sql = "INSERT OR IGNORE INTO gps_queue_nativa (" +
                         "ponto_uuid, sessao_id, veiculo_id, tenant_id, " +
                         "latitude, longitude, velocidade, precisao, altitude, rumo, " +
-                        "rpm, ignicao, temperatura_motor, tensao_bateria, distancia_percorrida_m, odometro_km, provedor, capturado_em, sync_status, tentativas, criado_em" +
-                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?);";
+                        "rpm, ignicao, temperatura_motor, tensao_bateria, distancia_percorrida_m, odometro_km, provedor, capturado_em, veiculo_segundo_utc, sync_status, tentativas, criado_em" +
+                        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?);";
                     SQLiteStatement stmt = db.compileStatement(sql);
                     stmt.bindString(1, pontoUuid);
                     stmt.bindString(2, sessaoId);
@@ -800,7 +856,8 @@ public class TrackingForegroundService extends Service implements LocationListen
                     stmt.bindDouble(16, odometroKm);
                     stmt.bindString(17, provedor);
                     stmt.bindString(18, capturadoEmIso);
-                    stmt.bindString(19, capturadoEmIso);
+                    stmt.bindString(19, veicSegundoChave);
+                    stmt.bindString(20, capturadoEmIso);
                     stmt.executeInsert();
                     stmt.close();
                 }
@@ -1007,10 +1064,10 @@ public class TrackingForegroundService extends Service implements LocationListen
 
             android.database.Cursor cursor = null;
             try {
-                // Busca até 10 pontos pendentes mais antigos para reenvio ordenado
+                // Busca até 10 pontos pendentes mais antigos em ordem estritamente cronológica (capturado_em ASC)
                 cursor = db.rawQuery(
                     "SELECT ponto_uuid, sessao_id, veiculo_id, tenant_id, latitude, longitude, velocidade, precisao, rpm, ignicao, temperatura_motor, tensao_bateria, distancia_percorrida_m, odometro_km, capturado_em " +
-                    "FROM gps_queue_nativa WHERE sync_status = 'PENDING' ORDER BY id ASC LIMIT 10;",
+                    "FROM gps_queue_nativa WHERE sync_status = 'PENDING' ORDER BY capturado_em ASC, id ASC LIMIT 10;",
                     null
                 );
 
@@ -1317,6 +1374,7 @@ public class TrackingForegroundService extends Service implements LocationListen
                 "odometro_km REAL NOT NULL DEFAULT 0.0," +
                 "provedor TEXT NOT NULL," +
                 "capturado_em TEXT NOT NULL," +
+                "veiculo_segundo_utc TEXT," +
                 "sync_status TEXT NOT NULL DEFAULT 'PENDING'," +
                 "tentativas INTEGER NOT NULL DEFAULT 0," +
                 "ultima_tentativa_em TEXT," +
@@ -1337,6 +1395,10 @@ public class TrackingForegroundService extends Service implements LocationListen
             try {
                 localDbInstance.execSQL("ALTER TABLE gps_queue_nativa ADD COLUMN tensao_bateria REAL NOT NULL DEFAULT 0.0;");
             } catch (Throwable ignored) {}
+            try {
+                localDbInstance.execSQL("ALTER TABLE gps_queue_nativa ADD COLUMN veiculo_segundo_utc TEXT;");
+            } catch (Throwable ignored) {}
+            localDbInstance.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_gps_queue_veic_seg ON gps_queue_nativa (veiculo_segundo_utc) WHERE veiculo_segundo_utc IS NOT NULL;");
             localDbInstance.execSQL("CREATE INDEX IF NOT EXISTS idx_gps_queue_sync ON gps_queue_nativa (sync_status, capturado_em);");
             localDbInstance.execSQL("CREATE INDEX IF NOT EXISTS idx_gps_queue_sessao ON gps_queue_nativa (sessao_id);");
             return localDbInstance;

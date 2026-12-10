@@ -36,10 +36,21 @@ import {
   SEED_HISTORICO_VEICULO_1
 } from '../data/seedData';
 import { Capacitor } from '@capacitor/core';
-import { telemetriaService, deduplicarPontosLoteEstrito, inserirLoteHistoricoPosicoesComTolerancia, isErroUniqueViolation23505, PontoTelemetriaItem } from './telemetriaService';
+import { telemetriaService, deduplicarPontosLoteEstrito, inserirLoteHistoricoPosicoesComTolerancia, isErroUniqueViolation23505, calcularHaversineMetros, PontoTelemetriaItem } from './telemetriaService';
+import { normalizarPontosEOrdenarOdometro } from '../utils/telemetryCalculations';
 import { dbRouter } from './fleetDatabaseRouter';
 import { supabase, isSupabaseConfigured, buscarTodosPontosPaginadosSupabase } from './supabaseClient';
 import { sqliteStorage } from './sqliteStorageService';
+
+// Controle de monotonicidade de odômetro e deduplicação por (veiculo_id + segundo UTC) nos envios diretos ao Supabase
+const ultimoEnvioHistoricoPorVeiculoMap = new Map<string, {
+  segundoUtc: number;
+  timeMs: number;
+  lat: number;
+  lng: number;
+  odometroKm: number;
+  sessaoId: string | null;
+}>();
 
 function normalizarMacObdApi(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -4837,7 +4848,8 @@ export class SupabaseApiClient {
           let q = client
             .from('historico_posicoes')
             .select('*')
-            .order('capturado_em', { ascending: true });
+            .order('capturado_em', { ascending: true })
+            .order('criado_em', { ascending: true });
 
           if (veiculoId && veiculoId !== 'todos') {
             q = q.eq('veiculo_id', String(veiculoId));
@@ -4862,7 +4874,7 @@ export class SupabaseApiClient {
         }, 1000);
 
         if (posicoes && posicoes.length > 0) {
-          return posicoes.map((r: any): HistoricoPosicao => ({
+          const mapeados = posicoes.map((r: any): HistoricoPosicao => ({
             id: r.id,
             tenant_id: r.tenant_id,
             veiculo_id: r.veiculo_id,
@@ -4878,11 +4890,15 @@ export class SupabaseApiClient {
             rpm: r.rpm !== null && r.rpm !== undefined ? Number(r.rpm) : undefined,
             tensao_bateria: r.tensao_bateria !== null && r.tensao_bateria !== undefined ? Number(r.tensao_bateria) : undefined,
             odometro: Number(r.odometro_km || r.odometro || 0),
+            precisao_gps: r.precisao_gps !== null && r.precisao_gps !== undefined ? Number(r.precisao_gps) : undefined,
+            distancia_percorrida_m: r.distancia_percorrida_m !== null && r.distancia_percorrida_m !== undefined ? Number(r.distancia_percorrida_m) : undefined,
+            capturado_em: r.capturado_em || r.criado_em,
             data_hora: r.capturado_em || r.criado_em,
             data_hora_gps: r.capturado_em || r.criado_em,
             data_hora_servidor: r.criado_em,
             dados_extras_json: r.dados_extras_json || {}
           }));
+          return normalizarPontosEOrdenarOdometro(mapeados);
         }
       } catch (e) {
         console.warn('Falha ao buscar histórico no Supabase/Cache:', e);
@@ -4908,7 +4924,8 @@ export class SupabaseApiClient {
           let q = client
             .from('historico_posicoes')
             .select('*')
-            .order('capturado_em', { ascending: true });
+            .order('capturado_em', { ascending: true })
+            .order('criado_em', { ascending: true });
 
           if (sessaoId) {
             q = q.eq('sessao_id', String(sessaoId));
@@ -4930,7 +4947,7 @@ export class SupabaseApiClient {
         }, 1000);
 
         if (posicoes && posicoes.length > 0) {
-          return posicoes.map((r: any): HistoricoPosicao => ({
+          const mapeados = posicoes.map((r: any): HistoricoPosicao => ({
             id: r.id,
             tenant_id: r.tenant_id,
             veiculo_id: r.veiculo_id,
@@ -4946,11 +4963,15 @@ export class SupabaseApiClient {
             rpm: r.rpm !== null && r.rpm !== undefined ? Number(r.rpm) : undefined,
             tensao_bateria: r.tensao_bateria !== null && r.tensao_bateria !== undefined ? Number(r.tensao_bateria) : undefined,
             odometro: Number(r.odometro_km || r.odometro || 0),
+            precisao_gps: r.precisao_gps !== null && r.precisao_gps !== undefined ? Number(r.precisao_gps) : undefined,
+            distancia_percorrida_m: r.distancia_percorrida_m !== null && r.distancia_percorrida_m !== undefined ? Number(r.distancia_percorrida_m) : undefined,
+            capturado_em: r.capturado_em || r.criado_em,
             data_hora: r.capturado_em || r.criado_em,
             data_hora_gps: r.capturado_em || r.criado_em,
             data_hora_servidor: r.criado_em,
             dados_extras_json: r.dados_extras_json || {}
           }));
+          return normalizarPontosEOrdenarOdometro(mapeados);
         }
       } catch (e) {
         console.warn('Falha ao buscar histórico por período no Supabase/Cache:', e);
@@ -5664,6 +5685,12 @@ export class SupabaseApiClient {
     const supabaseAction = async (): Promise<boolean> => {
       if (!supabase) return false;
       try {
+        const agoraDate = new Date();
+        const agoraIso = agoraDate.toISOString();
+        const agoraMs = agoraDate.getTime();
+        const segundoUtcAtual = Math.floor(agoraMs / 1000);
+        const prevVeic = ultimoEnvioHistoricoPorVeiculoMap.get(veicIdStr);
+
         let sessaoIdValida: string | null = null;
         if (payload.sessao_id) {
           const { data: sessaoExistente } = await supabase
@@ -5675,10 +5702,63 @@ export class SupabaseApiClient {
           if (sessaoExistente?.id) {
             sessaoIdValida = String(sessaoExistente.id);
           }
+        } else {
+          // Associa automaticamente sessao_id se houver turno em andamento para esta viatura
+          try {
+            const { data: sessaoAtivaDb } = await supabase
+              .from('sessoes_viatura')
+              .select('id')
+              .eq('veiculo_id', veicIdStr)
+              .eq('status_sessao', 'em_andamento')
+              .order('iniciado_em', { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            if (sessaoAtivaDb?.id) {
+              sessaoIdValida = String(sessaoAtivaDb.id);
+            }
+          } catch {}
         }
 
-        // Se gravar_historico for false, não insere em historico_posicoes para evitar duplicações com o buffer de lotes
-        if (payload.gravar_historico !== false) {
+        // Calcula distância real caso venha ausente/zerada com deslocamento real detectado
+        let distFinalM = payload.distancia_percorrida_m !== null && payload.distancia_percorrida_m !== undefined
+          ? Number(payload.distancia_percorrida_m)
+          : 0;
+        if (distFinalM <= 0 && prevVeic && prevVeic.lat !== 0 && prevVeic.lng !== 0 && (payload.latitude !== 0 || payload.longitude !== 0)) {
+          const dCalc = calcularHaversineMetros(prevVeic.lat, prevVeic.lng, Number(payload.latitude), Number(payload.longitude));
+          const dtSec = Math.max(0.5, (agoraMs - prevVeic.timeMs) / 1000);
+          if (dCalc >= 2 && dCalc <= 1500 && (dCalc / dtSec) <= 50) {
+            distFinalM = Number(dCalc.toFixed(2));
+          }
+        }
+
+        // Blindagem monotônica de odômetro (nunca permite regressão abaixo do último odômetro conhecido da viatura)
+        const veicLocalCache = localDb.getVeiculos().find(v => String(v.id) === veicIdStr);
+        const odoReferenciaAnterior = Math.max(
+          prevVeic?.odometroKm || 0,
+          Number(veicLocalCache?.odometro_km || 0)
+        );
+        let odoSeguroKm: number | null = payload.odometro_km !== null && payload.odometro_km !== undefined
+          ? Number(Number(payload.odometro_km).toFixed(2))
+          : null;
+        if (odoReferenciaAnterior > 0) {
+          const minMonotonico = Number((odoReferenciaAnterior + (distFinalM > 0 ? distFinalM / 1000 : 0)).toFixed(2));
+          if (odoSeguroKm === null || odoSeguroKm <= 0 || odoSeguroKm < odoReferenciaAnterior) {
+            odoSeguroKm = minMonotonico;
+          }
+        }
+
+        // Deduplicação prévia por (veiculo_id + segundo UTC) ou mesma coordenada exata < 1000ms
+        const ehDuplicataImediata = Boolean(
+          prevVeic && (
+            prevVeic.segundoUtc === segundoUtcAtual ||
+            (Math.abs(agoraMs - prevVeic.timeMs) < 1000 &&
+              Math.abs(Number(payload.latitude) - prevVeic.lat) < 0.00001 &&
+              Math.abs(Number(payload.longitude) - prevVeic.lng) < 0.00001)
+          )
+        );
+
+        // Se gravar_historico for false ou for duplicata no mesmo segundo UTC, não duplica em historico_posicoes
+        if (payload.gravar_historico !== false && !ehDuplicataImediata) {
           const { error: errPos } = await supabase.from('historico_posicoes').insert([{
             tenant_id: String(payload.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv'),
             sessao_id: sessaoIdValida,
@@ -5691,15 +5771,24 @@ export class SupabaseApiClient {
             temperatura_motor: payload.temperatura_motor !== null && payload.temperatura_motor !== undefined ? Number(payload.temperatura_motor) : null,
             ignicao: Boolean(payload.ignicao),
             precisao_gps: payload.precisao_gps !== null && payload.precisao_gps !== undefined ? Number(payload.precisao_gps) : null,
-            distancia_percorrida_m: payload.distancia_percorrida_m !== null && payload.distancia_percorrida_m !== undefined ? Number(payload.distancia_percorrida_m) : 0,
-            odometro_km: payload.odometro_km !== null && payload.odometro_km !== undefined ? Number(Number(payload.odometro_km).toFixed(2)) : null,
+            distancia_percorrida_m: distFinalM,
+            odometro_km: odoSeguroKm,
             evento_tipo: payload.evento_tipo || 'TRACKING',
-            criado_em: new Date().toISOString(),
-            capturado_em: new Date().toISOString()
+            criado_em: agoraIso,
+            capturado_em: agoraIso
           }]);
 
           if (errPos && !isErroUniqueViolation23505(errPos)) {
             console.warn('[SupabaseTelemetria] Erro ao inserir no historico_posicoes:', errPos);
+          } else {
+            ultimoEnvioHistoricoPorVeiculoMap.set(veicIdStr, {
+              segundoUtc: segundoUtcAtual,
+              timeMs: agoraMs,
+              lat: Number(payload.latitude),
+              lng: Number(payload.longitude),
+              odometroKm: Math.max(odoReferenciaAnterior, odoSeguroKm || 0),
+              sessaoId: sessaoIdValida
+            });
           }
         }
 
@@ -5712,7 +5801,7 @@ export class SupabaseApiClient {
           ultima_ignicao: payload.ignicao ? 1 : 0,
           ultimo_rpm: Number(payload.rpm || 0),
           status_operacional: payload.status_operacional || (Number(payload.velocidade || 0) >= 3.5 ? 'em_transito' : 'parado_ligado'),
-          ultima_atualizacao: new Date().toISOString()
+          ultima_atualizacao: agoraIso
         };
 
         if (payload.temperatura_motor !== null && payload.temperatura_motor !== undefined) {
@@ -5724,10 +5813,10 @@ export class SupabaseApiClient {
         if (payload.nivel_combustivel !== null && payload.nivel_combustivel !== undefined) {
           updateVeicPayload.ultimo_nivel_combustivel = Number(payload.nivel_combustivel);
         }
-        if (payload.odometro_km !== null && payload.odometro_km !== undefined) {
-          updateVeicPayload.odometro_atual_km = Number(payload.odometro_km);
-          updateVeicPayload.odometro_km = Number(payload.odometro_km);
-          updateVeicPayload.hodometro_atual = Number(payload.odometro_km);
+        if (odoSeguroKm !== null && odoSeguroKm >= odoReferenciaAnterior) {
+          updateVeicPayload.odometro_atual_km = odoSeguroKm;
+          updateVeicPayload.odometro_km = odoSeguroKm;
+          updateVeicPayload.hodometro_atual = odoSeguroKm;
         }
         if (payload.motorista_id) {
           updateVeicPayload.motorista_id = String(payload.motorista_id);

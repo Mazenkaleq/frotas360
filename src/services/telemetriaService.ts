@@ -304,19 +304,24 @@ export function isErroUniqueViolation23505(err: any): boolean {
   const msg = String(err.message || err.details || err.hint || '').toLowerCase();
   return (
     code === '23505' ||
+    code === '409' ||
     msg.includes('23505') ||
     msg.includes('duplicate key') ||
     msg.includes('unique constraint') ||
-    msg.includes('idx_historico_posicoes_sessao_segundo_uniq')
+    msg.includes('idx_historico_posicoes_sessao_segundo_uniq') ||
+    msg.includes('idx_historico_posicoes_veiculo_segundo_uniq')
   );
 }
 
 /**
  * Calcula pontuação de completude de um ponto de telemetria, priorizando
- * odometro_km preenchido e distancia_percorrida_m > 0 sobre pacotes fantasmas/zerados.
+ * sessao_id preenchido, odometro_km preenchido e distancia_percorrida_m > 0 sobre pacotes fantasmas/zerados.
  */
 export function calcularPesoCompletudePonto(p: PontoTelemetriaItem): number {
   let peso = 0;
+  if (p.sessaoId !== null && p.sessaoId !== undefined && String(p.sessaoId).trim() !== '') {
+    peso += 12;
+  }
   if (p.odometroKm !== null && p.odometroKm !== undefined && Number.isFinite(Number(p.odometroKm))) {
     peso += Number(p.odometroKm) > 0 ? 10 : 6;
   }
@@ -340,7 +345,7 @@ export function calcularPesoCompletudePonto(p: PontoTelemetriaItem): number {
 
 /**
  * Mescla dois pontos colidentes preservando sempre o registro mais completo
- * (odometro_km != null e distancia_percorrida_m > 0 nunca são sobrescritos por fallback zerado).
+ * (sessao_id preenchido, maior odometro_km e distancia_percorrida_m > 0 nunca são sobrescritos por fallback zerado).
  */
 export function escolherPontoMaisCompleto(
   existente: PontoTelemetriaItem,
@@ -352,16 +357,20 @@ export function escolherPontoMaisCompleto(
   const vencedor = pesoNovo > pesoExistente ? novo : existente;
   const perdedor = pesoNovo > pesoExistente ? existente : novo;
 
-  const odoVencedor = vencedor.odometroKm !== null && vencedor.odometroKm !== undefined
-    ? vencedor.odometroKm
-    : (perdedor.odometroKm ?? null);
-  const distVencedor = (vencedor.distanciaPercorridaM !== null && vencedor.distanciaPercorridaM !== undefined && Number(vencedor.distanciaPercorridaM) > 0)
-    ? vencedor.distanciaPercorridaM
-    : (perdedor.distanciaPercorridaM ?? vencedor.distanciaPercorridaM ?? 0);
+  const odoEx = existente.odometroKm !== null && existente.odometroKm !== undefined ? Number(existente.odometroKm) : null;
+  const odoNv = novo.odometroKm !== null && novo.odometroKm !== undefined ? Number(novo.odometroKm) : null;
+  const odoVencedor = (odoEx !== null && odoNv !== null)
+    ? Math.max(odoEx, odoNv)
+    : (odoNv ?? odoEx ?? null);
+
+  const distEx = Number(existente.distanciaPercorridaM || 0);
+  const distNv = Number(novo.distanciaPercorridaM || 0);
+  const distVencedor = Math.max(distEx, distNv);
 
   return {
     ...perdedor,
     ...vencedor,
+    sessaoId: vencedor.sessaoId || perdedor.sessaoId || null,
     odometroKm: odoVencedor,
     distanciaPercorridaM: distVencedor,
     tensaoBateria: vencedor.tensaoBateria ?? perdedor.tensaoBateria,
@@ -373,10 +382,10 @@ export function escolherPontoMaisCompleto(
 
 /**
  * Deduplicação estrita de pontos em lote para evitar inserções redundantes no historico_posicoes:
- * 1. Garante no máximo 1 ponto por chave (sessao_id + segundo UTC de capturado_em),
- *    alinhado ao índice único idx_historico_posicoes_sessao_segundo_uniq, preservando o registro mais completo
- *    (priorizando odometro_km != null e distancia_percorrida_m > 0).
- * 2. Elimina leituras consecutivas idênticas/redundantes em repouso em janela de até 2500ms.
+ * 1. Ordena cronologicamente por capturadoEm e garante no máximo 1 ponto por (veiculo_id + segundo UTC),
+ *    alinhado ao índice único idx_historico_posicoes_veiculo_segundo_uniq, preservando o registro mais completo.
+ * 2. Blinda monotonicidade de odometro_km por veículo e preserva distancia_percorrida_m real.
+ * 3. Elimina leituras consecutivas idênticas/redundantes em repouso em janela de até 2500ms.
  */
 export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): PontoTelemetriaItem[] {
   if (!pontos || pontos.length <= 1) return pontos || [];
@@ -399,13 +408,10 @@ export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): Pont
     const vel = Number(ponto.velocidade || 0);
     const rpm = Number(ponto.rpm || 0);
     const ign = Boolean(ponto.ignicao);
-    const sessaoStr = String(ponto.sessaoId || '');
     const veicStr = String(ponto.veiculoId || '');
 
-    // Chave primária estrita idêntica ao índice único do banco: (sessao_id + segundo UTC)
-    const chaveSegundoUtc = sessaoStr
-      ? `sess_${sessaoStr}_${segundoUtc}`
-      : `veic_${veicStr}_${segundoUtc}`;
+    // Chave primária estrita alinhada ao banco: (veiculo_id + segundo UTC)
+    const chaveSegundoUtc = `veic_${veicStr}_${segundoUtc}`;
 
     const idxMesmoSegundo = indicePorChaveSegundoUtc.get(chaveSegundoUtc);
     if (idxMesmoSegundo !== undefined) {
@@ -421,11 +427,9 @@ export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): Pont
       const exVel = Number(existente.velocidade || 0);
       const exRpm = Number(existente.rpm || 0);
       const exIgn = Boolean(existente.ignicao);
-      const exSessaoStr = String(existente.sessaoId || '');
       const exVeicStr = String(existente.veiculoId || '');
 
-      const mesmoVeicSessao = (exVeicStr === veicStr) && (exSessaoStr === sessaoStr);
-      if (!mesmoVeicSessao) return false;
+      if (exVeicStr !== veicStr) return false;
 
       const diffTempo = Math.abs(timeMs - exTimeMs);
       const diffLat = Math.abs(lat - exLat);
@@ -451,6 +455,43 @@ export function deduplicarPontosLoteEstrito(pontos: PontoTelemetriaItem[]): Pont
       resultado.push(ponto);
       indicePorChaveSegundoUtc.set(chaveSegundoUtc, novoIdx);
     }
+  }
+
+  // Blindagem monotônica de odômetro e distância dentro do lote já ordenado
+  const ultimoPorVeic = new Map<string, { odo: number; lat: number; lng: number }>();
+  for (let i = 0; i < resultado.length; i++) {
+    const p = resultado[i];
+    const vKey = String(p.veiculoId || '');
+    const prev = ultimoPorVeic.get(vKey);
+    let distM = Number(p.distanciaPercorridaM || 0);
+    let odoKm = p.odometroKm !== null && p.odometroKm !== undefined ? Number(p.odometroKm) : null;
+
+    if (prev) {
+      if (distM <= 0 && prev.lat !== 0 && prev.lng !== 0 && (p.latitude !== 0 || p.longitude !== 0)) {
+        const d = calcularHaversineMetros(prev.lat, prev.lng, Number(p.latitude), Number(p.longitude));
+        if (d >= 2 && d <= 1500) {
+          distM = Number(d.toFixed(2));
+        }
+      }
+      if (prev.odo > 0) {
+        const minEsperado = Number((prev.odo + (distM > 0 ? distM / 1000 : 0)).toFixed(2));
+        if (odoKm === null || odoKm <= 0 || odoKm < prev.odo) {
+          odoKm = minEsperado;
+        }
+      }
+    }
+
+    resultado[i] = {
+      ...p,
+      distanciaPercorridaM: distM,
+      odometroKm: odoKm
+    };
+
+    ultimoPorVeic.set(vKey, {
+      odo: Math.max(prev?.odo || 0, odoKm || 0),
+      lat: Number(p.latitude) || prev?.lat || 0,
+      lng: Number(p.longitude) || prev?.lng || 0
+    });
   }
 
   return resultado;
@@ -559,8 +600,7 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
       const vKey = `${p.veiculoId || ''}_${p.sessaoId || ''}`;
       const timeMs = p.capturadoEm ? new Date(p.capturadoEm).getTime() : Date.now();
       const segundoUtc = obterSegundoUtc(p.capturadoEm);
-      const sessaoStr = String(p.sessaoId || '');
-      const chaveSegundo = sessaoStr ? `sess_${sessaoStr}_${segundoUtc}` : `veic_${String(p.veiculoId || '')}_${segundoUtc}`;
+      const chaveSegundo = `veic_${String(p.veiculoId || '')}_${segundoUtc}`;
 
       if (segundosUtcConfirmadosSet.has(chaveSegundo)) {
         continue;
