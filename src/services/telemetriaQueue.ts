@@ -88,6 +88,10 @@ export class TelemetriaQueueService {
       criado_em: agoraIso
     };
 
+    if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
     if (sqliteStorage.isAvailable()) {
       try {
         await sqliteStorage.enfileirarEventoSessao({
@@ -143,6 +147,10 @@ export class TelemetriaQueueService {
   }
 
   private async obterEventosSessaoPendentes(): Promise<EventoSessaoOffline[]> {
+    if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
     if (sqliteStorage.isAvailable()) {
       try {
         const rows = await sqliteStorage.obterEventosSessaoPendentes();
@@ -172,6 +180,10 @@ export class TelemetriaQueueService {
   }
 
   private async deletarEventoSessaoConfirmado(eventoId: string): Promise<void> {
+    if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
     if (sqliteStorage.isAvailable()) {
       await sqliteStorage.deletarEventoSessaoSincronizado(eventoId).catch(() => {});
     }
@@ -275,6 +287,10 @@ export class TelemetriaQueueService {
       sync_status: ponto.sync_status || 'pendente'
     };
 
+    if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
     if (sqliteStorage.isAvailable()) {
       try {
         await sqliteStorage.enfileirarPonto(pontoComStatus);
@@ -292,6 +308,10 @@ export class TelemetriaQueueService {
    * Obtém os pontos pendentes da fila SQLite (ordenados por captura)
    */
   public async obterPontosPendentes(limite: number = 50): Promise<PontoOfflineFila[]> {
+    if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
     if (sqliteStorage.isAvailable()) {
       try {
         const pontosSqlite = await sqliteStorage.obterPontosPendentes(limite);
@@ -313,6 +333,10 @@ export class TelemetriaQueueService {
    */
   public async deletarPontosSincronizados(ids: (number | string)[]): Promise<void> {
     if (!ids || ids.length === 0) return;
+
+    if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
 
     if (sqliteStorage.isAvailable()) {
       try {
@@ -492,7 +516,11 @@ export class TelemetriaQueueService {
       if (this.sessoesConfirmadasSupabase.has(sId)) continue;
 
       let sessaoLocal: any = null;
-      if (sqliteStorage.isAvailable()) {
+      if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
+    if (sqliteStorage.isAvailable()) {
         try {
           sessaoLocal = await sqliteStorage.obterSessaoLocalPorId(sId);
         } catch {}
@@ -551,7 +579,11 @@ export class TelemetriaQueueService {
             );
             if (okEv) {
               await this.deletarEventoSessaoConfirmado(ev.evento_id);
-              if (sqliteStorage.isAvailable()) {
+              if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
+    if (sqliteStorage.isAvailable()) {
                 await sqliteStorage.marcarSessaoSincronizada(ev.sessao.id).catch(() => {});
               }
               sincronizouEventoSessao = true;
@@ -650,7 +682,11 @@ export class TelemetriaQueueService {
       const ids = pendentes.map(p => p.id);
 
       // Marca como em processo de envio no SQLite
-      if (sqliteStorage.isAvailable()) {
+      if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
+    if (sqliteStorage.isAvailable()) {
         await sqliteStorage.marcarComoSincronizando(ids);
       }
 
@@ -679,19 +715,31 @@ export class TelemetriaQueueService {
         await this.deletarPontosSincronizados(ids);
         let restantes = 0;
         try {
-          if (sqliteStorage.isAvailable()) {
+          if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
+    if (sqliteStorage.isAvailable()) {
             restantes = await sqliteStorage.contarPontosPendentes();
           }
         } catch {}
         console.info(`[Frotas360_Sync] Lote sincronizado | enviados=${pendentes.length} | restantes=${restantes}`);
         return true;
       } else {
-        if (sqliteStorage.isAvailable()) {
+        if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
+    if (sqliteStorage.isAvailable()) {
           await sqliteStorage.marcarComoErro(ids, 'Falha no endpoint Supabase');
         }
         let pendentesTotal = pendentes.length;
         try {
-          if (sqliteStorage.isAvailable()) {
+          if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
+    if (sqliteStorage.isAvailable()) {
             pendentesTotal = await sqliteStorage.contarPontosPendentes();
           }
         } catch {}
@@ -702,7 +750,11 @@ export class TelemetriaQueueService {
       const errDetail = e?.message || JSON.stringify(e);
       let pendentesTotal = 0;
       try {
-        if (sqliteStorage.isAvailable()) {
+        if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
+    if (sqliteStorage.isAvailable()) {
           pendentesTotal = await sqliteStorage.contarPontosPendentes();
         }
       } catch {}
@@ -781,6 +833,10 @@ export class TelemetriaQueueService {
    * Limpa fila total no SQLite nativo
    */
   public async limparTodaFila(): Promise<void> {
+    if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
     if (sqliteStorage.isAvailable()) {
       await sqliteStorage.limparTodaFila();
     }
@@ -792,6 +848,10 @@ export class TelemetriaQueueService {
    * Retorna a quantidade de itens pendentes no SQLite nativo
    */
   public async contarPontosPendentes(): Promise<number> {
+    if (!sqliteStorage.isAvailable()) {
+      await sqliteStorage.init().catch(() => false);
+    }
+
     if (sqliteStorage.isAvailable()) {
       try {
         return await sqliteStorage.contarPontosPendentes();

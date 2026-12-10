@@ -597,7 +597,7 @@ class ObdBluetoothService {
           this.notify();
         }
       }
-    }, 6000);
+    }, 14000);
 
     try {
       if (this.isNativeAndroid()) {
@@ -621,70 +621,110 @@ class ObdBluetoothService {
 
         const savedAddress = typeof localStorage !== 'undefined' ? (localStorage.getItem('frotas360_obd_paired_id') || localStorage.getItem('frotas360_obd_mac')) : null;
         const savedMacNorm = normalizarMacBluetooth(savedAddress);
-        let target =
-          bondedDevices.find((d: any) => {
-            const devMac = normalizarMacBluetooth(d.address || d.id);
-            return Boolean(devMac) && this.macsConhecidos.has(devMac);
-          }) ||
-          bondedDevices.find((d: any) => {
-            const nomeUpper = String(d.name || '').toUpperCase();
-            const devMac = normalizarMacBluetooth(d.address || d.id);
-            return (
-              (savedMacNorm && devMac === savedMacNorm) ||
-              (savedAddress && (d.address === savedAddress || d.id === savedAddress)) ||
-              nomeUpper.includes('OBD') ||
-              nomeUpper.includes('ELM') ||
-              nomeUpper.includes('V-LINK') ||
-              nomeUpper.includes('VGATE') ||
-              nomeUpper.includes('CHX')
-            );
-          });
 
-        // Se ainda não encontrou e houver dispositivo salvo, tenta ele; senão o primeiro dispositivo pareado
-        if (!target && bondedDevices.length > 0) {
-          target = bondedDevices[0];
+        const ehNomeObd = (nome: unknown): boolean => {
+          const nomeUpper = String(nome || '').toUpperCase();
+          return (
+            nomeUpper.includes('OBD') ||
+            nomeUpper.includes('ELM') ||
+            nomeUpper.includes('V-LINK') ||
+            nomeUpper.includes('VLINK') ||
+            nomeUpper.includes('VGATE') ||
+            nomeUpper.includes('CHX') ||
+            nomeUpper.includes('KONNWEI') ||
+            nomeUpper.includes('CARISTA') ||
+            nomeUpper.includes('AUTEL') ||
+            nomeUpper.includes('327')
+          );
+        };
+
+        // Monta lista priorizada exclusivamente de adaptadores OBD2/ELM327 pareados (nunca tenta fones/multimídia):
+        // 1) MACs de viaturas cadastradas (SQLite/Supabase) -> 2) Último MAC OBD2 salvo -> 3) Nomes padrão ELM327
+        const candidatos: any[] = [];
+        const vistos = new Set<string>();
+        const adicionarCandidato = (dev: any) => {
+          const chave = normalizarMacBluetooth(dev?.address || dev?.id) || String(dev?.address || dev?.id || '');
+          if (!chave || vistos.has(chave)) return;
+          vistos.add(chave);
+          candidatos.push(dev);
+        };
+
+        for (const d of bondedDevices) {
+          const devMac = normalizarMacBluetooth(d.address || d.id);
+          if (devMac && this.macsConhecidos.has(devMac)) adicionarCandidato(d);
+        }
+        for (const d of bondedDevices) {
+          const devMac = normalizarMacBluetooth(d.address || d.id);
+          if ((savedMacNorm && devMac === savedMacNorm) || (savedAddress && (d.address === savedAddress || d.id === savedAddress))) {
+            adicionarCandidato(d);
+          }
+        }
+        for (const d of bondedDevices) {
+          if (ehNomeObd(d.name)) adicionarCandidato(d);
         }
 
-        if (!target) {
+        if (candidatos.length === 0) {
           this.isReconnecting = false;
           return false;
         }
 
-        const targetAddress = target.address || target.id;
-        const targetMacNorm = normalizarMacBluetooth(targetAddress);
-        console.log('[OBD Auto SPP] Reconectando silenciosamente ao leitor:', target.name, targetMacNorm || targetAddress);
+        const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
+        let conectadoAlvo: any = null;
+        let targetAddress = '';
+        let targetMacNorm = '';
+
+        for (const cand of candidatos) {
+          const addr = cand.address || cand.id;
+          const macNorm = normalizarMacBluetooth(addr);
+          console.log('[OBD Auto SPP] Tentando conexão silenciosa Zero-Touch:', cand.name, macNorm || addr);
+
+          this.telemetria.status = 'conectando';
+          this.notify();
+
+          try {
+            if (btRaw && typeof btRaw.disconnect === 'function') {
+              await new Promise<void>((res) => btRaw.disconnect(() => res(), () => res()));
+            }
+          } catch {}
+
+          try {
+            await this.conectarCanalRfcomm(addr, 3500);
+            conectadoAlvo = cand;
+            targetAddress = addr;
+            targetMacNorm = macNorm;
+            break;
+          } catch {
+            // Segue para o próximo adaptador ELM327 pareado (suporte a múltiplos veículos da frota)
+          }
+        }
+
+        if (!conectadoAlvo) {
+          this.telemetria.status = 'desconectado';
+          this.notify();
+          this.isReconnecting = false;
+          return false;
+        }
 
         try {
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem('frotas360_obd_paired_id', targetMacNorm || targetAddress);
             localStorage.setItem('frotas360_obd_mac', targetMacNorm || targetAddress);
+            if (conectadoAlvo.name) localStorage.setItem('frotas360_obd_paired_name', conectadoAlvo.name);
           }
-        } catch (e) {}
-
-        this.telemetria.status = 'conectando';
-        this.notify();
-
-        try {
-          const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
-          if (btRaw && typeof btRaw.disconnect === 'function') {
-            await new Promise<void>((res) => btRaw.disconnect(() => res(), () => res()));
-          }
-        } catch (e) {}
-
-        await this.conectarCanalRfcomm(targetAddress, 5000);
+        } catch {}
 
         this.isConnected = true;
         this.modoConexao = 'spp';
-        this.device = target;
+        this.device = conectadoAlvo;
         this.telemetria.conectado = true;
         this.telemetria.status = 'conectado_bluetooth';
-        this.telemetria.dispositivoNome = target.name || 'OBD2 Serial SPP';
+        this.telemetria.dispositivoNome = conectadoAlvo.name || 'OBD2 Serial SPP';
         this.telemetria.dispositivoMac = targetMacNorm || null;
+        this.ultimoPacoteRecebidoTime = Date.now();
         this.reconnectBackoffMs = 2000;
         this.tentativasReconexaoLoop = 0;
         this.notify();
 
-        const btRaw = typeof window !== 'undefined' ? (window as any).bluetoothSerial : null;
         if (btRaw && typeof btRaw.unsubscribe === 'function') {
           btRaw.unsubscribe(() => {}, () => {});
         }

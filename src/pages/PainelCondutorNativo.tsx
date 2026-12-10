@@ -192,6 +192,8 @@ export const PainelCondutorNativo: React.FC = () => {
   const [carregandoViaturas, setCarregandoViaturas] = useState<boolean>(false);
   const [origemViaturas, setOrigemViaturas] = useState<'supabase' | 'sqlite' | 'nenhuma'>('nenhuma');
   const [diagnosticoViaturasErro, setDiagnosticoViaturasErro] = useState<string | null>(null);
+  const [macPendenteVinculo, setMacPendenteVinculo] = useState<string | null>(null);
+  const ultimoMacModalAbertoRef = useRef<string>('');
   const [modalConfirmarEncerramento, setModalConfirmarEncerramento] = useState<boolean>(false);
   const [modalDiagnosticosAberto, setModalDiagnosticosAberto] = useState<boolean>(false);
   const [listaDiagnosticos, setListaDiagnosticos] = useState<any[]>([]);
@@ -1292,15 +1294,21 @@ export const PainelCondutorNativo: React.FC = () => {
 
     const obdConectado = obdBluetoothService.isConnectedDevice() || Boolean(obdData.conectado);
     const macConectado = normalizarMacBluetooth(obdData.dispositivoMac || obdBluetoothService.getConnectedMac());
-    if (!obdConectado || !macConectado) return;
+    if (!obdConectado || !macConectado) {
+      if (!obdConectado) {
+        setMacPendenteVinculo(null);
+        ultimoMacModalAbertoRef.current = '';
+      }
+      return;
+    }
 
-    // Respeita janela de cooldown de 20s após encerramento manual recente
+    // Respeita janela de cooldown de 20s após encerramento recente para evitar reabertura imediata
     if (Date.now() - ultimoEncerramentoRef.current < 20000) return;
 
     let cancelado = false;
     (async () => {
       try {
-        const tenantAlvo = motorista.tenant_id || activeTenant?.id;
+        const tenantAlvo = motorista.tenant_id || activeTenant?.id || getTenantAtivoConsistente();
         let viaturaPorMac: Veiculo | null =
           (veiculosDisponiveis || []).find(
             (v: Veiculo) =>
@@ -1312,31 +1320,52 @@ export const PainelCondutorNativo: React.FC = () => {
               ) === macConectado
           ) || null;
 
-        if (!viaturaPorMac && sqliteStorage.isAvailable()) {
-          viaturaPorMac = await sqliteStorage.buscarVeiculoPorMacCache(macConectado, tenantAlvo);
+        // 1. Consulta offline-first no SQLite (veiculos_cache)
+        if (!viaturaPorMac) {
+          await sqliteStorage.init().catch(() => false);
+          if (sqliteStorage.isAvailable()) {
+            viaturaPorMac = await sqliteStorage.buscarVeiculoPorMacCache(macConectado, tenantAlvo);
+          }
         }
+        // 2. Consulta online no Supabase (dispositivos_rastreador / veiculos)
         if (!viaturaPorMac) {
           viaturaPorMac = await supabaseApi.buscarVeiculoPorMac(macConectado, tenantAlvo);
         }
 
-        if (cancelado || !viaturaPorMac || iniciandoAutonomoRef.current) return;
+        if (cancelado || iniciandoAutonomoRef.current) return;
 
-        iniciandoAutonomoRef.current = true;
-        console.log(`[Zero-Touch MAC] Adaptador OBD2 (${macConectado}) conectado! Carregando viatura ${viaturaPorMac.placa} automaticamente...`);
-        try { audioFeedback.tocarInicioCorrida(); } catch {}
+        if (viaturaPorMac) {
+          setMacPendenteVinculo(null);
+          ultimoMacModalAbertoRef.current = '';
+          iniciandoAutonomoRef.current = true;
+          console.log(`[Zero-Touch MAC] Adaptador OBD2 (${macConectado}) conectado! Iniciando turno automático na viatura ${viaturaPorMac.placa}...`);
+          try { audioFeedback.tocarInicioCorrida(); } catch {}
 
-        await assumirViaturaOperacional(viaturaPorMac);
+          try {
+            await assumirViaturaOperacional(viaturaPorMac);
+          } finally {
+            setTimeout(() => { iniciandoAutonomoRef.current = false; }, 3000);
+          }
+          return;
+        }
+
+        // ELM327 conectou, mas o MAC ainda não está vinculado a nenhuma viatura:
+        // abre automaticamente o modal 'Selecionar Viatura' (com opção de QR Code ou lista) para vincular ao confirmar.
+        setMacPendenteVinculo(macConectado);
+        if (ultimoMacModalAbertoRef.current !== macConectado && !selecaoManualAberta && !cameraAberta) {
+          ultimoMacModalAbertoRef.current = macConectado;
+          console.log(`[Zero-Touch MAC] ELM327 conectado (${macConectado}) ainda sem viatura vinculada. Abrindo modal Selecionar Viatura...`);
+          abrirSelecaoManual();
+        }
       } catch (err) {
         console.warn('[Zero-Touch MAC] Falha ao vincular viatura automaticamente pelo MAC conectado:', err);
-      } finally {
-        setTimeout(() => { iniciandoAutonomoRef.current = false; }, 3000);
       }
     })();
 
     return () => {
       cancelado = true;
     };
-  }, [sessaoAtiva, motorista, veiculosDisponiveis, obdData.conectado, obdData.dispositivoMac, iniciandoTurno, activeTenant?.id]);
+  }, [sessaoAtiva, motorista, veiculosDisponiveis, obdData.conectado, obdData.dispositivoMac, iniciandoTurno, activeTenant?.id, selecaoManualAberta, cameraAberta]);
 
   // 3.5 Gatilho Autônomo de Início (Zero-Touch Start)
   useEffect(() => {
@@ -1462,10 +1491,12 @@ export const PainelCondutorNativo: React.FC = () => {
 
       // REGRA DE OURO DA TELA BLOQUEADA / SEGUNDO PLANO:
       // Em segundo plano (visibilityState === 'hidden'), o sistema operacional pode suspender o polling Bluetooth.
-      // Não considera corte por silêncio em segundo plano, exceto se a ECU confirmou explicitamente ignicao === false.
+      // Só aciona detecção de desligamento em segundo plano se a ECU confirmou ignicao === false OU se o link Bluetooth
+      // do ELM327 efetivamente desconectou por >= 18s com o veículo parado (motorista desligou o carro e guardou o celular).
       const emSegundoPlano = typeof document !== 'undefined' && document.visibilityState === 'hidden';
       const ignicaoExplicitamenteFalsa = telemetriaAoVivo.ignicao === false || telemetriaAtual?.ignicao === false;
-      if (emSegundoPlano && !ignicaoExplicitamenteFalsa) {
+      const quedaRealBluetoothBg = !obdConectado && tempoSemRespostaObdMs >= 18000;
+      if (emSegundoPlano && !ignicaoExplicitamenteFalsa && !quedaRealBluetoothBg) {
         inicioCorteIgnicaoRef.current = null;
         return;
       }
@@ -1517,7 +1548,7 @@ export const PainelCondutorNativo: React.FC = () => {
       ciclosSemMotorIgnicaoRef.current += 1;
 
       // Respeita tolerâncias configuradas em parametrizacao_sistema (tempo_tolerancia_desligado_minutos / tolerancia_parada_minutos),
-      // aplicando margem segura mínima de 15s no modo imediato para blindar microquedas OBD2/RPM.
+      // aplicando janela sustentada padrão de 18s (15–20s) no modo imediato para evitar falsos positivos em semáforos.
       const configAtual = parametrizacaoRef.current;
       const rawTol =
         configAtual?.tempo_tolerancia_desligado_minutos ??
@@ -1528,8 +1559,8 @@ export const PainelCondutorNativo: React.FC = () => {
         : 0;
       const modoEncerramento = (configAtual?.modo_encerramento_viagem as 'MODO_A_PARADAS' | 'MODO_B_IMEDIATO') || 'MODO_B_IMEDIATO';
       const toleranciaEfetivaSegundos = tolConfigMinutos > 0
-        ? Math.max(15, Math.round(tolConfigMinutos * 60))
-        : (modoEncerramento === 'MODO_A_PARADAS' ? 600 : 15);
+        ? Math.max(18, Math.round(tolConfigMinutos * 60))
+        : (modoEncerramento === 'MODO_A_PARADAS' ? 600 : 18);
 
       // Critérios confiáveis de motor desligado (independentes de queda de tensão abaixo de 13.0V):
       // 1) ECU/OBD sinalizou ignicao === false com RPM=0 e veículo parado (>= 2s)
@@ -2933,8 +2964,10 @@ export const PainelCondutorNativo: React.FC = () => {
       }
 
       const macObdConectadoAgora = normalizarMacBluetooth(
-        obdBluetoothService.getConnectedMac() || obdData.dispositivoMac
+        macPendenteVinculo || obdBluetoothService.getConnectedMac() || obdData.dispositivoMac
       );
+      setMacPendenteVinculo(null);
+      ultimoMacModalAbertoRef.current = '';
       const veiculoCockpit: Veiculo = {
         ...veiculo,
         obd_mac_bluetooth: veiculo.obd_mac_bluetooth || macObdConectadoAgora || null,
@@ -3304,19 +3337,26 @@ export const PainelCondutorNativo: React.FC = () => {
         });
       }
 
-      // Encerramento Atômico e Síncrono da Sessão no Supabase
+      // Encerramento Atômico e Síncrono da Sessão no Supabase (tolerante a Modo Avião / Offline)
+      let encerramentoOnlineConfirmado = false;
       try {
-        await encerrarSessaoCompleta(
-          sessaoIdAtual,
-          veiculoIdAtual,
-          distFinalM,
-          dadosFechamento
-        );
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          await encerrarSessaoCompleta(
+            sessaoIdAtual,
+            veiculoIdAtual,
+            distFinalM,
+            dadosFechamento
+          );
+          encerramentoOnlineConfirmado = true;
+        }
       } catch (e) {
-        console.warn('[CondutorPWA] Erro no encerramento atômico da sessão:', e);
+        console.warn('[CondutorPWA] Erro no encerramento online da sessão (mantido pendente no SQLite para sync futuro):', e);
       }
 
-      // Marca como sincronizada no SQLite apenas se online após encerramento
+      // Garante encerramento local no SQLite nativo e só marca como sincronizada se o Supabase confirmou
+      if (!sqliteStorage.isAvailable()) {
+        await sqliteStorage.init().catch(() => false);
+      }
       if (sqliteStorage.isAvailable() && sessaoIdAtual) {
         try {
           await sqliteStorage.encerrarSessaoLocal(
@@ -3329,51 +3369,65 @@ export const PainelCondutorNativo: React.FC = () => {
               distancia_final_m: dadosFechamento.distancia_final_m
             }
           );
-          if (typeof navigator !== 'undefined' && navigator.onLine) {
+          if (encerramentoOnlineConfirmado) {
             await sqliteStorage.marcarSessaoSincronizada(String(sessaoIdAtual));
           }
-          console.log('[CondutorPWA] Sessão local encerrada no SQLite nativo:', sessaoIdAtual);
+          console.log(`[CondutorPWA] Sessão local encerrada no SQLite nativo (${encerramentoOnlineConfirmado ? 'SYNCED' : 'PENDING_OFFLINE'}):`, sessaoIdAtual);
         } catch (sqlErr) {
           console.warn('[CondutorPWA] Erro ao encerrar sessão no SQLite:', sqlErr);
         }
       }
 
-      // Dispara o encerramento da sessão e marca viatura como desligada no Supabase
+      // Dispara o encerramento da sessão e marca viatura como desligada no Supabase (se online)
       try {
-        if (motoristaIdAtual) {
-          await supabaseApi.encerrarTurnoCondutor(veiculoIdAtual, motoristaIdAtual, dadosFechamento);
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          if (motoristaIdAtual) {
+            await supabaseApi.encerrarTurnoCondutor(veiculoIdAtual, motoristaIdAtual, dadosFechamento);
+          }
+          if (sessaoIdAtual) {
+            await supabaseApi.encerrarSessaoViatura(sessaoIdAtual, dadosFechamento);
+          }
+          await supabaseApi.finalizarTurno(veiculoIdAtual);
         }
-        if (sessaoIdAtual) {
-          await supabaseApi.encerrarSessaoViatura(sessaoIdAtual, dadosFechamento);
-        }
-        await supabaseApi.finalizarTurno(veiculoIdAtual);
       } catch (e) {
-        console.warn('[CondutorPWA] Aviso na finalização no Supabase:', e);
+        console.warn('[CondutorPWA] Aviso na finalização no Supabase (retido no SQLite):', e);
       }
 
-      // Desconecta explicitamente o scanner OBD2 Bluetooth e zera os PIDs
+      // Desconecta o scanner OBD2 Bluetooth e zera os PIDs, preparando o ciclo Zero-Touch para a próxima partida
       try {
-        obdBluetoothService.desconectar();
+        obdBluetoothService.desconectar(false);
       } catch (e) {}
 
-      // Atualização estrita e imediata na tabela 'veiculos' do Supabase
+      // Atualização estrita e imediata na tabela 'veiculos' do Supabase (se online)
       try {
-        await supabaseApi.atualizarStatusVeiculo(veiculoAlvo.id, {
-          status_operacional: 'desligado',
-          motorista_id: null,
-          ultima_ignicao: 0,
-          ultimo_rpm: 0,
-          ultima_velocidade: 0,
-          ultima_atualizacao: new Date().toISOString()
-        });
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          await supabaseApi.atualizarStatusVeiculo(veiculoAlvo.id, {
+            status_operacional: 'desligado',
+            motorista_id: null,
+            ultima_ignicao: 0,
+            ultimo_rpm: 0,
+            ultima_velocidade: 0,
+            ultima_atualizacao: new Date().toISOString()
+          });
+        }
       } catch (e) {}
 
       gpsTrackerService.stopTracking();
-      // Descarrega todos os pontos pendentes da fila antes de encerrar
+      // Se houver internet, drena os lotes pendentes do SQLite para o Supabase.
+      // IMPORTANTE: NUNCA chamar limparTodaFila() aqui para preservar pontos/fechamento em Modo Avião!
       try {
-        await descarregarFilaOffline();
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          await descarregarFilaOffline();
+          await telemetriaQueue.drenarFilaCompletaAoReconectar().catch(() => {});
+        }
       } catch (e) {}
-      await telemetriaQueue.limparTodaFila();
+
+      // Reativa o loop Zero-Touch após o retorno para 'Aguardando Viatura' (pronto para o próximo motorista/partida)
+      setTimeout(() => {
+        try {
+          obdBluetoothService.iniciarRetryLoopAutonomo();
+        } catch {}
+      }, 2500);
 
       // Rotina de expurgo desativada: mantém os registros em historico_posicoes intactos
       // Encerra explicitamente o serviço de primeiro plano nativo (STOP_SERVICE) apenas aqui no encerramento real da corrida
@@ -3838,10 +3892,10 @@ export const PainelCondutorNativo: React.FC = () => {
             <div className="space-y-1">
               <div className="flex items-center justify-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <h2 className="text-lg font-black text-white">Zero-Touch Proximidade Ativo</h2>
+                <h2 className="text-lg font-black text-white">Zero-Touch • Aguardando Viatura</h2>
               </div>
               <p className="text-[11px] text-slate-400 max-w-xs mx-auto leading-relaxed">
-                Aproxime-se do veículo ou ligue a ignição. O Frotas 360 detecta o leitor OBD2 e inicia o trajeto automaticamente sem necessidade de QR Code.
+                Aproxime-se do veículo ou ligue a ignição. O Frotas 360 detecta o leitor OBD2 pareado, inicia o turno automaticamente e encerra ao desligar o motor.
               </p>
             </div>
 
@@ -4371,6 +4425,30 @@ export const PainelCondutorNativo: React.FC = () => {
                   </button>
                 </div>
               </div>
+
+              {/* Banner de vínculo automático quando um ELM327 conectado ainda não tem viatura associada */}
+              {macPendenteVinculo && (
+                <div className="p-2.5 rounded-xl bg-cyan-950/60 border border-cyan-500/40 space-y-2 text-left">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-cyan-200">
+                    <Bluetooth className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <span>ELM327 conectado ({macPendenteVinculo})</span>
+                  </div>
+                  <p className="text-[10px] text-slate-300 leading-snug">
+                    Este adaptador ainda não está vinculado a uma viatura. Escolha a viatura abaixo ou escaneie o QR Code dela para salvar o vínculo automaticamente.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelecaoManualAberta(false);
+                      abrirScanner('viatura');
+                    }}
+                    className="w-full py-1.5 px-3 bg-cyan-600/30 hover:bg-cyan-600/40 text-cyan-100 border border-cyan-400/40 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Escanear QR Code da Viatura</span>
+                  </button>
+                </div>
+              )}
 
               {/* Faixa de diagnóstico multi-tenant (prefeitura/tenant ativo e origem da lista) */}
               <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-950/90 border border-slate-800 text-[10px]">
