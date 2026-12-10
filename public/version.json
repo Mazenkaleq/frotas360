@@ -1,10 +1,10 @@
 {
   "version": "1.3.0",
-  "build": "build-327",
+  "build": "build-328",
   "channel": "stable",
   "apkFileName": "frotas360.apk",
   "apkUrl": "https://github.com/Mazenkaleq/frotas360/releases/download/v1.3.0-build-321/frotas360.apk",
   "apkFallbackUrl": "",
-  "releaseNotes": "Deduplicação estrita e upsert canônico em dispositivos_rastreador (por tenant_id + identificador_hardware e por viatura OBD2) + migration SQL idempotente com índice único parcial.",
-  "updatedAt": "2026-12-10T12:15:00Z"
+  "releaseNotes": "Fonte única de métricas entre Histórico e Dossiê PDF, marcadores Início/Fim exatos nas coordenadas válidas, ponte OBD2 nativa completa (updateObdTelemetryFull) com persistência SQLite/Supabase e ciclo Zero-Touch consolidado.",
+  "updatedAt": "2026-12-10T14:00:00Z"
 }

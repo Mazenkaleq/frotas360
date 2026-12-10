@@ -248,6 +248,12 @@ export async function gravarPontoTelemetriaSupabase(dados: {
       updatePayload.odometro_atual_km = Number(dados.odometroKm);
       updatePayload.odometro_km = Number(dados.odometroKm);
     }
+    if (dados.temperaturaMotor !== undefined && dados.temperaturaMotor !== null && Number(dados.temperaturaMotor) > 0) {
+      updatePayload.ultima_temperatura_motor = Number(dados.temperaturaMotor);
+    }
+    if (dados.tensaoBateria !== undefined && dados.tensaoBateria !== null && Number(dados.tensaoBateria) > 0) {
+      updatePayload.ultima_tensao_bateria = Number(dados.tensaoBateria);
+    }
 
     await supabase
       .from('veiculos')
@@ -646,6 +652,12 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
       if (ultPonto.odometroKm !== undefined && ultPonto.odometroKm !== null) {
         updatePayload.odometro_atual_km = Number(ultPonto.odometroKm);
         updatePayload.odometro_km = Number(ultPonto.odometroKm);
+      }
+      if (ultPonto.temperaturaMotor !== undefined && ultPonto.temperaturaMotor !== null && Number(ultPonto.temperaturaMotor) > 0) {
+        updatePayload.ultima_temperatura_motor = Number(ultPonto.temperaturaMotor);
+      }
+      if (ultPonto.tensaoBateria !== undefined && ultPonto.tensaoBateria !== null && Number(ultPonto.tensaoBateria) > 0) {
+        updatePayload.ultima_tensao_bateria = Number(ultPonto.tensaoBateria);
       }
 
       await supabase

@@ -187,6 +187,15 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void updateObdTelemetryFull(int rpm, boolean ignicao, double tempMotor, double tensaoBateria, double velObd, double maf, double nivelCombustivel) {
+            try {
+                TrackingForegroundService.atualizarTelemetriaObdCompleta(rpm, ignicao, tempMotor, tensaoBateria, velObd, maf, nivelCombustivel);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+
+        @JavascriptInterface
         public void playStartBeep() {
             try {
                 android.media.ToneGenerator toneGen = new android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 100);

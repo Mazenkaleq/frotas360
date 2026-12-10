@@ -624,6 +624,15 @@ export const PainelCondutorNativo: React.FC = () => {
                     distAcumulada += deltaM / 1000;
                   }
                 }
+                if (typeof p.rpm === 'number' && p.rpm > 0) {
+                  if (picoRpmRef.current === null || p.rpm > picoRpmRef.current) picoRpmRef.current = Math.round(p.rpm);
+                }
+                if (typeof p.temperatura_motor === 'number' && p.temperatura_motor > 0) {
+                  if (picoTempRef.current === null || p.temperatura_motor > picoTempRef.current) picoTempRef.current = Math.round(p.temperatura_motor);
+                }
+                if (typeof p.tensao_bateria === 'number' && p.tensao_bateria > 0) {
+                  if (minTensaoRef.current === null || p.tensao_bateria < minTensaoRef.current) minTensaoRef.current = Number(p.tensao_bateria.toFixed(1));
+                }
                 if (p.lat && p.lng) {
                   ultLat = p.lat;
                   ultLng = p.lng;
@@ -730,6 +739,40 @@ export const PainelCondutorNativo: React.FC = () => {
         ciclosSemMotorIgnicaoRef.current = 0;
       }
 
+      // Helper resiliente de ponte OBD2 -> Serviço Nativo Android (completo com fallback legado)
+      const repassarObdPonteNativa = (dadosObd: {
+        rpm: number;
+        ignicao: boolean;
+        temperaturaMotor?: number;
+        tensaoBateria?: number;
+        velocidade?: number;
+        maf?: number;
+        nivelCombustivel?: number;
+      }) => {
+        if (typeof window === 'undefined') return;
+        const bridge = (window as any).NativeForegroundService;
+        if (!bridge) return;
+        try {
+          const rpmInt = Math.max(0, Math.round(dadosObd.rpm || 0));
+          const ignBool = Boolean(dadosObd.ignicao);
+          if (typeof bridge.updateObdTelemetryFull === 'function') {
+            bridge.updateObdTelemetryFull(
+              rpmInt,
+              ignBool,
+              Number(dadosObd.temperaturaMotor || 0),
+              Number(dadosObd.tensaoBateria || 0),
+              Number(dadosObd.velocidade || 0),
+              Number(dadosObd.maf || 0),
+              Number(dadosObd.nivelCombustivel || 0)
+            );
+          } else if (typeof bridge.updateObdTelemetry === 'function') {
+            bridge.updateObdTelemetry(rpmInt, ignBool);
+          }
+        } catch {
+          // Ponte tolerante a falhas
+        }
+      };
+
       // Enquanto o corte de ignição estiver ativo e o motor continuar parado (rpm === 0, vel < 1.5),
       // impede que pacotes residuais da ECU/ELM327 reescrevam temperatura/tensão antigas na UI.
       if (motorDesligadoCorteRef.current && !motorReligouReal) {
@@ -746,6 +789,7 @@ export const PainelCondutorNativo: React.FC = () => {
         ultimaVelocidadeRef.current = 0;
         velocidadeRef.current = 0;
         setVelocidade(0);
+        repassarObdPonteNativa({ rpm: 0, ignicao: false, temperaturaMotor: 0, tensaoBateria: 0, velocidade: 0, maf: 0, nivelCombustivel: 0 });
         return;
       }
 
@@ -766,20 +810,19 @@ export const PainelCondutorNativo: React.FC = () => {
         };
         obdDataRef.current = obdDesligadoExplicito;
         setObdData(obdDesligadoExplicito);
+        repassarObdPonteNativa({ rpm: 0, ignicao: false, temperaturaMotor: 0, tensaoBateria: 0, velocidade: 0, maf: 0, nivelCombustivel: 0 });
       } else {
         obdDataRef.current = telemetria;
         setObdData(telemetria);
-      }
-
-      // Repasse em tempo real da telemetria OBD2 (RPM e ignição) para o serviço nativo Android
-      if (typeof window !== 'undefined' && typeof (window as any).NativeForegroundService?.updateObdTelemetry === 'function') {
-        try {
-          const rpmInt = Math.max(0, Math.round(telemetria.rpm || 0));
-          const ignBool = telemetria.ignicao ? true : false;
-          (window as any).NativeForegroundService.updateObdTelemetry(rpmInt, ignBool);
-        } catch (eBridge) {
-          // Ponte tolerante a falhas
-        }
+        repassarObdPonteNativa({
+          rpm: telemetria.rpm || 0,
+          ignicao: Boolean(telemetria.ignicao),
+          temperaturaMotor: telemetria.temperaturaMotor || 0,
+          tensaoBateria: telemetria.tensaoBateria || 0,
+          velocidade: telemetria.velocidade || 0,
+          maf: telemetria.maf || 0,
+          nivelCombustivel: telemetria.nivelCombustivel || 0
+        });
       }
 
       if (telemetria.velocidade > 0) {
@@ -2200,13 +2243,27 @@ export const PainelCondutorNativo: React.FC = () => {
                 ultimaVelocidadeRef.current = velSnap;
                 if (velSnap > picoVelocidadeRef.current) picoVelocidadeRef.current = velSnap;
               }
-              if (snap && typeof snap.rpm === 'number' && snap.rpm > 0) {
+              if (snap && (
+                (typeof snap.rpm === 'number' && snap.rpm > 0) ||
+                (typeof snap.temperatura_motor === 'number' && snap.temperatura_motor > 0) ||
+                (typeof snap.tensao_bateria === 'number' && snap.tensao_bateria > 0)
+              )) {
                 setObdData(prev => ({
                   ...prev,
-                  rpm: snap.rpm,
+                  rpm: typeof snap.rpm === 'number' && snap.rpm > 0 ? snap.rpm : prev.rpm,
+                  temperaturaMotor: typeof snap.temperatura_motor === 'number' && snap.temperatura_motor > 0 ? snap.temperatura_motor : prev.temperaturaMotor,
+                  tensaoBateria: typeof snap.tensao_bateria === 'number' && snap.tensao_bateria > 0 ? snap.tensao_bateria : prev.tensaoBateria,
+                  maf: typeof snap.maf === 'number' && snap.maf > 0 ? snap.maf : prev.maf,
+                  nivelCombustivel: typeof snap.nivel_combustivel === 'number' && snap.nivel_combustivel > 0 ? snap.nivel_combustivel : prev.nivelCombustivel,
                   ignicao: Boolean(snap.ignicao)
                 }));
-                if (snap.rpm > (picoRpmRef.current || 0)) picoRpmRef.current = snap.rpm;
+                if (typeof snap.rpm === 'number' && snap.rpm > (picoRpmRef.current || 0)) picoRpmRef.current = Math.round(snap.rpm);
+                if (typeof snap.temperatura_motor === 'number' && snap.temperatura_motor > 0 && (picoTempRef.current === null || snap.temperatura_motor > picoTempRef.current)) {
+                  picoTempRef.current = Math.round(snap.temperatura_motor);
+                }
+                if (typeof snap.tensao_bateria === 'number' && snap.tensao_bateria > 0 && (minTensaoRef.current === null || snap.tensao_bateria < minTensaoRef.current)) {
+                  minTensaoRef.current = Number(snap.tensao_bateria.toFixed(1));
+                }
               }
               if (snap && typeof snap.odometro_km === 'number' && snap.odometro_km > 0) {
                 const odoBase = Number(veiculoAtivo?.odometro_km) || 0;
@@ -3090,15 +3147,31 @@ export const PainelCondutorNativo: React.FC = () => {
     const veiculoIdAtual = veiculoAlvo.id;
     const motoristaIdAtual = motorista?.id;
 
-    // Snapshot das distâncias acumuladas no turno ANTES do reset atômico (prioriza snapshot explícito capturado antes de zerar refs)
+    // Consulta o snapshot consolidado do serviço nativo Android ANTES do reset para não perder km de tela bloqueada
+    let nativeSnapEncerramento: any = null;
+    try {
+      if (typeof window !== 'undefined' && typeof (window as any).NativeForegroundService?.getTelemetrySnapshot === 'function') {
+        const rawSnapEnc = (window as any).NativeForegroundService.getTelemetrySnapshot();
+        if (rawSnapEnc) {
+          nativeSnapEncerramento = typeof rawSnapEnc === 'string' ? JSON.parse(rawSnapEnc) : rawSnapEnc;
+        }
+      }
+    } catch {}
+
+    const distNativaSnapM = Number(nativeSnapEncerramento?.distancia_m || 0);
+    const distNativaSnapKm = distNativaSnapM > 0 ? +(distNativaSnapM / 1000).toFixed(2) : 0;
+
+    // Snapshot das distâncias acumuladas no turno ANTES do reset atômico (prioriza snapshot explícito + nativo + refs)
     const distTotalSnapshotKm = +(Math.max(
       distanciasSnapshotExplicit?.distTotalKm || 0,
       distanciaTotalRef.current || 0,
-      distanciaTotal || 0
+      distanciaTotal || 0,
+      distNativaSnapKm
     )).toFixed(2);
     const distGpsSnapshotM = Math.round(Math.max(
       distanciasSnapshotExplicit?.distGpsM || 0,
       distanciaGpsMetrosRef.current || 0,
+      distNativaSnapM,
       distTotalSnapshotKm * 1000
     ));
     const distObdSnapshotM = Math.round(Math.max(
@@ -3106,6 +3179,9 @@ export const PainelCondutorNativo: React.FC = () => {
       obdBluetoothService.getDistanciaAcumuladaMetros() || 0,
       distanciaObdMetrosRef.current || 0
     ));
+
+    // Preserva últimas leituras reais de ECU/OBD2 antes de limpar os estados visuais
+    const obdUltSnapshot = { ...obdDataRef.current };
 
     // Registra timestamp do encerramento para acionar o cooldown
     ultimoEncerramentoRef.current = Date.now();
@@ -3136,9 +3212,19 @@ export const PainelCondutorNativo: React.FC = () => {
     try {
       setEncerrando(true);
 
-      // 1. Obtém a coordenada real de Destino com GPS
-      let latFinal = veiculoAlvo.ultima_latitude || 0;
-      let lngFinal = veiculoAlvo.ultima_longitude || 0;
+      // 1. Obtém a coordenada real de Destino com GPS (fallback seguro para última coordenada válida da corrida, nunca 0,0)
+      let latFinal =
+        ultimaPosicaoOdometroRef.current?.lat ||
+        ultimaPosicaoGravadaRef.current?.lat ||
+        (Number(nativeSnapEncerramento?.latitude) || 0) ||
+        veiculoAlvo.ultima_latitude ||
+        0;
+      let lngFinal =
+        ultimaPosicaoOdometroRef.current?.lng ||
+        ultimaPosicaoGravadaRef.current?.lng ||
+        (Number(nativeSnapEncerramento?.longitude) || 0) ||
+        veiculoAlvo.ultima_longitude ||
+        0;
       try {
         const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
           if (navigator.geolocation) {
@@ -3151,45 +3237,67 @@ export const PainelCondutorNativo: React.FC = () => {
             reject(new Error('GPS indisponível'));
           }
         });
-        latFinal = pos.coords.latitude;
-        lngFinal = pos.coords.longitude;
+        if (pos.coords.latitude !== 0 || pos.coords.longitude !== 0) {
+          latFinal = pos.coords.latitude;
+          lngFinal = pos.coords.longitude;
+        }
       } catch (e) {
         console.warn('[CondutorPWA] Mantendo última posição GPS conhecida:', e);
       }
 
-      // 2. Gravar Obrigatoriamente a Coordenada Final ao Encerrar Turno / Liberar Carro
-      // Envie imediatamente o pacote de liberação com sessao_id vinculado:
+      // 2. Gravar Obrigatoriamente a Coordenada Final ao Encerrar Turno / Liberar Carro (sem duplicação no mesmo segundo e com retenção SQLite offline)
       const odoFinalLiberacao = +((Number(veiculoAlvo.odometro_km) || 0) + distTotalSnapshotKm).toFixed(2);
-      try {
-        await gravarPontoTelemetriaSupabase({
-          sessaoId: sessaoIdAtual,
-          veiculoId: veiculoAlvo.id,
-          tenantId: veiculoAlvo.tenant_id || motorista?.tenant_id,
-          latitude: latFinal,
-          longitude: lngFinal,
-          velocidade: 0,
-          rumo: 0,
-          ignicao: 0,
-          odometroKm: odoFinalLiberacao,
-          distanciaPercorridaM: 0
-        });
-
-        await supabaseApi.enviarTelemetriaPosicao({
-          veiculo_id: veiculoAlvo.id,
-          tenant_id: veiculoAlvo.tenant_id || motorista?.tenant_id,
-          motorista_id: motoristaIdAtual,
-          sessao_id: sessaoIdAtual,
-          latitude: latFinal,
-          longitude: lngFinal,
-          velocidade: 0,
-          rumo: 0,
-          ignicao: 0,
-          odometro_km: odoFinalLiberacao,
-          status_operacional: 'desligado',
-          gravar_historico: true
-        });
-      } catch (e) {
-        console.warn('[CondutorPWA] Falha ao enviar ponto final de telemetria:', e);
+      const tempFechamento = picoTempRef.current ?? (obdUltSnapshot.temperaturaMotor > 0 ? Math.round(obdUltSnapshot.temperaturaMotor) : (Number(nativeSnapEncerramento?.temperatura_motor) > 0 ? Math.round(Number(nativeSnapEncerramento.temperatura_motor)) : undefined));
+      const tensaoFechamento = minTensaoRef.current ?? (obdUltSnapshot.tensaoBateria > 0 ? Number(obdUltSnapshot.tensaoBateria.toFixed(1)) : (Number(nativeSnapEncerramento?.tensao_bateria) > 0 ? Number(Number(nativeSnapEncerramento.tensao_bateria).toFixed(1)) : undefined));
+      if (latFinal !== 0 || lngFinal !== 0) {
+        let enviouPontoFinalOnline = false;
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          try {
+            enviouPontoFinalOnline = await supabaseApi.enviarTelemetriaPosicao({
+              veiculo_id: veiculoAlvo.id,
+              tenant_id: veiculoAlvo.tenant_id || motorista?.tenant_id,
+              motorista_id: motoristaIdAtual,
+              sessao_id: sessaoIdAtual,
+              latitude: latFinal,
+              longitude: lngFinal,
+              velocidade: 0,
+              rumo: 0,
+              ignicao: 0,
+              rpm: 0,
+              temperatura_motor: tempFechamento,
+              tensao_bateria: tensaoFechamento,
+              odometro_km: odoFinalLiberacao,
+              distancia_percorrida_m: 0,
+              status_operacional: 'desligado',
+              evento_tipo: 'ENCERRAMENTO_TURNO',
+              gravar_historico: true
+            });
+          } catch (e) {
+            console.warn('[CondutorPWA] Falha ao enviar ponto final online (retendo no SQLite):', e);
+          }
+        }
+        if (!enviouPontoFinalOnline) {
+          await telemetriaQueue.enfileirarPonto({
+            id: `fim-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            tenant_id: String(veiculoAlvo.tenant_id || motorista?.tenant_id || 'tenant-pmcv'),
+            veiculo_id: String(veiculoAlvo.id),
+            sessao_id: sessaoIdAtual ? String(sessaoIdAtual) : undefined,
+            motorista_id: motoristaIdAtual ? String(motoristaIdAtual) : undefined,
+            latitude: latFinal,
+            longitude: lngFinal,
+            velocidade: 0,
+            rumo: 0,
+            rpm: 0,
+            ignicao: false,
+            temperatura_motor: tempFechamento,
+            tensao_bateria: tensaoFechamento,
+            odometro_km: odoFinalLiberacao,
+            distancia_percorrida_m: 0,
+            fonte_dado: (veiculoAlvo.tipo_fonte_rastreamento as any) || 'celular',
+            capturado_em: new Date().toISOString(),
+            sync_status: 'pendente'
+          }).catch(() => {});
+        }
       }
 
       // 3. Geocodificação reversa do Destino (com timeout rápido para não reter encerramento imediato)
@@ -3235,9 +3343,21 @@ export const PainelCondutorNativo: React.FC = () => {
         ? Math.round(picoVelocidadeRef.current)
         : 0;
 
-      const tempMax = picoTempRef.current ?? (trackerState.lastPoint?.temperatura_motor || 88);
-      const rpmMax = picoRpmRef.current ?? (trackerState.lastPoint?.rpm || 2500);
-      const tensaoMin = minTensaoRef.current ?? 12.6;
+      const tempMax =
+        picoTempRef.current ??
+        (obdUltSnapshot.temperaturaMotor > 0 ? Math.round(obdUltSnapshot.temperaturaMotor) : null) ??
+        (Number(nativeSnapEncerramento?.temperatura_motor) > 0 ? Math.round(Number(nativeSnapEncerramento.temperatura_motor)) : null) ??
+        (trackerState.lastPoint?.temperatura_motor && trackerState.lastPoint.temperatura_motor > 0 ? Math.round(trackerState.lastPoint.temperatura_motor) : undefined);
+      const rpmMax =
+        picoRpmRef.current ??
+        (obdUltSnapshot.rpm > 0 ? Math.round(obdUltSnapshot.rpm) : null) ??
+        (Number(nativeSnapEncerramento?.rpm) > 0 ? Math.round(Number(nativeSnapEncerramento.rpm)) : null) ??
+        (trackerState.lastPoint?.rpm && trackerState.lastPoint.rpm > 0 ? Math.round(trackerState.lastPoint.rpm) : undefined);
+      const tensaoMin =
+        minTensaoRef.current ??
+        (obdUltSnapshot.tensaoBateria > 0 ? Number(obdUltSnapshot.tensaoBateria.toFixed(1)) : null) ??
+        (Number(nativeSnapEncerramento?.tensao_bateria) > 0 ? Number(Number(nativeSnapEncerramento.tensao_bateria).toFixed(1)) : null) ??
+        (trackerState.lastPoint?.tensao_bateria && trackerState.lastPoint.tensao_bateria > 0 ? Number(trackerState.lastPoint.tensao_bateria.toFixed(1)) : undefined);
 
       // Fusão e consolidação das distâncias por modalidade de hardware
       const distGpsM = distGpsSnapshotM;
@@ -3298,7 +3418,7 @@ export const PainelCondutorNativo: React.FC = () => {
         temp_motor_max: tempMax,
         rpm_maximo: rpmMax,
         tensao_bateria_min: tensaoMin,
-        alerta_superaquecimento: tempMax >= 105 ? 1 : 0,
+        alerta_superaquecimento: (tempMax !== undefined && tempMax >= 105) ? 1 : 0,
         trajeto_polilinha: trajetoPolilinha,
         expurgo_status: 'consolidado'
       };
@@ -3393,10 +3513,18 @@ export const PainelCondutorNativo: React.FC = () => {
         console.warn('[CondutorPWA] Aviso na finalização no Supabase (retido no SQLite):', e);
       }
 
-      // Desconecta o scanner OBD2 Bluetooth e zera os PIDs, preparando o ciclo Zero-Touch para a próxima partida
+      // Desconecta o scanner OBD2 Bluetooth e zera os PIDs no app e na ponte nativa, preparando o ciclo Zero-Touch para a próxima partida
       try {
         obdBluetoothService.desconectar(false);
       } catch (e) {}
+      try {
+        const bridge = typeof window !== 'undefined' ? (window as any).NativeForegroundService : null;
+        if (bridge?.updateObdTelemetryFull) {
+          bridge.updateObdTelemetryFull(0, false, 0, 0, 0, 0, 0);
+        } else if (bridge?.updateObdTelemetry) {
+          bridge.updateObdTelemetry(0, false);
+        }
+      } catch {}
 
       // Atualização estrita e imediata na tabela 'veiculos' do Supabase (se online)
       try {

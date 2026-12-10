@@ -54,29 +54,6 @@ function parseTimestampMs(raw?: string | null): number {
 }
 
 /**
- * Interpolação ortogonal entre dois pontos para evitar corte diagonal
- * em esquinas e quarteirões quando o OSRM não conseguir casar diretamente.
- */
-function interpolarCaminhoOrtogonal(p1: [number, number], p2: [number, number]): [number, number][] {
-  const dist = calcularDistanciaMetros(p1[0], p1[1], p2[0], p2[1]);
-  // Se a distância for muito curta (< 20m) ou reta paralela, traça direto
-  if (dist < 20) return [p1, p2];
-
-  const deltaLat = Math.abs(p1[0] - p2[0]);
-  const deltaLng = Math.abs(p1[1] - p2[1]);
-
-  // Se for quase uma linha reta (N-S ou L-O), mantém direto
-  if (deltaLat < 0.00015 || deltaLng < 0.00015) {
-    return [p1, p2];
-  }
-
-  // Se houver componente diagonal expressivo em esquina, insere ponto intermediário em 'L'
-  // acompanhando os eixos viários ortogonais típicos de Campo Verde
-  const pontoEsquina: [number, number] = [p1[0], p2[1]];
-  return [p1, pontoEsquina, p2];
-}
-
-/**
  * Suavização por mediana móvel em janela de 3 pontos para amortecer
  * flutuações de GPS que oscilem para o interior de lotes e quarteirões.
  */
@@ -124,13 +101,56 @@ export class RouteMatchingService {
   public static ordenarPontosCronologicamente(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
     if (!pontos || !Array.isArray(pontos) || pontos.length === 0) return [];
     return [...pontos].sort((a, b) => {
-      const tA = parseTimestampMs(a.data_hora_gps || a.data_hora || (a as any).data_hora_servidor);
-      const tB = parseTimestampMs(b.data_hora_gps || b.data_hora || (b as any).data_hora_servidor);
+      const tA = parseTimestampMs(a.capturado_em || a.data_hora_gps || a.data_hora || (a as any).data_hora_servidor);
+      const tB = parseTimestampMs(b.capturado_em || b.data_hora_gps || b.data_hora || (b as any).data_hora_servidor);
       if (!isNaN(tA) && !isNaN(tB) && tA !== tB) {
         return tA - tB;
       }
       return String(a.id || '').localeCompare(String(b.id || ''));
     });
+  }
+
+  /**
+   * Extrai os pontos válidos ordenados da corrida removendo coordenadas (0,0), baixa precisão (> 35m)
+   * e saltos espúrios de GPS (> 130 km/h em > 50m), preservando com exatidão a primeira e a última
+   * coordenada válida para alinhar polilinha e marcadores de Início (verde) e Fim (vermelho).
+   */
+  public static extrairPontosValidosTrajeto(pontos: HistoricoPosicao[]): HistoricoPosicao[] {
+    if (!pontos || !Array.isArray(pontos) || pontos.length === 0) return [];
+    const ordenados = this.ordenarPontosCronologicamente(pontos);
+    const naoZeros = ordenados.filter((p) => {
+      if (!p) return false;
+      const lat = Number(p.latitude);
+      const lng = Number(p.longitude);
+      return !isNaN(lat) && !isNaN(lng) && (lat !== 0 || lng !== 0);
+    });
+    if (naoZeros.length <= 1) return naoZeros;
+
+    const precisos = naoZeros.filter((p) => {
+      const acc = (p as any).accuracy !== undefined ? Number((p as any).accuracy) : Number(p.precisao_gps);
+      return isNaN(acc) || acc <= 0 || acc <= 35;
+    });
+    const base = precisos.length >= 2 ? precisos : naoZeros;
+
+    const semSaltos: HistoricoPosicao[] = [base[0]];
+    for (let i = 1; i < base.length; i++) {
+      const p = base[i];
+      const ant = semSaltos[semSaltos.length - 1];
+      const d = calcularDistanciaMetros(Number(ant.latitude), Number(ant.longitude), Number(p.latitude), Number(p.longitude));
+      const tAnt = parseTimestampMs(ant.capturado_em || ant.data_hora_gps || ant.data_hora || (ant as any).data_hora_servidor);
+      const tAtu = parseTimestampMs(p.capturado_em || p.data_hora_gps || p.data_hora || (p as any).data_hora_servidor);
+      const dtSec = !isNaN(tAnt) && !isNaN(tAtu) && tAtu > tAnt ? (tAtu - tAnt) / 1000 : 0;
+
+      if (dtSec > 0 && d > 50 && (d / dtSec) * 3.6 > 130) {
+        continue;
+      }
+      if (dtSec === 0 && d > 500) {
+        continue;
+      }
+      semSaltos.push(p);
+    }
+
+    return semSaltos;
   }
 
   /**
@@ -197,7 +217,34 @@ export class RouteMatchingService {
       filtrados.push(p);
     }
 
-    // Aplica suavização por mediana móvel para amortecer desvios para dentro dos lotes
+    // Preserva sempre a última coordenada válida da corrida para que a linha termine exatamente no marcador vermelho
+    const ultimoPontoValido = (() => {
+      for (let idx = pontos.length - 1; idx >= 0; idx--) {
+        const cand = pontos[idx];
+        if (!cand) continue;
+        const lat = Number(cand.latitude);
+        const lng = Number(cand.longitude);
+        if (isNaN(lat) || isNaN(lng) || (lat === 0 && lng === 0)) continue;
+        const acc = (cand as any).accuracy !== undefined ? Number((cand as any).accuracy) : Number(cand.precisao_gps);
+        if (!isNaN(acc) && acc > 35) continue;
+        return cand;
+      }
+      return null;
+    })();
+    if (ultimoPontoValido && filtrados.length > 0) {
+      const ultFiltrado = filtrados[filtrados.length - 1];
+      const dUlt = calcularDistanciaMetros(
+        Number(ultFiltrado.latitude),
+        Number(ultFiltrado.longitude),
+        Number(ultimoPontoValido.latitude),
+        Number(ultimoPontoValido.longitude)
+      );
+      if (dUlt >= 1.5 && dUlt <= 300) {
+        filtrados.push(ultimoPontoValido);
+      }
+    }
+
+    // Aplica suavização por mediana móvel para amortecer desvios para dentro dos lotes (preservando 1º e último ponto exatos)
     return suavizarMediana(filtrados);
   }
 
@@ -263,7 +310,7 @@ export class RouteMatchingService {
 
   /**
    * Constrói coordenadas densificadas e suavizadas para fallback quando o OSRM
-   * não retornar match viário direto, evitando retas secas cortando quarteirões.
+   * não retornar match viário direto, preservando início e fim exatos sem criar cantos artificiais.
    */
   private static construirTrilhaSuavizadaFallback(coords: [number, number][]): [number, number][] {
     const validas = coords.filter(
@@ -271,28 +318,16 @@ export class RouteMatchingService {
     );
     if (validas.length < 2) return validas;
 
-    const trilhaBase: [number, number][] = [];
-    for (let i = 0; i < validas.length - 1; i++) {
-      const p1 = validas[i];
-      const p2 = validas[i + 1];
-      const sub = interpolarCaminhoOrtogonal(p1, p2);
-      if (trilhaBase.length === 0) {
-        sub.forEach(c => trilhaBase.push(c));
-      } else {
-        for (let k = 1; k < sub.length; k++) {
-          trilhaBase.push(sub[k]);
-        }
-      }
-    }
-
     const suavizadas = SnapToRoadService.densificarESuavizar(
-      trilhaBase.map(c => ({ lat: c[0], lng: c[1] })),
+      validas.map(c => ({ lat: c[0], lng: c[1] })),
       16,
       5
     );
-    return suavizadas.length >= 2
-      ? suavizadas.map(p => [p.lat, p.lng] as [number, number])
-      : trilhaBase;
+    if (suavizadas.length < 2) return validas;
+    const resultado = suavizadas.map(p => [p.lat, p.lng] as [number, number]);
+    resultado[0] = validas[0];
+    resultado[resultado.length - 1] = validas[validas.length - 1];
+    return resultado;
   }
 
   /**

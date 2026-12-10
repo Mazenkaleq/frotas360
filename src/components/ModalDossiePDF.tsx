@@ -76,7 +76,29 @@ export const ModalDossiePDF: React.FC<ModalDossiePDFProps> = ({ dias, onFechar }
     totalKm = Number(totalKm.toFixed(2));
     totalLitros = Number(totalLitros.toFixed(2));
     totalCusto = Number(totalCusto.toFixed(2));
-    const mediaGlobalKml = totalLitros > 0 ? Number((totalKm / totalLitros).toFixed(1)) : 0;
+
+    // Fonte única de média global sem distorção de arredondamento:
+    // - Para 1 corrida, repete exatamente a média da folha individual (evita divergência entre página 1 e página 2)
+    // - Para múltiplas corridas, calcula média ponderada exata pela distância de cada corrida
+    let mediaGlobalKml = 0;
+    if (diasNormalizados.length === 1) {
+      mediaGlobalKml = Number(
+        Number(diasNormalizados[0].mediaKmLFinal ?? diasNormalizados[0].consumoMedioKml ?? 0).toFixed(1)
+      );
+    } else {
+      const litrosPonderados = diasNormalizados.reduce((acc, d) => {
+        const km = Number(d.distanciaKm || 0);
+        const media = Number(d.mediaKmLFinal ?? d.consumoMedioKml ?? 0);
+        if (km > 0 && media > 0) return acc + km / media;
+        return acc + Number(d.litrosFinais ?? d.litrosConsumidos ?? 0);
+      }, 0);
+      mediaGlobalKml =
+        litrosPonderados > 0 && totalKm > 0
+          ? Number((totalKm / litrosPonderados).toFixed(1))
+          : totalLitros > 0
+          ? Number((totalKm / totalLitros).toFixed(1))
+          : 0;
+    }
 
     return {
       totalKm,

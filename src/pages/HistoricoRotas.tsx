@@ -40,7 +40,7 @@ import { RouteMatchingService, RouteSegment, formatarNumeroSeguro, extrairDataSe
 import { SnapToRoadService } from '../services/snapToRoadService';
 import { formatarDistanciaDisplay, formatarDistanciaLegivel, obterPartesDistanciaLegivel } from '../utils/formatters';
 import { ModalDossiePDF } from '../components/ModalDossiePDF';
-import { calcularCombustivelECustoUnificado } from '../utils/telemetryCalculations';
+import { calcularResumoConsolidadoCorrida } from '../utils/telemetryCalculations';
 import { supabase, isSupabaseConfigured, buscarTodosPontosPaginadosSupabase } from '../services/supabaseClient';
 
 // ============================================================================
@@ -447,6 +447,8 @@ export interface DossieDadosDia {
     rpmMedio?: number | null;
     tensaoMin: number | null;
     tensaoMedia?: number | null;
+    nivelCombustivel?: number | null;
+    mafMedio?: number | null;
     superaquecimento: boolean;
   };
   historico: HistoricoPosicao[];
@@ -510,12 +512,18 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
       iconAnchor: [37, 12]
     });
 
-    const coordsHistoricoValidas: [number, number][] = (dia.historico || [])
-      .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)) && (Number(p.latitude) !== 0 || Number(p.longitude) !== 0))
+    const pontosHistoricoValidos = RouteMatchingService.extrairPontosValidosTrajeto(dia.historico || []);
+    const coordsHistoricoValidas: [number, number][] = pontosHistoricoValidos
       .map(p => [Number(p.latitude), Number(p.longitude)]);
+
+    const pontoInicioValido = coordsHistoricoValidas[0] || null;
+    const pontoFimValido = coordsHistoricoValidas.length >= 2
+      ? coordsHistoricoValidas[coordsHistoricoValidas.length - 1]
+      : null;
 
     const todasCoordsMapa: [number, number][] = [];
     const segmentosDossie = Array.isArray(dia.segmentosRota) ? dia.segmentosRota : [];
+    const segmentosLimpos: { tipo: string; coordenadas: [number, number][] }[] = [];
 
     if (segmentosDossie.length > 0) {
       segmentosDossie.forEach(seg => {
@@ -537,15 +545,38 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
           } catch {}
         }
 
+        segmentosLimpos.push({ tipo: seg.tipo, coordenadas: coordsSeg });
+      });
+    }
+
+    // Ancora a primeira e última extremidade da polilinha nas coordenadas válidas exatas de Início e Fim
+    if (segmentosLimpos.length > 0) {
+      if (pontoInicioValido) {
+        const prim = segmentosLimpos[0].coordenadas[0];
+        const gapIni = calcularDistanciaMetros(pontoInicioValido[0], pontoInicioValido[1], prim[0], prim[1]);
+        if (gapIni > 2 && gapIni <= 250) {
+          segmentosLimpos[0].coordenadas = [pontoInicioValido, ...segmentosLimpos[0].coordenadas];
+        }
+      }
+      if (pontoFimValido) {
+        const ultSeg = segmentosLimpos[segmentosLimpos.length - 1];
+        const ult = ultSeg.coordenadas[ultSeg.coordenadas.length - 1];
+        const gapFim = calcularDistanciaMetros(pontoFimValido[0], pontoFimValido[1], ult[0], ult[1]);
+        if (gapFim > 2 && gapFim <= 250) {
+          ultSeg.coordenadas = [...ultSeg.coordenadas, pontoFimValido];
+        }
+      }
+
+      segmentosLimpos.forEach(seg => {
         if (seg.tipo === 'rua') {
-          L.polyline(coordsSeg, {
+          L.polyline(seg.coordenadas, {
             color: '#38bdf8',
             weight: 7,
             opacity: 0.35,
             lineCap: 'round',
             lineJoin: 'round'
           }).addTo(map);
-          L.polyline(coordsSeg, {
+          L.polyline(seg.coordenadas, {
             color: '#0369a1',
             weight: 4.5,
             opacity: 0.95,
@@ -553,7 +584,7 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
             lineJoin: 'round'
           }).addTo(map);
         } else {
-          L.polyline(coordsSeg, {
+          L.polyline(seg.coordenadas, {
             color: '#f59e0b',
             weight: 4,
             opacity: 0.92,
@@ -563,7 +594,7 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
           }).addTo(map);
         }
 
-        coordsSeg.forEach(c => todasCoordsMapa.push(c));
+        seg.coordenadas.forEach(c => todasCoordsMapa.push(c));
       });
     }
 
@@ -573,7 +604,7 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
         : coordsHistoricoValidas;
 
       if (coordsBase.length >= 2) {
-        let coordsRender = coordsBase;
+        let coordsRender = [...coordsBase];
         if (!Array.isArray(dia.coordenadasTrajeto) || dia.coordenadasTrajeto.length < 2) {
           try {
             const suav = SnapToRoadService.densificarESuavizar(
@@ -585,6 +616,16 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
               coordsRender = suav.map(p => [p.lat, p.lng] as [number, number]);
             }
           } catch {}
+        }
+
+        if (pontoInicioValido) {
+          const gapIni = calcularDistanciaMetros(pontoInicioValido[0], pontoInicioValido[1], coordsRender[0][0], coordsRender[0][1]);
+          if (gapIni > 2 && gapIni <= 250) coordsRender = [pontoInicioValido, ...coordsRender];
+        }
+        if (pontoFimValido) {
+          const ult = coordsRender[coordsRender.length - 1];
+          const gapFim = calcularDistanciaMetros(pontoFimValido[0], pontoFimValido[1], ult[0], ult[1]);
+          if (gapFim > 2 && gapFim <= 250) coordsRender = [...coordsRender, pontoFimValido];
         }
 
         L.polyline(coordsRender, {
@@ -605,10 +646,9 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
       }
     }
 
-    const pontoInicioMarcador = coordsHistoricoValidas[0] || todasCoordsMapa[0] || null;
-    const pontoFimMarcador = coordsHistoricoValidas.length >= 2
-      ? coordsHistoricoValidas[coordsHistoricoValidas.length - 1]
-      : (todasCoordsMapa.length >= 2 ? todasCoordsMapa[todasCoordsMapa.length - 1] : null);
+    const pontoInicioMarcador = pontoInicioValido || todasCoordsMapa[0] || null;
+    const pontoFimMarcador = pontoFimValido
+      || (todasCoordsMapa.length >= 2 ? todasCoordsMapa[todasCoordsMapa.length - 1] : null);
 
     if (pontoInicioMarcador) {
       L.circleMarker(pontoInicioMarcador, {
@@ -853,6 +893,27 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
                   </div>
                 </div>
               </div>
+              {(dia.ecu.nivelCombustivel !== null && dia.ecu.nivelCombustivel !== undefined) ||
+              (dia.ecu.mafMedio !== null && dia.ecu.mafMedio !== undefined) ? (
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="border border-slate-300 rounded-lg p-2">
+                    <div className="text-[9px] uppercase text-slate-500 font-bold">Nível de Combustível (ECU)</div>
+                    <div className="text-sm font-black">
+                      {dia.ecu.nivelCombustivel !== null && dia.ecu.nivelCombustivel !== undefined
+                        ? `${Math.round(dia.ecu.nivelCombustivel)}%`
+                        : '—'}
+                    </div>
+                  </div>
+                  <div className="border border-slate-300 rounded-lg p-2">
+                    <div className="text-[9px] uppercase text-slate-500 font-bold">Fluxo de Ar MAF Médio</div>
+                    <div className="text-sm font-black">
+                      {dia.ecu.mafMedio !== null && dia.ecu.mafMedio !== undefined
+                        ? `${Number(dia.ecu.mafMedio).toFixed(1)} g/s`
+                        : '—'}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="border border-dashed border-slate-300 rounded-lg px-3 py-2 text-[11px] text-slate-600 italic">
@@ -1782,20 +1843,48 @@ const HistoricoRotas: React.FC = () => {
 
         const chavesSessoes = Array.from(sessoesMap.keys());
         const temMultiplasSessoes = chavesSessoes.length > 1;
+        let primeiroPontoValidoGlobal: [number, number] | null = null;
 
         chavesSessoes.forEach((sId, sIdx) => {
-          const pontosSessao = sessoesMap.get(sId)!;
+          const pontosSessaoRaw = sessoesMap.get(sId)!;
+          const pontosSessao = RouteMatchingService.extrairPontosValidosTrajeto(pontosSessaoRaw);
           if (pontosSessao.length === 0) return;
 
           const pInicio = pontosSessao[0];
           const pFim = pontosSessao[pontosSessao.length - 1];
-          const rotuloInicio = temMultiplasSessoes ? `INÍCIO ${sIdx + 1}` : 'INÍCIO';
-          const rotuloFim = temMultiplasSessoes ? `FINALIZADO ${sIdx + 1}` : 'FINALIZADO';
+          const coordIni: [number, number] = [Number(pInicio.latitude), Number(pInicio.longitude)];
+          const coordFim: [number, number] = [Number(pFim.latitude), Number(pFim.longitude)];
 
-          // Marcador de Início da Corrida (Bolinha minimalista verde)
-          const horaIniLocal = formatarDataHoraLocal(pInicio.data_hora_gps || pInicio.data_hora);
+          if (!primeiroPontoValidoGlobal) {
+            primeiroPontoValidoGlobal = coordIni;
+          }
 
-          const mInicio = L.circleMarker([Number(pInicio.latitude), Number(pInicio.longitude)], {
+          // Garante ligação visual limpa caso o snap OSRM tenha deslocado a ponta em até 250m do ponto válido de início/fim
+          const segsDaSessao = segmentosProcessados.filter(seg =>
+            (seg.sessaoId ? String(seg.sessaoId) : 'sem_sessao') === sId || (!temMultiplasSessoes && segmentosProcessados.length > 0)
+          );
+          if (segsDaSessao.length > 0) {
+            const primSeg = segsDaSessao[0].coordenadas;
+            const ultSeg = segsDaSessao[segsDaSessao.length - 1].coordenadas;
+            if (primSeg && primSeg.length > 0) {
+              const gapIni = calcularDistanciaMetros(coordIni[0], coordIni[1], primSeg[0][0], primSeg[0][1]);
+              if (gapIni > 2 && gapIni <= 250) {
+                L.polyline([coordIni, primSeg[0]], { color: '#0284c7', weight: 4.5, opacity: 0.9, lineCap: 'round' }).addTo(routeLayerGroup);
+              }
+            }
+            if (pontosSessao.length > 1 && ultSeg && ultSeg.length > 0) {
+              const pontaFim = ultSeg[ultSeg.length - 1];
+              const gapFim = calcularDistanciaMetros(coordFim[0], coordFim[1], pontaFim[0], pontaFim[1]);
+              if (gapFim > 2 && gapFim <= 250) {
+                L.polyline([pontaFim, coordFim], { color: '#0284c7', weight: 4.5, opacity: 0.9, lineCap: 'round' }).addTo(routeLayerGroup);
+              }
+            }
+          }
+
+          // Marcador de Início da Corrida (Bolinha minimalista verde exatamente na 1ª coordenada válida)
+          const horaIniLocal = formatarDataHoraLocal(pInicio.capturado_em || pInicio.data_hora_gps || pInicio.data_hora);
+
+          const mInicio = L.circleMarker(coordIni, {
             radius: 6,
             color: '#FFFFFF',
             fillColor: '#10B981',
@@ -1806,16 +1895,17 @@ const HistoricoRotas: React.FC = () => {
             <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
               <strong style="color: #059669; font-size: 13px;">🟢 Início da Corrida ${temMultiplasSessoes ? `(${sIdx + 1})` : ''}</strong><br/>
               <b>Data/Hora:</b> ${horaIniLocal.dataFormatada} ${horaIniLocal.horaFormatada}<br/>
-              <b>Velocidade:</b> ${pInicio.velocidade || 0} km/h
+              <b>Velocidade:</b> ${Math.round(Number(pInicio.velocidade || 0))} km/h
             </div>
           `);
           mInicio.addTo(routeLayerGroup);
+          todasCoordenadas.push(coordIni);
 
-          // Marcador de Finalizado da Corrida (Bolinha minimalista vermelha)
+          // Marcador de Finalizado da Corrida (Bolinha minimalista vermelha exatamente na última coordenada válida)
           if (pontosSessao.length > 1) {
-            const horaFimLocal = formatarDataHoraLocal(pFim.data_hora_gps || pFim.data_hora);
+            const horaFimLocal = formatarDataHoraLocal(pFim.capturado_em || pFim.data_hora_gps || pFim.data_hora);
 
-            const mFim = L.circleMarker([Number(pFim.latitude), Number(pFim.longitude)], {
+            const mFim = L.circleMarker(coordFim, {
               radius: 6,
               color: '#FFFFFF',
               fillColor: '#EF4444',
@@ -1826,17 +1916,20 @@ const HistoricoRotas: React.FC = () => {
               <div style="font-family: sans-serif; font-size: 12px; color: #0f172a; padding: 2px;">
                 <strong style="color: #dc2626; font-size: 13px;">🔴 Fim da Corrida ${temMultiplasSessoes ? `(${sIdx + 1})` : ''}</strong><br/>
                 <b>Data/Hora:</b> ${horaFimLocal.dataFormatada} ${horaFimLocal.horaFormatada}<br/>
-                <b>Velocidade:</b> ${pFim.velocidade || 0} km/h
+                <b>Velocidade:</b> ${Math.round(Number(pFim.velocidade || 0))} km/h
               </div>
             `);
             mFim.addTo(routeLayerGroup);
+            todasCoordenadas.push(coordFim);
           }
         });
 
         // 3. Marcador interativo do Veículo em Reprodução
-        const pontoPartidaCoord: [number, number] = primeiroPonto 
-          ? [primeiroPonto[0], primeiroPonto[1]] 
-          : [Number(historico[0].latitude), Number(historico[0].longitude)];
+        const pontoPartidaCoord: [number, number] = primeiroPontoValidoGlobal
+          ? primeiroPontoValidoGlobal
+          : primeiroPonto
+            ? [primeiroPonto[0], primeiroPonto[1]]
+            : [Number(historico[0].latitude), Number(historico[0].longitude)];
 
         const iconAtual = L.divIcon({
           className: 'marker-posicao-atual',
@@ -1883,9 +1976,8 @@ const HistoricoRotas: React.FC = () => {
         if (cancelado) return;
         routeLayerGroup.clearLayers();
 
-        // Desenha a polilinha das coordenadas brutas com suavização Catmull-Rom para eliminar cantos cortados
-        const coordsBrutas: [number, number][] = (historico || [])
-          .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)) && (Number(p.latitude) !== 0 || Number(p.longitude) !== 0))
+        // Desenha a polilinha das coordenadas válidas filtradas (sem saltos espúrios) com suavização Catmull-Rom
+        const coordsBrutas: [number, number][] = RouteMatchingService.extrairPontosValidosTrajeto(historico || [])
           .map(p => [Number(p.latitude), Number(p.longitude)]);
 
         if (coordsBrutas.length > 0) {
@@ -1969,156 +2061,35 @@ const HistoricoRotas: React.FC = () => {
     }
   }, [historico, raioParadaMetros, tempoMinParadaMs, velParadoCorte]);
 
-  // Cálculo síncrono e direto de métricas e combustível protegido contra TDZ
+  // Cálculo síncrono unificado (FONTE ÚNICA compartilhada com o Dossiê PDF)
   const resumoCorrida = useMemo(() => {
-    // 0. Obtenção dinâmica de consumo e preço de combustível por tipo de veículo (BUILD-141)
-    const { consumoKml: mediaPadrao, precoLitro } = RouteMatchingService.obterParametrosCombustivel(veiculoAtual);
-
-    if (!Array.isArray(historico) || historico.length === 0) {
-      return {
-        distanciaKm: 0,
-        velocidadeMaxima: 0,
-        duracaoTurno: '0 min',
-        tempoTransitoMin: 0,
-        tempoParadoMin: 0,
-        tempoSemSinalMin: 0,
-        litrosGastos: 0,
-        custoGasto: 0,
-        mediaKmL: mediaPadrao,
-        precoLitro: precoLitro,
-        tipoApuracao: 'ESTIMATIVA TEÓRICA (GPS)'
-      };
-    }
-
-    // 1. Distância total acumulada direta com filtro anti-zigue-zague e validação por odômetro
-    let distMetros = 0;
-    let vMax = 0;
-    const odometrosValidos: number[] = [];
-
-    for (let i = 0; i < historico.length; i++) {
-      const odo = Number(historico[i]?.odometro);
-      if (!isNaN(odo) && odo > 0) {
-        odometrosValidos.push(odo);
-      }
-      const vel = Number(historico[i]?.velocidade) || 0;
-      if (vel > vMax && vel <= 190) vMax = vel;
-    }
-
-    for (let i = 0; i < historico.length - 1; i++) {
-      const p1 = historico[i];
-      const p2 = historico[i + 1];
-
-      // Se mudou de sessão, não contabiliza distância de salto
-      if (p1?.sessao_id && p2?.sessao_id && String(p1.sessao_id) !== String(p2.sessao_id)) {
-        continue;
-      }
-
-      const lat1 = Number(p1?.latitude);
-      const lng1 = Number(p1?.longitude);
-      const lat2 = Number(p2?.latitude);
-      const lng2 = Number(p2?.longitude);
-
-      if (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2)) {
-        const d = calcularDistanciaMetros(lat1, lng1, lat2, lng2);
-        const t1 = parseTs(p1?.data_hora_gps || p1?.data_hora || (p1 as any)?.data_hora_servidor);
-        const t2 = parseTs(p2?.data_hora_gps || p2?.data_hora || (p2 as any)?.data_hora_servidor);
-
-        // Filtro anti-zigue-zague:
-        // 1. Ignora oscilações estacionárias (< 3m) quando parado
-        if (d < 3.0 && (Number(p1?.velocidade) || 0) < 2.0 && (Number(p2?.velocidade) || 0) < 2.0) {
-          continue;
-        }
-
-        // 2. Descarta saltos irreais de teletransporte (> 180 km/h = 50 m/s) em intervalos conhecidos
-        // e estima velocidade do trecho quando pontos históricos vierem com velocidade == 0
-        if (!isNaN(t1) && !isNaN(t2) && t2 > t1) {
-          const dtSec = (t2 - t1) / 1000;
-          if (dtSec > 0 && dtSec <= 180 && (d / dtSec) > 50) {
-            continue;
-          }
-          const velTrechoEst = RouteMatchingService.estimarVelocidadeTrechoKmh(
-            Math.max(Number(p1?.velocidade) || 0, Number(p2?.velocidade) || 0),
-            d,
-            dtSec
-          );
-          if (velTrechoEst > vMax && velTrechoEst <= 190) {
-            vMax = velTrechoEst;
-          }
-        }
-
-        distMetros += d;
-      }
-    }
-
-    let distKm = Number((distMetros / 1000).toFixed(2));
-
-    // Se houver leituras consistentes de odômetro (> 0) na sessão
-    if (odometrosValidos.length >= 2) {
-      const odoMin = Math.min(...odometrosValidos);
-      const odoMax = Math.max(...odometrosValidos);
-      const variacaoOdoKm = Number((odoMax - odoMin).toFixed(2));
-
-      // Se a variação de odômetro for coerente (> 0.1 km) e o Haversine estiver inflado por reenvio de lote
-      if (variacaoOdoKm > 0.1 && (distKm > variacaoOdoKm * 1.45 || distKm < variacaoOdoKm * 0.55)) {
-        distKm = variacaoOdoKm;
-      }
-    }
-
-    // Duração do Turno
-    let duracaoTurno = '1 min';
-    let tempoTotalMin = Math.max(1, Math.round(historico.length * 0.2));
-    if (historico.length > 1) {
-      const primeiro = historico[0];
-      const ultimo = historico[historico.length - 1];
-      const t1 = parseTs(primeiro?.data_hora_gps || primeiro?.data_hora || (primeiro as any)?.data_hora_servidor);
-      const t2 = parseTs(ultimo?.data_hora_gps || ultimo?.data_hora || (ultimo as any)?.data_hora_servidor);
-
-      if (!isNaN(t1) && !isNaN(t2) && t2 >= t1) {
-        const diffMs = t2 - t1;
-        const diffMin = Math.round(diffMs / 60000);
-        tempoTotalMin = Math.max(1, diffMin);
-        const horas = Math.floor(diffMin / 60);
-        const mins = diffMin % 60;
-        duracaoTurno = horas > 0 ? `${horas}h ${mins}min` : `${Math.max(1, mins)} min`;
-      }
-    }
-
-    // 2. Extração e Consolidação Unificada de Telemetria de Combustível (ECU OBD2 vs Estimativa Parametrizada)
-    const {
-      litrosConsumidos: litrosCalculados,
-      custoTotal: custoCalculado,
-      consumoMedioKml: mediaCalculada,
-      tipoApuracao
-    } = calcularCombustivelECustoUnificado(historico, veiculoAtual, sessoes, sessaoSelecionadaId);
-
-    // Fallback garantido com consumo médio parametrizado do veículo (km/L) quando o lote vier sem MAF/consumo direto da ECU
-    const mediaFinal = mediaCalculada > 0 ? mediaCalculada : (mediaPadrao > 0 ? mediaPadrao : 11.5);
-    const litrosTotal = litrosCalculados > 0
-      ? litrosCalculados
-      : (distKm > 0 && mediaFinal > 0 ? Number((distKm / mediaFinal).toFixed(2)) : 0);
-    const custoTotal = litrosTotal > 0
-      ? (custoCalculado > 0 ? custoCalculado : Number((litrosTotal * precoLitro).toFixed(2)))
-      : 0;
-
-    // Soma precisa do tempo total parado de acordo com as paradas detectadas (BUILD-141)
+    const sessoesRecorte = (sessaoSelecionadaId && sessaoSelecionadaId !== 'todas')
+      ? (sessaoSel ? [sessaoSel] : [])
+      : sessoes;
     const tempoParadoTotalMin = paradasBase.reduce((acc, p) => acc + (p.duracaoMin || 0), 0);
-    // Tempo em trânsito é a diferença direta entre o tempo total da sessão e o tempo parado
-    const tempoTransitoCalculadoMin = Math.max(0, Math.round(tempoTotalMin - tempoParadoTotalMin));
+
+    const consolidado = calcularResumoConsolidadoCorrida({
+      pontos: Array.isArray(historico) ? historico : [],
+      veiculo: veiculoAtual,
+      sessoes: sessoesRecorte,
+      sessaoSelecionadaId,
+      tempoParadoParadasMin: tempoParadoTotalMin
+    });
 
     return {
-      distanciaKm: distKm,
-      velocidadeMaxima: Math.round(vMax),
-      duracaoTurno,
-      tempoTransitoMin: tempoTransitoCalculadoMin,
-      tempoParadoMin: Math.round(tempoParadoTotalMin),
-      tempoSemSinalMin: 0,
-      litrosGastos: litrosTotal,
-      custoGasto: custoTotal,
-      mediaKmL: mediaFinal,
-      precoLitro: precoLitro,
-      tipoApuracao: tipoApuracao
+      distanciaKm: consolidado.distanciaKm,
+      velocidadeMaxima: consolidado.velocidadeMaximaKmH,
+      duracaoTurno: consolidado.duracaoTurnoTexto,
+      tempoTransitoMin: consolidado.tempoTransitoMin,
+      tempoParadoMin: consolidado.tempoParadoMin,
+      tempoSemSinalMin: consolidado.tempoSemSinalMin,
+      litrosGastos: consolidado.litrosConsumidos,
+      custoGasto: consolidado.custoTotal,
+      mediaKmL: consolidado.consumoMedioKml,
+      precoLitro: consolidado.precoLitro,
+      tipoApuracao: consolidado.tipoApuracao
     };
-  }, [historico, veiculoAtual, paradasBase, sessaoSelecionadaId, sessoes]);
+  }, [historico, veiculoAtual, paradasBase, sessaoSelecionadaId, sessoes, sessaoSel]);
 
   const {
     distanciaKm,
@@ -2256,7 +2227,7 @@ const HistoricoRotas: React.FC = () => {
             1000
           );
 
-          if (posicoesSessao && posicoesSessao.length > 0) {
+          if (posicoesSessao && posicoesSessao.length > baseHistoricoParaDossie.length) {
             baseHistoricoParaDossie = posicoesSessao
               .map((p: any): HistoricoPosicao => ({
                 id: p.id,
@@ -2371,20 +2342,21 @@ const HistoricoRotas: React.FC = () => {
         const ptsDia = itemTrecho.pontos;
         const sessDia = itemTrecho.sessoes;
 
-        // Ordena pontos da corrida cronologicamente
-        ptsDia.sort((a, b) => parseTs(a.data_hora_gps || a.data_hora) - parseTs(b.data_hora_gps || b.data_hora));
+        // Ordena pontos da corrida cronologicamente e extrai pontos válidos (mesma base dos marcadores Início/Fim)
+        ptsDia.sort((a, b) => parseTs(a.capturado_em || a.data_hora_gps || a.data_hora) - parseTs(b.capturado_em || b.data_hora_gps || b.data_hora));
+        const ptsValidosDia = RouteMatchingService.extrairPontosValidosTrajeto(ptsDia);
 
         // Paradas do dia utilizando parametrização do tenant
         const paradasDia = detectarParadas(ptsDia, raioParadaMetros, tempoMinParadaMs, velParadoCorte);
         const paradoMinAuditado = paradasDia.reduce((acc, p) => acc + (p.duracaoMin || 0), 0);
 
-        // Geocodificação reversa de origem e destino (executada estritamente sob demanda no Dossiê)
+        // Geocodificação reversa de origem e destino baseada exatamente na 1ª e última coordenada válida
         let origemStr = sessDia[0]?.origem_nome || 'Localização de saída';
         let destinoStr = sessDia[0]?.destino_nome || 'Localização de chegada';
 
-        if (ptsDia.length > 0) {
-          const la = Number(ptsDia[0].latitude);
-          const lo = Number(ptsDia[0].longitude);
+        if (ptsValidosDia.length > 0) {
+          const la = Number(ptsValidosDia[0].latitude);
+          const lo = Number(ptsValidosDia[0].longitude);
           const c = enderecos[chaveCoord(la, lo)];
           if (c) {
             origemStr = c;
@@ -2398,9 +2370,9 @@ const HistoricoRotas: React.FC = () => {
           }
         }
 
-        if (ptsDia.length > 1) {
-          const la = Number(ptsDia[ptsDia.length - 1].latitude);
-          const lo = Number(ptsDia[ptsDia.length - 1].longitude);
+        if (ptsValidosDia.length > 1) {
+          const la = Number(ptsValidosDia[ptsValidosDia.length - 1].latitude);
+          const lo = Number(ptsValidosDia[ptsValidosDia.length - 1].longitude);
           const c = enderecos[chaveCoord(la, lo)];
           if (c) {
             destinoStr = c;
@@ -2417,8 +2389,7 @@ const HistoricoRotas: React.FC = () => {
         // Processamento da geometria do trajeto na malha viária/suavização (mesmo pipeline do painel)
         let segmentosRotaDia: RouteSegment[] = [];
         let coordenadasTrajetoDia: [number, number][] = [];
-        const coordsBrutasDia: [number, number][] = ptsDia
-          .filter(p => p && !isNaN(Number(p.latitude)) && !isNaN(Number(p.longitude)) && (Number(p.latitude) !== 0 || Number(p.longitude) !== 0))
+        const coordsBrutasDia: [number, number][] = ptsValidosDia
           .map(p => [Number(p.latitude), Number(p.longitude)]);
 
         if (ptsDia.length >= 2) {
@@ -2476,151 +2447,47 @@ const HistoricoRotas: React.FC = () => {
           coordenadasTrajetoDia = coordsBrutasDia;
         }
 
-        // Métricas auditadas do dia alinhadas rigorosamente ao cálculo do painel (resumoCorrida)
-        const metricasDia = RouteMatchingService.calcularMetricasAuditoria(ptsDia, veiculoAtual);
+        // FONTE ÚNICA DE MÉTRICAS: exatamente o mesmo motor usado na tela de Histórico de Trajetos
+        const resumoDia = calcularResumoConsolidadoCorrida({
+          pontos: ptsDia,
+          veiculo: veiculoAtual,
+          sessoes: sessDia,
+          sessaoSelecionadaId: itemTrecho.idTrecho,
+          tempoParadoParadasMin: paradoMinAuditado
+        });
 
-        // Cálculo direto de distância e velocidade máxima no trecho (espelhando resumoCorrida)
-        let distMetrosPainelDia = 0;
-        let vMaxDiretaDia = 0;
-        const odometrosDiaValidos: number[] = [];
+        const distKm = resumoDia.distanciaKm;
+        const consumoKmlDia = resumoDia.consumoMedioKml;
+        const precoLitroDia = resumoDia.precoLitro;
+        const litrosDia = resumoDia.litrosConsumidos;
+        const custoDia = resumoDia.custoTotal;
+        const tipoApuracaoDia = resumoDia.tipoApuracao;
+        const paradoMin = resumoDia.tempoParadoMin;
+        const transitoMin = resumoDia.tempoTransitoMin;
+        const vMax = resumoDia.velocidadeMaximaKmH;
 
-        for (let i = 0; i < ptsDia.length; i++) {
-          const odo = Number(ptsDia[i]?.odometro);
-          if (!isNaN(odo) && odo > 0) odometrosDiaValidos.push(odo);
-          const vel = Number(ptsDia[i]?.velocidade) || 0;
-          if (vel > vMaxDiretaDia && vel <= 190) vMaxDiretaDia = vel;
-        }
-
-        for (let i = 0; i < ptsDia.length - 1; i++) {
-          const p1 = ptsDia[i];
-          const p2 = ptsDia[i + 1];
-          if (p1?.sessao_id && p2?.sessao_id && String(p1.sessao_id) !== String(p2.sessao_id)) {
-            continue;
-          }
-          const lat1 = Number(p1?.latitude);
-          const lng1 = Number(p1?.longitude);
-          const lat2 = Number(p2?.latitude);
-          const lng2 = Number(p2?.longitude);
-          if (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2)) {
-            const d = calcularDistanciaMetros(lat1, lng1, lat2, lng2);
-            const t1 = parseTs(p1?.data_hora_gps || p1?.data_hora || (p1 as any)?.data_hora_servidor);
-            const t2 = parseTs(p2?.data_hora_gps || p2?.data_hora || (p2 as any)?.data_hora_servidor);
-
-            if (d < 3.0 && (Number(p1?.velocidade) || 0) < 2.0 && (Number(p2?.velocidade) || 0) < 2.0) {
-              continue;
-            }
-            if (!isNaN(t1) && !isNaN(t2) && t2 > t1) {
-              const dtSec = (t2 - t1) / 1000;
-              if (dtSec > 0 && dtSec <= 180 && (d / dtSec) > 50) {
-                continue;
-              }
-              const velTrechoEst = RouteMatchingService.estimarVelocidadeTrechoKmh(
-                Math.max(Number(p1?.velocidade) || 0, Number(p2?.velocidade) || 0),
-                d,
-                dtSec
-              );
-              if (velTrechoEst > vMaxDiretaDia && velTrechoEst <= 190) {
-                vMaxDiretaDia = velTrechoEst;
-              }
-            }
-            distMetrosPainelDia += d;
-          }
-        }
-
-        let distPainelDiaKm = Number((distMetrosPainelDia / 1000).toFixed(2));
-        if (odometrosDiaValidos.length >= 2) {
-          const odoMin = Math.min(...odometrosDiaValidos);
-          const odoMax = Math.max(...odometrosDiaValidos);
-          const variacaoOdoKm = Number((odoMax - odoMin).toFixed(2));
-          if (variacaoOdoKm > 0.1 && (distPainelDiaKm > variacaoOdoKm * 1.45 || distPainelDiaKm < variacaoOdoKm * 0.55)) {
-            distPainelDiaKm = variacaoOdoKm;
-          }
-        }
-
-        const distSessoesKm = Number(sessDia.reduce((acc, s) => {
-          const kmDireto = Number(s.distancia_km || (s as any).distanciaKm || (s as any).distancia_total_km || 0);
-          if (kmDireto > 0) return acc + kmDireto;
-          const distMetrosSessao = Number((s as any).distancia_final_m || (s as any).distancia_gps_m || (s as any).distancia_obd_m || 0);
-          if (distMetrosSessao > 0) return acc + (distMetrosSessao / 1000);
-          const kmIni = Number((s as any).km_inicial || 0);
-          const kmFim = Number((s as any).km_final || 0);
-          if (kmFim > kmIni && kmIni > 0) return acc + (kmFim - kmIni);
-          return acc;
-        }, 0).toFixed(2));
-
-        // Consolidação de Litros e Custo rigorosamente idêntica aos cards da tela para ESTE trecho/corrida
-        const metricasCombustivelDia = calcularCombustivelECustoUnificado(
-          ptsDia,
-          veiculoAtual,
-          sessDia,
-          itemTrecho.idTrecho
-        );
-
-        let distKm = distPainelDiaKm > 0
-          ? distPainelDiaKm
-          : (metricasDia.distanciaKm > 0
-            ? metricasDia.distanciaKm
-            : (metricasCombustivelDia.distanciaKm > 0
-              ? metricasCombustivelDia.distanciaKm
-              : distSessoesKm));
-
-        if (distKm <= 0 && totalCorridasTrechos === 1 && resumoCorrida.distanciaKm > 0) {
-          distKm = resumoCorrida.distanciaKm;
-        }
-        distKm = Number(distKm.toFixed(2));
-
-        const consumoKmlDia = metricasCombustivelDia.consumoMedioKml > 0
-          ? metricasCombustivelDia.consumoMedioKml
-          : (resumoCorrida.mediaKmL > 0 ? resumoCorrida.mediaKmL : 11.5);
-        const precoLitroDia = metricasCombustivelDia.precoLitro > 0 ? metricasCombustivelDia.precoLitro : precoLitro;
-        const litrosDia = metricasCombustivelDia.litrosConsumidos > 0
-          ? metricasCombustivelDia.litrosConsumidos
-          : (distKm > 0 && consumoKmlDia > 0 ? Number((distKm / consumoKmlDia).toFixed(2)) : 0);
-        const custoDia = litrosDia > 0
-          ? (metricasCombustivelDia.custoTotal > 0 ? metricasCombustivelDia.custoTotal : Number((litrosDia * precoLitroDia).toFixed(2)))
-          : 0;
-        const tipoApuracaoDia = metricasCombustivelDia.tipoApuracao;
-
-        const tPrim = ptsDia.length ? parseTs(ptsDia[0].data_hora_gps || ptsDia[0].data_hora) : NaN;
-        const tUlt = ptsDia.length ? parseTs(ptsDia[ptsDia.length - 1].data_hora_gps || ptsDia[ptsDia.length - 1].data_hora) : NaN;
+        const tPrim = ptsValidosDia.length
+          ? parseTs(ptsValidosDia[0].capturado_em || ptsValidosDia[0].data_hora_gps || ptsValidosDia[0].data_hora)
+          : (ptsDia.length ? parseTs(ptsDia[0].capturado_em || ptsDia[0].data_hora_gps || ptsDia[0].data_hora) : NaN);
+        const tUlt = ptsValidosDia.length
+          ? parseTs(ptsValidosDia[ptsValidosDia.length - 1].capturado_em || ptsValidosDia[ptsValidosDia.length - 1].data_hora_gps || ptsValidosDia[ptsValidosDia.length - 1].data_hora)
+          : (ptsDia.length ? parseTs(ptsDia[ptsDia.length - 1].capturado_em || ptsDia[ptsDia.length - 1].data_hora_gps || ptsDia[ptsDia.length - 1].data_hora) : NaN);
 
         const inicioMs = !isNaN(tPrim) ? tPrim : (sessDia[0] ? parseTs(sessDia[0].iniciado_em) : NaN);
         const fimMs = !isNaN(tUlt) ? tUlt : (sessDia[sessDia.length - 1]?.finalizado_em ? parseTs(sessDia[sessDia.length - 1].finalizado_em) : NaN);
 
-        let totalMin = 0;
-        if (!isNaN(inicioMs) && !isNaN(fimMs)) totalMin = Math.max(0, (fimMs - inicioMs) / 60000);
-        else totalMin = sessDia.reduce((acc, s) => acc + (Number(s.duracao_minutos) || 0), 0);
-
-        // O tempo parado reflete rigorosamente a soma das paradas auditadas (BUILD-141)
-        const paradoMin = ptsDia.length >= 2 
-          ? Math.round(paradoMinAuditado)
-          : sessDia.reduce((acc, s) => acc + (Number(s.tempo_parado_minutos) || 0), 0);
-        const transitoMin = ptsDia.length >= 2
-          ? Math.max(0, Math.round(totalMin - paradoMin))
-          : Math.max(0, Math.round(totalMin - paradoMin));
-
-        const vMaxFiltradaDia = ptsDia.length > 0 ? RouteMatchingService.calcularVelocidadeMaximaFiltrada(ptsDia) : 0;
-        const vMaxSessoesDia = sessDia.reduce((m, s) => Math.max(m, Number(s.velocidade_maxima) || 0), 0);
-        let vMax = Math.round(Math.max(vMaxFiltradaDia, vMaxDiretaDia, vMaxSessoesDia));
-        if (vMax <= 0 && totalCorridasTrechos === 1 && resumoCorrida.velocidadeMaxima > 0) {
-          vMax = Math.round(resumoCorrida.velocidadeMaxima);
-        }
-        if (vMax <= 0 && distKm > 0 && transitoMin > 0) {
-          vMax = Math.min(160, Math.max(1, Math.round(distKm / (transitoMin / 60))));
-        }
-
-        // Telemetria mecânica ECU estritamente calculada a partir do array de pontos da corrida
-        const positivos = (vals: any[]) => vals.map(Number).filter(v => isFinite(v) && v > 0);
-        const temps = positivos(ptsDia.map(p => p.temperatura_motor));
-        const rpms = positivos(ptsDia.map(p => p.rpm));
-        const tensoes = positivos(ptsDia.map(p => p.tensao_bateria));
-
-        const tempMax = temps.length ? Math.max(...temps) : (sessDia[0]?.temp_motor_max != null ? Number(sessDia[0].temp_motor_max) : null);
-        const rpmMax = rpms.length ? Math.max(...rpms) : (sessDia[0]?.rpm_maximo != null ? Number(sessDia[0].rpm_maximo) : null);
-        const rpmMedio = rpms.length ? Math.round(rpms.reduce((a, b) => a + b, 0) / rpms.length) : null;
-        const tensaoMin = tensoes.length ? Math.min(...tensoes) : (sessDia[0]?.tensao_bateria_min != null ? Number(sessDia[0].tensao_bateria_min) : null);
-        const tensaoMedia = tensoes.length ? Number((tensoes.reduce((a, b) => a + b, 0) / tensoes.length).toFixed(1)) : null;
-        const superaquecimento = (tempMax !== null && tempMax >= TEMP_CRITICA_C) || sessDia.some(s => Number(s.alerta_superaquecimento) === 1);
+        const {
+          disponivel: ecuDisponivel,
+          origemCelular: ecuOrigemCelular,
+          tempMax,
+          rpmMax,
+          rpmMedio,
+          tensaoMin,
+          tensaoMedia,
+          nivelCombustivel,
+          mafMedio,
+          superaquecimento
+        } = resumoDia.ecu;
 
         const sessRef = sessDia[0] 
           ? (String(sessDia[0].id).startsWith('trecho_') ? `Trecho #${idx + 1}` : `Sessão #${sessDia[0].id}`)
@@ -2667,12 +2534,12 @@ const HistoricoRotas: React.FC = () => {
           litrosConsumidos: litrosDia,
           custoTotalEstimado: custoDia,
           consumoMedioKml: consumoKmlDia,
-          precoCombustivelAtual: metricasCombustivelDia.precoLitro,
+          precoCombustivelAtual: precoLitroDia,
           litrosFinais: litrosDia,
           mediaKmLFinal: consumoKmlDia,
           tipoApuracao: tipoApuracaoDia,
           custoTotalCorrida: custoDia,
-          precoLitro: metricasCombustivelDia.precoLitro,
+          precoLitro: precoLitroDia,
           metricasConsolidadas: {
             distanciaKm: distKm,
             tempoTransitoMin: transitoMin,
@@ -2688,13 +2555,15 @@ const HistoricoRotas: React.FC = () => {
             alertaSuperaquecimento: superaquecimento
           },
           ecu: {
-            disponivel: tempMax !== null || rpmMax !== null || tensaoMin !== null,
-            origemCelular: (sessDia[0]?.veiculo_fonte || veiculoAtual?.fonte_dado) === 'celular',
+            disponivel: ecuDisponivel,
+            origemCelular: ecuOrigemCelular,
             tempMax,
             rpmMax,
             rpmMedio,
             tensaoMin,
             tensaoMedia,
+            nivelCombustivel,
+            mafMedio,
             superaquecimento
           },
           historico: ptsDia,

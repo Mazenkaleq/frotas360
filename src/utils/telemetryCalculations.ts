@@ -11,226 +11,352 @@ export interface MetricasCombustivelCusto {
   tipoApuracao: 'AUDITADO VIA ECU / OBD2' | 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)' | 'ESTIMATIVA TEÓRICA (GPS)';
 }
 
+export interface TelemetriaEcuConsolidada {
+  disponivel: boolean;
+  origemCelular: boolean;
+  tempMax: number | null;
+  rpmMax: number | null;
+  rpmMedio: number | null;
+  tensaoMin: number | null;
+  tensaoMedia: number | null;
+  nivelCombustivel: number | null;
+  mafMedio: number | null;
+  superaquecimento: boolean;
+}
+
+export interface ResumoConsolidadoCorrida {
+  distanciaKm: number;
+  velocidadeMaximaKmH: number;
+  duracaoTotalMin: number;
+  duracaoTurnoTexto: string;
+  tempoTransitoMin: number;
+  tempoParadoMin: number;
+  tempoSemSinalMin: number;
+  litrosConsumidos: number;
+  custoTotal: number;
+  consumoMedioKml: number;
+  precoLitro: number;
+  tipoApuracao: 'AUDITADO VIA ECU / OBD2' | 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)' | 'ESTIMATIVA TEÓRICA (GPS)';
+  ecu: TelemetriaEcuConsolidada;
+}
+
+const TEMP_CRITICA_ECU_C = 105;
+
+function parseTimestampSegura(raw?: any): number {
+  if (!raw) return NaN;
+  const s = String(raw).trim();
+  try {
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) {
+      return new Date(s.replace(' ', 'T') + 'Z').getTime();
+    }
+    const val = new Date(s).getTime();
+    return isNaN(val) ? NaN : val;
+  } catch {
+    return NaN;
+  }
+}
+
+function parseDadosExtras(raw: any): Record<string, any> | null {
+  if (!raw) return null;
+  if (typeof raw === 'object') return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function extrairDistanciaSessoesKm(sessoes: RelatorioSessao[]): number {
+  if (!Array.isArray(sessoes) || sessoes.length === 0) return 0;
+  const total = sessoes.reduce((acc, s) => {
+    const distFinalM = Number((s as any)?.distancia_final_m || 0);
+    if (distFinalM > 0) return acc + distFinalM / 1000;
+    const distObdM = Number((s as any)?.distancia_obd_m || 0);
+    if (distObdM > 0) return acc + distObdM / 1000;
+    const kmDireto = Number(s?.distancia_km || (s as any)?.distanciaKm || (s as any)?.distancia_total_km || 0);
+    if (kmDireto > 0) return acc + kmDireto;
+    const distGpsM = Number((s as any)?.distancia_gps_m || 0);
+    if (distGpsM > 0) return acc + distGpsM / 1000;
+    const kmIni = Number((s as any)?.km_inicial || 0);
+    const kmFim = Number((s as any)?.km_final || 0);
+    if (kmFim > kmIni && kmIni > 0) return acc + (kmFim - kmIni);
+    return acc;
+  }, 0);
+  return Number(total.toFixed(2));
+}
+
+/**
+ * Calcula a distância canônica (km) de um conjunto de pontos já ordenados,
+ * aplicando filtro anti-zigue-zague, anti-teletransporte (> 180 km/h), quebra por sessão
+ * e reconciliação por variação de odômetro por sessão (sem somar saltos entre corridas).
+ */
+export function calcularDistanciaCanonicaKm(
+  pontosOrdenados: HistoricoPosicao[],
+  sessoes: RelatorioSessao[] = []
+): { distanciaKm: number; velocidadeMaximaDireta: number } {
+  let distMetros = 0;
+  let vMax = 0;
+
+  // Agrupa leituras válidas de odômetro por sessão para evitar distorção entre corridas distintas
+  const odometrosPorSessao = new Map<string, { min: number; max: number; count: number }>();
+
+  for (let i = 0; i < pontosOrdenados.length; i++) {
+    const p = pontosOrdenados[i];
+    if (!p) continue;
+    const odo = Number(p.odometro || (p as any).odometro_km || 0);
+    if (!isNaN(odo) && odo > 0) {
+      const sKey = p.sessao_id ? String(p.sessao_id) : '__unica__';
+      const cur = odometrosPorSessao.get(sKey);
+      if (!cur) {
+        odometrosPorSessao.set(sKey, { min: odo, max: odo, count: 1 });
+      } else {
+        if (odo < cur.min) cur.min = odo;
+        if (odo > cur.max) cur.max = odo;
+        cur.count += 1;
+      }
+    }
+    const vel = Number(p.velocidade) || 0;
+    if (vel > vMax && vel <= 190) vMax = vel;
+  }
+
+  for (let i = 0; i < pontosOrdenados.length - 1; i++) {
+    const p1 = pontosOrdenados[i];
+    const p2 = pontosOrdenados[i + 1];
+    if (!p1 || !p2) continue;
+
+    // Nunca soma distância entre sessões distintas
+    if (p1.sessao_id && p2.sessao_id && String(p1.sessao_id) !== String(p2.sessao_id)) {
+      continue;
+    }
+
+    const lat1 = Number(p1.latitude);
+    const lng1 = Number(p1.longitude);
+    const lat2 = Number(p2.latitude);
+    const lng2 = Number(p2.longitude);
+    if (
+      isNaN(lat1) || isNaN(lng1) || isNaN(lat2) || isNaN(lng2) ||
+      (lat1 === 0 && lng1 === 0) || (lat2 === 0 && lng2 === 0)
+    ) {
+      continue;
+    }
+
+    const d = calcularDistanciaMetros(lat1, lng1, lat2, lng2);
+    const t1 = parseTimestampSegura(p1.capturado_em || p1.data_hora_gps || p1.data_hora || (p1 as any).data_hora_servidor);
+    const t2 = parseTimestampSegura(p2.capturado_em || p2.data_hora_gps || p2.data_hora || (p2 as any).data_hora_servidor);
+
+    // Ignora ruído estático (< 3m) com veículo parado
+    if (d < 3.0 && (Number(p1.velocidade) || 0) < 2.0 && (Number(p2.velocidade) || 0) < 2.0) {
+      continue;
+    }
+
+    if (!isNaN(t1) && !isNaN(t2) && t2 > t1) {
+      const dtSec = (t2 - t1) / 1000;
+      // Descarta saltos fisicamente impossíveis (> 180 km/h = 50 m/s) ou lacunas longas (> 180s com salto > 1500m)
+      if ((dtSec > 0 && dtSec <= 180 && d / dtSec > 50) || (dtSec > 180 && d > 1500)) {
+        continue;
+      }
+      const velTrechoEst = RouteMatchingService.estimarVelocidadeTrechoKmh(
+        Math.max(Number(p1.velocidade) || 0, Number(p2.velocidade) || 0),
+        d,
+        dtSec
+      );
+      if (velTrechoEst > vMax && velTrechoEst <= 190) {
+        vMax = velTrechoEst;
+      }
+    } else if (d > 800) {
+      continue;
+    }
+
+    distMetros += d;
+  }
+
+  let distKm = Number((distMetros / 1000).toFixed(2));
+
+  // Reconciliação com odômetro contínuo gravado pelo serviço nativo/ECU (evita divergência por pacotes descartados)
+  let variacaoOdoTotalKm = 0;
+  odometrosPorSessao.forEach((info) => {
+    if (info.count >= 2 && info.max > info.min) {
+      variacaoOdoTotalKm += info.max - info.min;
+    }
+  });
+  variacaoOdoTotalKm = Number(variacaoOdoTotalKm.toFixed(2));
+
+  if (variacaoOdoTotalKm > 0.05) {
+    if (distKm <= 0 || distKm > variacaoOdoTotalKm * 1.35 || distKm < variacaoOdoTotalKm * 0.65) {
+      distKm = variacaoOdoTotalKm;
+    }
+  }
+
+  if (distKm <= 0) {
+    distKm = extrairDistanciaSessoesKm(sessoes);
+  }
+
+  return {
+    distanciaKm: Number(distKm.toFixed(2)),
+    velocidadeMaximaDireta: Math.round(vMax)
+  };
+}
+
 /**
  * Padroniza os cálculos de combustível e custo operacional entre a tela de Histórico e o Dossiê PDF.
- * Garante fidelidade contábil e auditoria unificada.
+ * Recebe opcionalmente `distanciaKmCanonica` para garantir 100% de fidelidade contábil entre tela e PDF.
  */
 export function calcularCombustivelECustoUnificado(
   pontos: HistoricoPosicao[],
   veiculo: Partial<Veiculo> | null | undefined,
   sessoes: RelatorioSessao[] = [],
-  sessaoSelecionadaId: string | number = 'todas'
+  sessaoSelecionadaId: string | number = 'todas',
+  distanciaKmCanonica?: number
 ): MetricasCombustivelCusto {
   const { consumoKml: mediaPadrao, precoLitro } = RouteMatchingService.obterParametrosCombustivel(veiculo as any);
   const mediaBase = mediaPadrao > 0 ? mediaPadrao : 11.5;
 
-  // 1. Cálculo da distância percorrida
-  let distMetros = 0;
-  if (Array.isArray(pontos) && pontos.length > 1) {
-    for (let i = 0; i < pontos.length - 1; i++) {
-      const p1 = pontos[i];
-      const p2 = pontos[i + 1];
-      if (p1.sessao_id && p2.sessao_id && String(p1.sessao_id) !== String(p2.sessao_id)) {
-        continue;
-      }
-      const lat1 = Number(p1.latitude);
-      const lng1 = Number(p1.longitude);
-      const lat2 = Number(p2.latitude);
-      const lng2 = Number(p2.longitude);
-      if (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2)) {
-        distMetros += calcularDistanciaMetros(lat1, lng1, lat2, lng2);
-      }
-    }
-  }
+  const pontosOrdenados = RouteMatchingService.ordenarPontosCronologicamente(Array.isArray(pontos) ? pontos : []);
+  const distKm =
+    typeof distanciaKmCanonica === 'number' && !isNaN(distanciaKmCanonica) && distanciaKmCanonica >= 0
+      ? Number(distanciaKmCanonica.toFixed(2))
+      : calcularDistanciaCanonicaKm(pontosOrdenados, sessoes).distanciaKm;
 
-  let distKm = Number((distMetros / 1000).toFixed(2));
-
-  // Se não há pontos GPS suficientes mas há sessões cadastradas com km
-  if (distKm <= 0 && Array.isArray(sessoes) && sessoes.length > 0) {
-    distKm = sessoes.reduce((acc, s) => acc + (Number(s.distancia_km || (s as any).distanciaKm || (s as any).distancia_total_km) || 0), 0);
-    distKm = Number(distKm.toFixed(2));
-  }
-
-  // 2. Extração de telemetria ECU / OBD2 dos pontos ou das sessões
   let litrosConsumidos = 0;
   let mediaFinal = mediaBase;
   let tipoApuracao: 'AUDITADO VIA ECU / OBD2' | 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)' | 'ESTIMATIVA TEÓRICA (GPS)' = 'ESTIMATIVA TEÓRICA (GPS)';
 
-  const temTelemetriaEcuDireta = Array.isArray(pontos) && pontos.some(
-    p => (Number(p.rpm) || 0) > 0 || (Number(p.temperatura_motor) || 0) > 0
-  );
+  const temTelemetriaEcuDireta =
+    pontosOrdenados.some((p) => {
+      const ex = parseDadosExtras(p.dados_extras_json);
+      return (
+        (Number(p.rpm) || 0) > 0 ||
+        (Number(p.temperatura_motor) || 0) > 0 ||
+        (Number(p.tensao_bateria) || 0) > 0 ||
+        (Number(ex?.rpm) || 0) > 0 ||
+        (Number(ex?.temperatura_motor) || 0) > 0 ||
+        (Number(ex?.tensao_bateria) || 0) > 0 ||
+        (Number(ex?.maf) || 0) > 0 ||
+        ex?.origem_consumo === 'obd2_ecu'
+      );
+    }) ||
+    (Array.isArray(sessoes) &&
+      sessoes.some(
+        (s) =>
+          (Number(s?.rpm_maximo) || 0) > 0 ||
+          (Number(s?.temp_motor_max) || 0) > 0 ||
+          (Number(s?.tensao_bateria_min) || 0) > 0
+      ));
 
-  // MODO A: TODAS AS CORRIDAS SELECIONADAS (CONSOLIDAÇÃO)
-  if (sessaoSelecionadaId === 'todas') {
-    // 2.1 Mapeamento e soma de cada corrida/sessão
-    // Se temos sessões cadastradas (ou derivadas), calculamos corrida a corrida
-    if (Array.isArray(sessoes) && sessoes.length > 0) {
-      let somaLitros = 0;
-      let temPeloMenosUmAuditoria = false;
+  const consumoPlausivel = (km: number, litros: number): boolean => {
+    if (litros <= 0) return false;
+    if (km <= 0.05) return litros <= 2.0;
+    const kml = km / litros;
+    return kml >= 2.0 && kml <= 35.0;
+  };
 
-      sessoes.forEach(s => {
-        const sId = String(s.id);
-        // Pontos pertencentes a esta sessão
-        const ptsSessao = Array.isArray(pontos)
-          ? pontos.filter(p => p.sessao_id && String(p.sessao_id) === sId)
-          : [];
+  if (sessaoSelecionadaId === 'todas' && Array.isArray(sessoes) && sessoes.length > 1) {
+    let somaLitros = 0;
+    let usouEcuReal = false;
 
-        // Distância desta sessão em km
-        let dKmSessao = 0;
-        if (ptsSessao.length > 1) {
-          let dMetros = 0;
-          for (let i = 0; i < ptsSessao.length - 1; i++) {
-            const lat1 = Number(ptsSessao[i].latitude);
-            const lng1 = Number(ptsSessao[i].longitude);
-            const lat2 = Number(ptsSessao[i + 1].latitude);
-            const lng2 = Number(ptsSessao[i + 1].longitude);
-            if (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2)) {
-              dMetros += calcularDistanciaMetros(lat1, lng1, lat2, lng2);
-            }
-          }
-          dKmSessao = Number((dMetros / 1000).toFixed(2));
+    for (const s of sessoes) {
+      const sId = String(s.id);
+      const ptsSessao = pontosOrdenados.filter((p) => p.sessao_id && String(p.sessao_id) === sId);
+      const dKmSessao = calcularDistanciaCanonicaKm(ptsSessao, [s]).distanciaKm;
+
+      let ultimoExtrasSessao: Record<string, any> | null = null;
+      for (let j = ptsSessao.length - 1; j >= 0; j--) {
+        const ex = parseDadosExtras(ptsSessao[j].dados_extras_json);
+        if (ex && (Number(ex.litros_consumidos_sessao) > 0 || ex.origem_consumo === 'obd2_ecu' || Number(ex.rpm) > 0)) {
+          ultimoExtrasSessao = ex;
+          break;
         }
-        if (dKmSessao <= 0) {
-          dKmSessao = Number(
-            s.distancia_km ||
-            (s as any).distanciaKm ||
-            (s as any).distancia_total_km ||
-            ((s as any).distancia_final_m ? Number((s as any).distancia_final_m) / 1000 : 0) ||
-            0
-          );
-        }
+      }
 
-        // Verifica telemetria gravada nos extras desta sessão específica
-        let ultimoExtrasSessao: any = null;
-        for (let j = ptsSessao.length - 1; j >= 0; j--) {
-          const p = ptsSessao[j];
-          if (p.dados_extras_json) {
-            try {
-              const parsed = typeof p.dados_extras_json === 'string'
-                ? JSON.parse(p.dados_extras_json)
-                : p.dados_extras_json;
-              if (parsed && (Number(parsed.litros_consumidos_sessao) > 0 || parsed.origem_consumo === 'obd2_ecu' || Number(parsed.rpm) > 0)) {
-                ultimoExtrasSessao = parsed;
-                break;
-              }
-            } catch (e) {}
-          }
-        }
-
-        const litrosGravadosSessao = Number(
-          (s as any).combustivel_estimado_l ??
+      const litrosExtras = Number(ultimoExtrasSessao?.litros_consumidos_sessao || 0);
+      const litrosSessao = Number(
+        (s as any).combustivel_estimado_l ??
           (s as any).litrosConsumidos ??
           (s as any).consumoLitros ??
-          (s as any).litros_consumidos ?? 0
-        );
+          (s as any).litros_consumidos ??
+          0
+      );
 
-        if (ultimoExtrasSessao && Number(ultimoExtrasSessao.litros_consumidos_sessao) > 0) {
-          somaLitros += Number(ultimoExtrasSessao.litros_consumidos_sessao);
-          temPeloMenosUmAuditoria = true;
-        } else if (litrosGravadosSessao > 0) {
-          somaLitros += litrosGravadosSessao;
-          temPeloMenosUmAuditoria = true;
-        } else if (dKmSessao > 0 && mediaBase > 0) {
-          somaLitros += dKmSessao / mediaBase;
-        }
-      });
+      if (consumoPlausivel(dKmSessao, litrosExtras)) {
+        somaLitros += litrosExtras;
+        usouEcuReal = true;
+      } else if (consumoPlausivel(dKmSessao, litrosSessao)) {
+        somaLitros += litrosSessao;
+        usouEcuReal = true;
+      } else if (dKmSessao > 0 && mediaBase > 0) {
+        somaLitros += dKmSessao / mediaBase;
+      }
+    }
 
-      if (somaLitros > 0) {
-        litrosConsumidos = somaLitros;
-        if (temPeloMenosUmAuditoria || temTelemetriaEcuDireta) {
-          tipoApuracao = 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)';
-        }
-      } else {
-        litrosConsumidos = distKm > 0 && mediaBase > 0 ? (distKm / mediaBase) : 0;
-        if (temTelemetriaEcuDireta) {
-          tipoApuracao = 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)';
-        }
+    if (somaLitros > 0) {
+      litrosConsumidos = somaLitros;
+      mediaFinal =
+        usouEcuReal && distKm > 0 && consumoPlausivel(distKm, somaLitros)
+          ? Number((distKm / somaLitros).toFixed(1))
+          : mediaBase;
+      if (usouEcuReal || temTelemetriaEcuDireta) {
+        tipoApuracao = 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)';
       }
     } else {
-      // Sem sessões mapeadas: busca pontos com extras ou usa distância acumulada total
-      // Verifica se múltiplos pontos acumularam sessões distintas
-      const mapaSessoesPontos = new Map<string, number>();
-      if (Array.isArray(pontos)) {
-        pontos.forEach(p => {
-          if (p.sessao_id && p.dados_extras_json) {
-            try {
-              const parsed = typeof p.dados_extras_json === 'string'
-                ? JSON.parse(p.dados_extras_json)
-                : p.dados_extras_json;
-              if (parsed && Number(parsed.litros_consumidos_sessao) > 0) {
-                mapaSessoesPontos.set(String(p.sessao_id), Number(parsed.litros_consumidos_sessao));
-              }
-            } catch (e) {}
-          }
-        });
-      }
-
-      if (mapaSessoesPontos.size > 1) {
-        let somaPontosSessoes = 0;
-        mapaSessoesPontos.forEach(lit => { somaPontosSessoes += lit; });
-        litrosConsumidos = somaPontosSessoes;
+      litrosConsumidos = distKm > 0 && mediaBase > 0 ? distKm / mediaBase : 0;
+      mediaFinal = mediaBase;
+      if (temTelemetriaEcuDireta) {
         tipoApuracao = 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)';
-      } else {
-        litrosConsumidos = distKm > 0 && mediaBase > 0 ? (distKm / mediaBase) : 0;
-        if (temTelemetriaEcuDireta) {
-          tipoApuracao = 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)';
-        }
       }
     }
-  } 
-  // MODO B: CORRIDA ESPECÍFICA SELECIONADA
-  else {
-    // Procura no histórico da corrida selecionada o último ponto com extras
-    let ultimoExtrasValido: any = null;
-    if (Array.isArray(pontos)) {
-      for (let j = pontos.length - 1; j >= 0; j--) {
-        const p = pontos[j];
-        if (p.dados_extras_json) {
-          try {
-            const parsed = typeof p.dados_extras_json === 'string'
-              ? JSON.parse(p.dados_extras_json)
-              : p.dados_extras_json;
-            if (parsed && (Number(parsed.litros_consumidos_sessao) > 0 || parsed.origem_consumo === 'obd2_ecu' || Number(parsed.rpm) > 0)) {
-              ultimoExtrasValido = parsed;
-              break;
-            }
-          } catch (e) {}
-        }
+  } else {
+    let ultimoExtrasValido: Record<string, any> | null = null;
+    for (let j = pontosOrdenados.length - 1; j >= 0; j--) {
+      const ex = parseDadosExtras(pontosOrdenados[j].dados_extras_json);
+      if (ex && (Number(ex.litros_consumidos_sessao) > 0 || ex.origem_consumo === 'obd2_ecu' || Number(ex.rpm) > 0)) {
+        ultimoExtrasValido = ex;
+        break;
       }
     }
 
-    // Também verifica se a sessão correspondente possui o valor já consolidado
-    const sessaoCorrespondente = Array.isArray(sessoes)
-      ? sessoes.find(s => String(s.id) === String(sessaoSelecionadaId))
-      : null;
+    const sessaoAlvo =
+      Array.isArray(sessoes) && sessoes.length > 0
+        ? sessoes.find((s) => String(s.id) === String(sessaoSelecionadaId)) || sessoes[0]
+        : null;
 
+    const litrosExtras = Number(ultimoExtrasValido?.litros_consumidos_sessao || 0);
     const litrosNaSessao = Number(
-      (sessaoCorrespondente as any)?.litrosConsumidos ??
-      (sessaoCorrespondente as any)?.consumoLitros ??
-      (sessaoCorrespondente as any)?.litros_consumidos ?? 0
+      (sessaoAlvo as any)?.litrosConsumidos ??
+        (sessaoAlvo as any)?.consumoLitros ??
+        (sessaoAlvo as any)?.litros_consumidos ??
+        (sessaoAlvo as any)?.combustivel_estimado_l ??
+        0
     );
 
-    if (ultimoExtrasValido && Number(ultimoExtrasValido.litros_consumidos_sessao) > 0) {
-      litrosConsumidos = Number(ultimoExtrasValido.litros_consumidos_sessao);
-      mediaFinal = ultimoExtrasValido.media_real_sessao_kml ? Number(ultimoExtrasValido.media_real_sessao_kml) : mediaFinal;
+    if (consumoPlausivel(distKm, litrosExtras)) {
+      litrosConsumidos = litrosExtras;
+      const mediaExtras = Number(ultimoExtrasValido?.media_real_sessao_kml || 0);
+      mediaFinal =
+        mediaExtras >= 2.0 && mediaExtras <= 35.0
+          ? Number(mediaExtras.toFixed(1))
+          : distKm > 0
+          ? Number((distKm / litrosExtras).toFixed(1))
+          : mediaBase;
       tipoApuracao = 'AUDITADO VIA ECU / OBD2';
-    } else if (litrosNaSessao > 0) {
+    } else if (consumoPlausivel(distKm, litrosNaSessao)) {
       litrosConsumidos = litrosNaSessao;
-      mediaFinal = distKm > 0 ? Number((distKm / litrosConsumidos).toFixed(1)) : mediaBase;
+      mediaFinal = distKm > 0 ? Number((distKm / litrosNaSessao).toFixed(1)) : mediaBase;
       tipoApuracao = 'AUDITADO VIA ECU / OBD2';
     } else {
-      litrosConsumidos = distKm > 0 && mediaBase > 0 ? (distKm / mediaBase) : 0;
-      if (temTelemetriaEcuDireta || ultimoExtrasValido?.origem_consumo === 'obd2_ecu') {
-        tipoApuracao = 'AUDITADO VIA ECU / OBD2';
+      litrosConsumidos = distKm > 0 && mediaBase > 0 ? distKm / mediaBase : 0;
+      mediaFinal = mediaBase;
+      if (temTelemetriaEcuDireta) {
+        tipoApuracao = sessaoSelecionadaId === 'todas' ? 'AUDITADO VIA ECU / OBD2 (CONSOLIDADO)' : 'AUDITADO VIA ECU / OBD2';
       }
     }
   }
 
   litrosConsumidos = Number(Number(litrosConsumidos).toFixed(2));
-  if (litrosConsumidos > 0 && distKm > 0 && mediaFinal === mediaBase) {
-    mediaFinal = Number((distKm / litrosConsumidos).toFixed(1));
-  }
-
+  mediaFinal = Number(Number(mediaFinal > 0 ? mediaFinal : mediaBase).toFixed(1));
   const custoTotal = Number((litrosConsumidos * precoLitro).toFixed(2));
 
   return {
@@ -240,5 +366,201 @@ export function calcularCombustivelECustoUnificado(
     consumoMedioKml: mediaFinal,
     precoLitro,
     tipoApuracao
+  };
+}
+
+/**
+ * FONTE ÚNICA CANÔNICA DE MÉTRICAS DA CORRIDA / PERÍODO:
+ * Consumida igualmente pela tela Histórico de Trajetos, Folha Individual do PDF e Fechamento Consolidado do PDF.
+ */
+export function calcularResumoConsolidadoCorrida(params: {
+  pontos: HistoricoPosicao[];
+  veiculo?: Partial<Veiculo> | null;
+  sessoes?: RelatorioSessao[];
+  sessaoSelecionadaId?: string | number;
+  tempoParadoParadasMin?: number;
+}): ResumoConsolidadoCorrida {
+  const {
+    pontos,
+    veiculo,
+    sessoes = [],
+    sessaoSelecionadaId = 'todas',
+    tempoParadoParadasMin = 0
+  } = params;
+
+  const { consumoKml: mediaPadrao, precoLitro } = RouteMatchingService.obterParametrosCombustivel(veiculo as any);
+  const pontosOrdenados = RouteMatchingService.ordenarPontosCronologicamente(Array.isArray(pontos) ? pontos : []);
+
+  if (pontosOrdenados.length === 0 && sessoes.length === 0) {
+    return {
+      distanciaKm: 0,
+      velocidadeMaximaKmH: 0,
+      duracaoTotalMin: 0,
+      duracaoTurnoTexto: '0 min',
+      tempoTransitoMin: 0,
+      tempoParadoMin: 0,
+      tempoSemSinalMin: 0,
+      litrosConsumidos: 0,
+      custoTotal: 0,
+      consumoMedioKml: mediaPadrao > 0 ? mediaPadrao : 11.5,
+      precoLitro,
+      tipoApuracao: 'ESTIMATIVA TEÓRICA (GPS)',
+      ecu: {
+        disponivel: false,
+        origemCelular: veiculo?.fonte_dado === 'celular',
+        tempMax: null,
+        rpmMax: null,
+        rpmMedio: null,
+        tensaoMin: null,
+        tensaoMedia: null,
+        nivelCombustivel: null,
+        mafMedio: null,
+        superaquecimento: false
+      }
+    };
+  }
+
+  // 1. Distância canônica única
+  const { distanciaKm, velocidadeMaximaDireta } = calcularDistanciaCanonicaKm(pontosOrdenados, sessoes);
+
+  // 2. Tempos canônicos únicos (duração total, parado e trânsito)
+  let duracaoTotalMin = 0;
+  if (pontosOrdenados.length > 1) {
+    const tPrim = parseTimestampSegura(
+      pontosOrdenados[0].capturado_em || pontosOrdenados[0].data_hora_gps || pontosOrdenados[0].data_hora || (pontosOrdenados[0] as any).data_hora_servidor
+    );
+    const ult = pontosOrdenados[pontosOrdenados.length - 1];
+    const tUlt = parseTimestampSegura(
+      ult.capturado_em || ult.data_hora_gps || ult.data_hora || (ult as any).data_hora_servidor
+    );
+    if (!isNaN(tPrim) && !isNaN(tUlt) && tUlt >= tPrim) {
+      duracaoTotalMin = Math.max(1, Math.round((tUlt - tPrim) / 60000));
+    }
+  }
+  if (duracaoTotalMin <= 0 && sessoes.length > 0) {
+    duracaoTotalMin = Math.max(
+      1,
+      Math.round(
+        sessoes.reduce((acc, s) => {
+          const dm = Number(s.duracao_minutos || 0);
+          if (dm > 0) return acc + dm;
+          const ti = parseTimestampSegura(s.iniciado_em);
+          const tf = parseTimestampSegura(s.finalizado_em);
+          if (!isNaN(ti) && !isNaN(tf) && tf > ti) return acc + (tf - ti) / 60000;
+          return acc;
+        }, 0)
+      )
+    );
+  }
+  if (duracaoTotalMin <= 0 && pontosOrdenados.length > 0) {
+    duracaoTotalMin = 1;
+  }
+
+  const tempoParadoMin =
+    pontosOrdenados.length >= 2
+      ? Math.max(0, Math.round(tempoParadoParadasMin))
+      : Math.max(0, Math.round(sessoes.reduce((acc, s) => acc + (Number(s.tempo_parado_minutos) || 0), 0)));
+  const tempoTransitoMin = Math.max(0, duracaoTotalMin - tempoParadoMin);
+
+  const horasDur = Math.floor(duracaoTotalMin / 60);
+  const minsDur = duracaoTotalMin % 60;
+  const duracaoTurnoTexto = horasDur > 0 ? `${horasDur}h ${minsDur}min` : `${duracaoTotalMin} min`;
+
+  // 3. Velocidade máxima canônica única
+  const vMaxFiltrada = pontosOrdenados.length > 0 ? RouteMatchingService.calcularVelocidadeMaximaFiltrada(pontosOrdenados) : 0;
+  const vMaxSessoes = sessoes.reduce((m, s) => Math.max(m, Number(s.velocidade_maxima) || 0), 0);
+  let velocidadeMaximaKmH = Math.round(Math.max(vMaxFiltrada, velocidadeMaximaDireta, vMaxSessoes));
+  if (velocidadeMaximaKmH <= 0 && distanciaKm > 0 && tempoTransitoMin > 0) {
+    velocidadeMaximaKmH = Math.min(160, Math.max(1, Math.round(distanciaKm / (tempoTransitoMin / 60))));
+  }
+
+  // 4. Combustível, média e custo calculados estritamente sobre a distância canônica
+  const combustivel = calcularCombustivelECustoUnificado(
+    pontosOrdenados,
+    veiculo,
+    sessoes,
+    sessaoSelecionadaId,
+    distanciaKm
+  );
+
+  // 5. Telemetria ECU / OBD2 consolidada (colunas diretas + dados_extras_json + sessões)
+  const temps: number[] = [];
+  const rpms: number[] = [];
+  const tensoes: number[] = [];
+  const combustiveis: number[] = [];
+  const mafs: number[] = [];
+
+  for (const p of pontosOrdenados) {
+    const ex = parseDadosExtras(p.dados_extras_json);
+    const tVal = Number(p.temperatura_motor ?? ex?.temperatura_motor ?? 0);
+    if (isFinite(tVal) && tVal > 0 && tVal < 180) temps.push(tVal);
+
+    const rVal = Number(p.rpm ?? ex?.rpm ?? 0);
+    if (isFinite(rVal) && rVal > 0 && rVal < 12000) rpms.push(rVal);
+
+    const vVal = Number(p.tensao_bateria ?? ex?.tensao_bateria ?? 0);
+    if (isFinite(vVal) && vVal > 5 && vVal < 36) tensoes.push(vVal);
+
+    const cVal = Number((p as any).nivel_combustivel ?? ex?.nivel_combustivel ?? 0);
+    if (isFinite(cVal) && cVal > 0 && cVal <= 100) combustiveis.push(cVal);
+
+    const mVal = Number((p as any).maf ?? ex?.maf ?? ex?.maf_gs ?? 0);
+    if (isFinite(mVal) && mVal > 0 && mVal < 400) mafs.push(mVal);
+  }
+
+  const sessTempMax = sessoes.reduce<number | null>((acc, s) => {
+    const val = Number(s?.temp_motor_max);
+    if (isFinite(val) && val > 0) return acc === null ? val : Math.max(acc, val);
+    return acc;
+  }, null);
+  const sessRpmMax = sessoes.reduce<number | null>((acc, s) => {
+    const val = Number(s?.rpm_maximo);
+    if (isFinite(val) && val > 0) return acc === null ? val : Math.max(acc, val);
+    return acc;
+  }, null);
+  const sessTensaoMin = sessoes.reduce<number | null>((acc, s) => {
+    const val = Number(s?.tensao_bateria_min);
+    if (isFinite(val) && val > 5) return acc === null ? val : Math.min(acc, val);
+    return acc;
+  }, null);
+
+  const tempMax = temps.length > 0 ? Math.round(Math.max(...temps)) : sessTempMax;
+  const rpmMax = rpms.length > 0 ? Math.round(Math.max(...rpms)) : sessRpmMax;
+  const rpmMedio = rpms.length > 0 ? Math.round(rpms.reduce((a, b) => a + b, 0) / rpms.length) : null;
+  const tensaoMin = tensoes.length > 0 ? Number(Math.min(...tensoes).toFixed(1)) : sessTensaoMin;
+  const tensaoMedia = tensoes.length > 0 ? Number((tensoes.reduce((a, b) => a + b, 0) / tensoes.length).toFixed(1)) : null;
+  const nivelCombustivel = combustiveis.length > 0 ? Math.round(combustiveis[combustiveis.length - 1]) : null;
+  const mafMedio = mafs.length > 0 ? Number((mafs.reduce((a, b) => a + b, 0) / mafs.length).toFixed(1)) : null;
+  const superaquecimento =
+    (tempMax !== null && tempMax >= TEMP_CRITICA_ECU_C) ||
+    sessoes.some((s) => Number(s?.alerta_superaquecimento) === 1);
+  const ecuDisponivel =
+    tempMax !== null || rpmMax !== null || tensaoMin !== null || nivelCombustivel !== null || mafMedio !== null;
+
+  return {
+    distanciaKm,
+    velocidadeMaximaKmH,
+    duracaoTotalMin,
+    duracaoTurnoTexto,
+    tempoTransitoMin,
+    tempoParadoMin,
+    tempoSemSinalMin: 0,
+    litrosConsumidos: combustivel.litrosConsumidos,
+    custoTotal: combustivel.custoTotal,
+    consumoMedioKml: combustivel.consumoMedioKml,
+    precoLitro: combustivel.precoLitro,
+    tipoApuracao: combustivel.tipoApuracao,
+    ecu: {
+      disponivel: ecuDisponivel,
+      origemCelular: !ecuDisponivel && (sessoes[0]?.veiculo_fonte || veiculo?.fonte_dado) === 'celular',
+      tempMax,
+      rpmMax,
+      rpmMedio,
+      tensaoMin,
+      tensaoMedia,
+      nivelCombustivel,
+      mafMedio,
+      superaquecimento
+    }
   };
 }
