@@ -898,10 +898,8 @@ class TelemetriaService {
       // 1. Invoca Foreground Service Nativo Android via JavascriptInterface se disponível no APK
       if (typeof window !== 'undefined' && (window as any).NativeForegroundService?.startService) {
         try {
-          (window as any).NativeForegroundService.startService();
-          console.log('[TelemetriaService] NativeForegroundService iniciado no APK Android.');
-
-          // Configura contexto do veículo/sessão, odômetro base e chaves do Supabase para o envio 100% nativo em Java
+          // 1. Configura contexto (sessaoId, veiculoId, tenantId, odometroBaseKm e distância = 0 m)
+          //    ESTRITAMENTE ANTES de chamar startService(), impedindo que o primeiro fix GPS use contexto/distância antigos.
           if (contexto) {
             const url = import.meta.env.VITE_SUPABASE_URL || 'https://uyxiudoatazmtxatuitg.supabase.co';
             const anon = import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_knvtLX1E4xIAKI5LWmciqw_NN057PBo';
@@ -917,7 +915,7 @@ class TelemetriaService {
                 anon,
                 odoBase
               );
-              console.log(`[TelemetriaService] Contexto nativo configurado com odômetro base: ${odoBase} km e tenant: ${tenantAtivoJava}`);
+              console.log(`[TelemetriaService] Contexto nativo zerado e configurado ANTES do startService (odômetro base: ${odoBase} km, tenant: ${tenantAtivoJava})`);
             } else if (typeof (window as any).NativeForegroundService.setTrackingContext === 'function') {
               (window as any).NativeForegroundService.setTrackingContext(
                 String(contexto.veiculoId || ''),
@@ -928,6 +926,10 @@ class TelemetriaService {
               );
             }
           }
+
+          // 2. Inicia o Foreground Service nativo já com o novo contexto zerado em 0 m
+          (window as any).NativeForegroundService.startService();
+          console.log('[TelemetriaService] NativeForegroundService iniciado no APK Android.');
 
           // IMPORTANTE: NÃO chamar requestIgnoreBatteryOptimizations() automaticamente na abertura/ativarWakeLock.
           // Disparar a tela nativa de otimização de bateria automaticamente durante o boot ou sem interação

@@ -1,9 +1,9 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { sqliteStorage } from './sqliteStorageService';
 
-// Encerramento rápido exclusivo com corte real de ignição (RPM=0 e Vel=0 por 2 ciclos = ~3 segundos)
+// Encerramento rápido com corte sustentado de ignição (6–8 segundos: 5 ciclos de ~1.5s com RPM=0 e Vel=0)
 // Parada temporária com motor ligado (RPM > 0, semáforo, marcha lenta) NUNCA encerra a sessão.
-const REQUIRED_IDLE_CYCLES = 2; // ~3 segundos (2 ciclos de 1.5s) com RPM=0 e Vel=0 para confirmação de corte real
+const REQUIRED_IDLE_CYCLES = 5; // ~7,5 segundos (6–8s sustentados) com RPM=0 e Vel=0
 let idleCounter = 0;
 
 export interface WatchdogIgnicaoResultado {
@@ -15,8 +15,8 @@ export interface WatchdogIgnicaoResultado {
 
 /**
  * Processador autônomo do Watchdog de Ignição.
- * Monitora rotação do motor (RPM) e deslocamento (Velocidade).
- * Quando ambos permanecem zerados por 10-15 segundos (REQUIRED_IDLE_CYCLES = 8 em loops de 1.5s),
+ * Monitora rotação do motor (RPM), deslocamento (Velocidade) e opcionalmente tensão/ignição.
+ * Quando RPM=0 e velocidade < 1.0 km/h permanecem sustentados por 6–8 segundos (REQUIRED_IDLE_CYCLES = 5 em loops de 1.5s),
  * dispara o encerramento atômico imediato no Supabase e na base local SQLite.
  */
 export async function processarWatchdogIgnicao(

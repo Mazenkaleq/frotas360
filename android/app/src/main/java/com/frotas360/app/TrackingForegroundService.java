@@ -113,6 +113,8 @@ public class TrackingForegroundService extends Service implements LocationListen
     private static volatile double ultimoOdometroMonotonicoKm = 0.0;
     private static volatile double distanciaAcumuladaMetros = 0.0;
     private static volatile long ultimoSegundoUtcGravado = -1L;
+    private static volatile long inicioSessaoElapsedMs = 0L;
+    private static volatile boolean primeiroFixValidoAncorado = false;
     private static volatile double ultimaVelocidadeKmh = 0.0;
     private static volatile double ultimaLatitudeFix = 0.0;
     private static volatile double ultimaLongitudeFix = 0.0;
@@ -242,7 +244,7 @@ public class TrackingForegroundService extends Service implements LocationListen
         }
         if (sessaoId != null && !sessaoId.isEmpty()) {
             if (!sessaoId.equals(sessaoIdAtiva)) {
-                // Nova sessão/corrida: consolida a base do odômetro antes de zerar a distância parcial da corrida
+                // Nova sessão/corrida: zera rigorosamente distância parcial (0 m), âncora de GPS e leituras OBD2 residuais
                 double odoAtualizado = odometroBaseKm + (distanciaAcumuladaMetros / 1000.0);
                 if (odoAtualizado > ultimoOdometroMonotonicoKm && !mudouVeiculo) {
                     ultimoOdometroMonotonicoKm = Math.round(odoAtualizado * 100.0) / 100.0;
@@ -252,9 +254,23 @@ public class TrackingForegroundService extends Service implements LocationListen
                 ultimaTemperaturaMotor = 0.0;
                 ultimaTensaoBateria = 0.0;
                 ultimaVelocidadeObd = 0.0;
+                ultimaVelocidadeKmh = 0.0;
                 ultimoMaf = 0.0;
                 ultimoNivelCombustivel = 0.0;
                 ultimoObdUpdateMs = 0L;
+                ultimaLatitudeFix = 0.0;
+                ultimaLongitudeFix = 0.0;
+                ultimoFixTimestampMs = 0L;
+                ultimoSegundoUtcGravado = -1L;
+                inicioSessaoElapsedMs = SystemClock.elapsedRealtime();
+                primeiroFixValidoAncorado = false;
+
+                TrackingForegroundService instAtual = instancia;
+                if (instAtual != null) {
+                    instAtual.ultimaLatGravada = 0.0;
+                    instAtual.ultimaLngGravada = 0.0;
+                    instAtual.ultimoTimestampGravacaoMs.set(0L);
+                }
             }
             sessaoIdAtiva = sessaoId;
         }
@@ -448,10 +464,15 @@ public class TrackingForegroundService extends Service implements LocationListen
     private void iniciarRastreamento() {
         rastreando = true;
         try {
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putBoolean(PREF_TRACKING_ATIVO, true)
-                    .apply();
+            SharedPreferences.Editor ed = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit();
+            ed.putBoolean(PREF_TRACKING_ATIVO, true);
+            if (veiculoIdAtivo != null) ed.putString(PREF_VEICULO_ID, veiculoIdAtivo);
+            if (sessaoIdAtiva != null) ed.putString(PREF_SESSAO_ID, sessaoIdAtiva);
+            if (tenantIdAtivo != null) ed.putString(PREF_TENANT_ID, tenantIdAtivo);
+            ed.putFloat(PREF_ODOMETRO_BASE_KM, (float) odometroBaseKm);
+            ed.putFloat(PREF_DISTANCIA_TOTAL_M, (float) distanciaAcumuladaMetros);
+            ed.putFloat(PREF_ULTIMO_ODOMETRO_KM, (float) Math.max(ultimoOdometroMonotonicoKm, odometroBaseKm));
+            ed.apply();
         } catch (Exception e) {
             Log.w(TAG, "Erro ao gravar tracking_ativo em SharedPreferences: " + e.getMessage());
         }
@@ -471,10 +492,35 @@ public class TrackingForegroundService extends Service implements LocationListen
 
     private void pararRastreamento() {
         rastreando = false;
+        distanciaAcumuladaMetros = 0.0;
+        ultimoRpm = 0;
+        ultimaIgnicao = false;
+        ultimaTemperaturaMotor = 0.0;
+        ultimaTensaoBateria = 0.0;
+        ultimaVelocidadeObd = 0.0;
+        ultimaVelocidadeKmh = 0.0;
+        ultimoMaf = 0.0;
+        ultimoNivelCombustivel = 0.0;
+        ultimoObdUpdateMs = 0L;
+        ultimaLatitudeFix = 0.0;
+        ultimaLongitudeFix = 0.0;
+        ultimoFixTimestampMs = 0L;
+        ultimoSegundoUtcGravado = -1L;
+        primeiroFixValidoAncorado = false;
+        inicioSessaoElapsedMs = 0L;
+        ultimaLatGravada = 0.0;
+        ultimaLngGravada = 0.0;
+        ultimoTimestampGravacaoMs.set(0L);
+        sessaoIdAtiva = null;
+        veiculoIdAtivo = null;
+        filaPontos.clear();
+        tamanhoFila.set(0);
         try {
             getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
                     .putBoolean(PREF_TRACKING_ATIVO, false)
+                    .putFloat(PREF_DISTANCIA_TOTAL_M, 0.0f)
+                    .remove(PREF_SESSAO_ID)
                     .apply();
         } catch (Exception e) {
             Log.w(TAG, "Erro ao limpar tracking_ativo em SharedPreferences: " + e.getMessage());
@@ -490,7 +536,7 @@ public class TrackingForegroundService extends Service implements LocationListen
             } catch (Exception ignored) {}
         }
         fecharBancoLocal();
-        Log.d(TAG, "Rastreamento encerrado: WakeLock liberado e GPS nativo removido.");
+        Log.d(TAG, "Rastreamento encerrado: WakeLock liberado, contexto resetado e GPS nativo removido.");
     }
 
     private void garantirWakeLock() {
@@ -638,19 +684,48 @@ public class TrackingForegroundService extends Service implements LocationListen
             return;
         }
 
-        // Calcula distância em relação ao último ponto gravado
+        // Velocidade GPS e OBD2 atuais para validar fix frio/rede no arranque (início estrito em 0 m)
+        float velGpsFloatKmh = loc.hasSpeed() && loc.getSpeed() >= 0 ? (loc.getSpeed() * 3.6f) : 0f;
+        boolean obdRecenteCheck = ultimoObdUpdateMs > 0 && (System.currentTimeMillis() - ultimoObdUpdateMs) <= 15000L;
+        double velObdAtualKmh = (obdRecenteCheck && ultimaIgnicao && ultimaVelocidadeObd > 0) ? ultimaVelocidadeObd : 0.0;
+        float precisaoInicialM = loc.hasAccuracy() ? loc.getAccuracy() : 999f;
+        String provedorFix = loc.getProvider() != null ? loc.getProvider() : "gps";
+        long idadeSessaoMs = inicioSessaoElapsedMs > 0L ? (agoraMs - inicioSessaoElapsedMs) : 999999L;
+
+        // Ignora fix frio de rede (NETWORK_PROVIDER) ou impreciso (> 25m) nos primeiros segundos quando parado (0 km/h),
+        // impedindo saltos artificiais de ~80m na abertura da corrida.
+        if (!primeiroFixValidoAncorado) {
+            boolean ehRedeFrio = LocationManager.NETWORK_PROVIDER.equals(provedorFix) && idadeSessaoMs < 15000L;
+            boolean imprecisoNoArranque = precisaoInicialM > 25f && velGpsFloatKmh < 1.5f && velObdAtualKmh < 1.5;
+            if (ehRedeFrio || imprecisoNoArranque) {
+                Log.d(TAG, String.format(Locale.US,
+                    "[ZeroMetrosGuard] Fix inicial frio/impreciso ignorado (prov=%s, acc=%.1fm, velGps=%.1f, velObd=%.1f)",
+                    provedorFix, precisaoInicialM, velGpsFloatKmh, velObdAtualKmh));
+                return;
+            }
+        }
+
+        // Calcula distância em relação ao último ponto gravado (0.0m no primeiro ponto ancorado da sessão)
         float distanciaDeslocamento = 0f;
-        if (ultimoMs > 0L) {
+        if (primeiroFixValidoAncorado && ultimoMs > 0L && (ultimaLatGravada != 0.0 || ultimaLngGravada != 0.0)) {
             float[] results = new float[1];
             Location.distanceBetween(ultimaLatGravada, ultimaLngGravada, loc.getLatitude(), loc.getLongitude(), results);
             distanciaDeslocamento = results[0];
         }
 
         // Velocidade estimada em km/h
-        float velKmh = loc.hasSpeed() && loc.getSpeed() >= 0 ? (loc.getSpeed() * 3.6f) : 0f;
+        float velKmh = velGpsFloatKmh;
 
         // 2. Trava anti-drift calibrada: exige deslocamento mínimo de 2.0m quando em baixa velocidade / parado (< 3.0 km/h)
-        if (ultimoMs > 0L && velKmh < VELOCIDADE_LIMIAR_PARADO_KMH && distanciaDeslocamento < DISTANCIA_MIN_PARADO_M) {
+        if (primeiroFixValidoAncorado && ultimoMs > 0L && velKmh < VELOCIDADE_LIMIAR_PARADO_KMH && velObdAtualKmh < 1.5 && distanciaDeslocamento < DISTANCIA_MIN_PARADO_M) {
+            return;
+        }
+
+        // Bloqueia salto inicial de GPS com veículo parado (vel GPS == 0 e vel ECU == 0) nos primeiros 12s da sessão
+        if (primeiroFixValidoAncorado && idadeSessaoMs < 12000L && velKmh < 1.5f && velObdAtualKmh < 1.5 && (distanciaDeslocamento > 15f || precisaoInicialM > 25f)) {
+            Log.d(TAG, String.format(Locale.US,
+                "[ZeroMetrosGuard] Salto inicial parado ignorado (dist=%.1fm, acc=%.1fm, idade=%dms)",
+                distanciaDeslocamento, precisaoInicialM, idadeSessaoMs));
             return;
         }
 
@@ -658,7 +733,9 @@ public class TrackingForegroundService extends Service implements LocationListen
         contadorFalhasWatchdogConsecutivas = 0; // Ponto recebido com sucesso: reseta contador de falhas do watchdog
         ultimaLatGravada = loc.getLatitude();
         ultimaLngGravada = loc.getLongitude();
-        ultimoProvedorGps = loc.getProvider() != null ? loc.getProvider() : "gps";
+        ultimoProvedorGps = provedorFix;
+        boolean eraPrimeiroFixDaSessao = !primeiroFixValidoAncorado;
+        primeiroFixValidoAncorado = true;
 
         // Log estruturado de Fix GPS nativo para observabilidade em tempo real
         boolean telaLigada = false;
@@ -729,9 +806,14 @@ public class TrackingForegroundService extends Service implements LocationListen
             final double tempMotorSnap = ultimaTemperaturaMotor;
             final double tensaoBateriaSnap = ultimaTensaoBateria;
 
-            // CÁLCULO NATIVO MONOTÔNICO DE DISTÂNCIA E ODÔMETRO (sem zerar deslocamento real nem regredir odômetro)
+            // CÁLCULO NATIVO MONOTÔNICO DE DISTÂNCIA E ODÔMETRO (início estrito em 0m; só acumula com movimento real e boa precisão)
             double deltaMetros = 0.0;
-            boolean deslocamentoFisicamenteValido = distanciaDeslocamento >= 2.0f && distanciaDeslocamento <= 1500.0f;
+            boolean emMovimentoConfirmado = (vel >= 1.5) || (velObdAtualKmh >= 1.5) || (acc <= 20.0 && distanciaDeslocamento >= 5.0f && idadeSessaoMs >= 10000L);
+            boolean deslocamentoFisicamenteValido = !eraPrimeiroFixDaSessao
+                && emMovimentoConfirmado
+                && acc <= 25.0
+                && distanciaDeslocamento >= 2.0f
+                && distanciaDeslocamento <= 1500.0f;
             if (deslocamentoFisicamenteValido && diffTempo > 0L) {
                 double velMediaTrechoMs = distanciaDeslocamento / Math.max(1.0, diffTempo / 1000.0);
                 if (velMediaTrechoMs > 50.0) { // > 180 km/h: salto espúrio

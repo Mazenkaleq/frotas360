@@ -1387,23 +1387,25 @@ class ObdBluetoothService {
 
     const upper = raw.toUpperCase();
 
-    // Se a ECU retornar NO DATA / UNABLE TO CONNECT no comando de RPM, aplica tolerância antes de zerar
-    // para evitar que microquedas transitórias em modo offline derrubem bruscamente RPM e velocidade
+    // Se a ECU retornar NO DATA / UNABLE TO CONNECT no comando de RPM, aplica tolerância curta (~2–3s)
+    // para imunidade a microquedas transitórias, mas sinaliza rapidamente motor desligado (RPM=0, ignicao=false)
+    // para que o auto-encerramento sustentado de 6–8s feche a corrida sem travar o cockpit.
     if (comandoEnviado === '010C' && (upper.includes('NO DATA') || upper.includes('UNABLE TO CONNECT') || upper.includes('ERROR'))) {
       this.falhasRpmConsecutivas++;
       const tempoDesdeUltimoRpmValidoMs = this.ultimoRpmValidoTime > 0 ? (Date.now() - this.ultimoRpmValidoTime) : 999999;
-      const retencaoAtiva = this.isConnected && this.ultimoRpmValido > 0 && tempoDesdeUltimoRpmValidoMs < 6000;
+      const retencaoAtiva = this.isConnected && this.ultimoRpmValido > 0 && tempoDesdeUltimoRpmValidoMs < 2500;
 
-      if (this.falhasRpmConsecutivas >= 6 && !retencaoAtiva) {
+      if (this.falhasRpmConsecutivas >= 3 && !retencaoAtiva) {
         this.telemetria.rpm = 0;
         this.telemetria.velocidade = 0;
+        this.telemetria.ignicao = false;
         this.notify();
       } else if (retencaoAtiva) {
-        // Preserva últimos valores válidos recentes durante oscilação curta do adaptador
+        // Preserva últimos valores válidos recentes durante oscilação curtíssima do adaptador
         if (this.telemetria.rpm === 0 && this.ultimoRpmValido > 0) {
           this.telemetria.rpm = this.ultimoRpmValido;
         }
-        if (this.telemetria.velocidade === 0 && this.ultimaVelocidadeValida > 0 && (Date.now() - this.ultimaVelocidadeValidaTime < 6000)) {
+        if (this.telemetria.velocidade === 0 && this.ultimaVelocidadeValida > 0 && (Date.now() - this.ultimaVelocidadeValidaTime < 2500)) {
           this.telemetria.velocidade = this.ultimaVelocidadeValida;
         }
       }
