@@ -21,8 +21,11 @@ function fmtMinutosExtenso(minutos: number): string {
 }
 
 export const ModalDossiePDF: React.FC<ModalDossiePDFProps> = ({ dias, onFechar }) => {
-  // Número total de páginas = folhas de corridas/dias + 1 folha de fechamento mensal consolidado
-  const totalFolhas = dias.length + 1;
+  // Regra "1 corrida por relatório":
+  // - Corrida única (1 item): emite exatamente 1 folha A4 dedicada àquela corrida (sem folha consolidada duplicada).
+  // - Múltiplas corridas (> 1 item): 1 folha por corrida + 1 folha de fechamento consolidado.
+  const isCorridaUnica = dias.length === 1;
+  const totalFolhas = isCorridaUnica ? 1 : dias.length + 1;
 
   // Normaliza os dias recebidos preservando segmentos/coordenadas casadas e valores consolidados
   const diasNormalizados = useMemo(() => {
@@ -122,8 +125,8 @@ export const ModalDossiePDF: React.FC<ModalDossiePDFProps> = ({ dias, onFechar }
         ${CSS_IMPRESSAO}
         @media print {
           .pagina-dossie-corrida {
-            page-break-after: always;
-            break-after: page;
+            page-break-after: ${isCorridaUnica ? 'auto' : 'always'};
+            break-after: ${isCorridaUnica ? 'auto' : 'page'};
           }
           .pagina-resumo-consolidado {
             page-break-before: always;
@@ -137,9 +140,13 @@ export const ModalDossiePDF: React.FC<ModalDossiePDFProps> = ({ dias, onFechar }
       {/* Barra superior de ações na tela (não sai no papel) */}
       <div className="no-print max-w-[190mm] mx-auto mb-4 flex items-center justify-between gap-3 bg-slate-900/90 p-3 rounded-2xl border border-slate-800 shadow-xl">
         <div className="flex items-center gap-2">
-          <span className="text-xs text-slate-200 font-bold">Dossiê Mensal Consolidado</span>
+          <span className="text-xs text-slate-200 font-bold">
+            {isCorridaUnica ? 'Relatório Individual da Corrida' : 'Dossiê Consolidado de Corridas'}
+          </span>
           <span className="text-[11px] bg-sky-500/20 text-sky-400 border border-sky-500/30 px-2 py-0.5 rounded-full font-semibold">
-            {dias.length} {dias.length === 1 ? 'corrida/dia' : 'corridas/dias'} + 1 folha de fechamento ({totalFolhas} folhas totais)
+            {isCorridaUnica
+              ? '1 corrida • 1 folha A4 (isolada)'
+              : `${dias.length} corridas + 1 folha de fechamento (${totalFolhas} folhas totais)`}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -168,8 +175,8 @@ export const ModalDossiePDF: React.FC<ModalDossiePDFProps> = ({ dias, onFechar }
           </div>
         ))}
 
-        {/* 2. Folha Final - Resumo Mensal Consolidado do Condutor / Frota */}
-        {primeiroItem && (
+        {/* 2. Folha Final - Resumo Consolidado (exibido apenas quando o relatório abranger múltiplas corridas) */}
+        {!isCorridaUnica && primeiroItem && (
           <div className="pagina-resumo-consolidado folha-dossie-dia text-slate-900 shadow-2xl mb-8 print:mb-0 print:shadow-none" style={{ fontFamily: 'Arial, Helvetica, sans-serif' }}>
             <div className="p-6 space-y-4">
               {/* Cabeçalho Oficial do Resumo */}

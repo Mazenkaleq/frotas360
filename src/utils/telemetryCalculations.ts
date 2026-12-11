@@ -212,6 +212,59 @@ export function normalizarPontosEOrdenarOdometro(pontos: HistoricoPosicao[]): Hi
 }
 
 /**
+ * Isola rigorosamente os pontos pertencentes a UMA única corrida/sessão,
+ * garantindo que pontos de outra sessão/turno NUNCA se misturem ao relatório individual.
+ */
+export function filtrarPontosDaCorrida(
+  pontos: HistoricoPosicao[],
+  sessao: Partial<RelatorioSessao> | null | undefined,
+  sessaoIdExplicito?: string | number | null
+): HistoricoPosicao[] {
+  if (!Array.isArray(pontos) || pontos.length === 0) return [];
+  const sIdRaw = sessao?.id ?? sessaoIdExplicito;
+  const sId = sIdRaw !== null && sIdRaw !== undefined ? String(sIdRaw).trim() : '';
+  if (!sId || sId === 'todas') {
+    return normalizarPontosEOrdenarOdometro(pontos);
+  }
+
+  const ehTrechoSintetico = sId.startsWith('trecho_') || sId.startsWith('dia-');
+
+  // 1. Correspondência estrita por sessao_id quando for sessão real do banco
+  if (!ehTrechoSintetico) {
+    const porSessaoId = pontos.filter(
+      (p) => p && p.sessao_id !== null && p.sessao_id !== undefined && String(p.sessao_id).trim() === sId
+    );
+    if (porSessaoId.length > 0) {
+      return normalizarPontosEOrdenarOdometro(porSessaoId);
+    }
+  }
+
+  // 2. Fallback por janela temporal exata (iniciado_em .. finalizado_em),
+  //    EXCLUINDO explicitamente qualquer ponto que pertença a outro sessao_id!
+  const tIni = parseTimestampSegura(sessao?.iniciado_em);
+  const tFim = parseTimestampSegura(sessao?.finalizado_em || (sessao as any)?.encerrado_em);
+  if (!isNaN(tIni)) {
+    const margemMs = ehTrechoSintetico ? 0 : 5000;
+    const filtradosJanela = pontos.filter((p) => {
+      if (!p) return false;
+      const pSid = p.sessao_id !== null && p.sessao_id !== undefined ? String(p.sessao_id).trim() : '';
+      if (pSid && pSid !== 'sem_sessao' && pSid !== sId) {
+        return false; // Nunca mistura pontos explicitamente vinculados a outra corrida
+      }
+      const tp = extrairTimestampPontoMs(p);
+      if (isNaN(tp)) return false;
+      if (!isNaN(tFim) && tFim >= tIni) {
+        return tp >= tIni - margemMs && tp <= tFim + margemMs;
+      }
+      return tp >= tIni - margemMs;
+    });
+    return normalizarPontosEOrdenarOdometro(filtradosJanela);
+  }
+
+  return [];
+}
+
+/**
  * Calcula a distância canônica (km) de um conjunto de pontos,
  * garantindo ordenação cronológica por capturado_em/criado_em, deduplicação por segundo UTC,
  * filtro anti-zigue-zague, anti-teletransporte (> 180 km/h), quebra por sessão
@@ -512,9 +565,21 @@ export function calcularResumoConsolidadoCorrida(params: {
   } = params;
 
   const { consumoKml: mediaPadrao, precoLitro } = RouteMatchingService.obterParametrosCombustivel(veiculo as any);
-  const pontosOrdenados = RouteMatchingService.ordenarPontosCronologicamente(Array.isArray(pontos) ? pontos : []);
 
-  if (pontosOrdenados.length === 0 && sessoes.length === 0) {
+  // Isolamento estrito de corrida única: quando sessaoSelecionadaId !== 'todas', filtra exclusivamente os pontos e sessão daquela corrida
+  const sessaoSelecionadaStr = sessaoSelecionadaId !== undefined && sessaoSelecionadaId !== null ? String(sessaoSelecionadaId).trim() : 'todas';
+  const ehCorridaUnica = sessaoSelecionadaStr !== '' && sessaoSelecionadaStr !== 'todas';
+  const sessoesEscopo = ehCorridaUnica
+    ? (Array.isArray(sessoes) ? sessoes.filter((s) => String(s.id) === sessaoSelecionadaStr) : [])
+    : (Array.isArray(sessoes) ? sessoes : []);
+  const sessaoAlvoUnica = ehCorridaUnica ? (sessoesEscopo[0] || null) : null;
+
+  const pontosIsolados = ehCorridaUnica
+    ? filtrarPontosDaCorrida(Array.isArray(pontos) ? pontos : [], sessaoAlvoUnica, sessaoSelecionadaStr)
+    : normalizarPontosEOrdenarOdometro(Array.isArray(pontos) ? pontos : []);
+  const pontosOrdenados = RouteMatchingService.ordenarPontosCronologicamente(pontosIsolados);
+
+  if (pontosOrdenados.length === 0 && sessoesEscopo.length === 0) {
     return {
       distanciaKm: 0,
       velocidadeMaximaKmH: 0,
@@ -544,7 +609,7 @@ export function calcularResumoConsolidadoCorrida(params: {
   }
 
   // 1. Distância canônica única
-  const { distanciaKm, velocidadeMaximaDireta } = calcularDistanciaCanonicaKm(pontosOrdenados, sessoes);
+  const { distanciaKm, velocidadeMaximaDireta } = calcularDistanciaCanonicaKm(pontosOrdenados, sessoesEscopo);
 
   // 2. Tempos canônicos únicos (duração total, parado e trânsito)
   let duracaoTotalMin = 0;
@@ -560,11 +625,11 @@ export function calcularResumoConsolidadoCorrida(params: {
       duracaoTotalMin = Math.max(1, Math.round((tUlt - tPrim) / 60000));
     }
   }
-  if (duracaoTotalMin <= 0 && sessoes.length > 0) {
+  if (duracaoTotalMin <= 0 && sessoesEscopo.length > 0) {
     duracaoTotalMin = Math.max(
       1,
       Math.round(
-        sessoes.reduce((acc, s) => {
+        sessoesEscopo.reduce((acc, s) => {
           const dm = Number(s.duracao_minutos || 0);
           if (dm > 0) return acc + dm;
           const ti = parseTimestampSegura(s.iniciado_em);
@@ -582,7 +647,7 @@ export function calcularResumoConsolidadoCorrida(params: {
   const tempoParadoMin =
     pontosOrdenados.length >= 2
       ? Math.max(0, Math.round(tempoParadoParadasMin))
-      : Math.max(0, Math.round(sessoes.reduce((acc, s) => acc + (Number(s.tempo_parado_minutos) || 0), 0)));
+      : Math.max(0, Math.round(sessoesEscopo.reduce((acc, s) => acc + (Number(s.tempo_parado_minutos) || 0), 0)));
   const tempoTransitoMin = Math.max(0, duracaoTotalMin - tempoParadoMin);
 
   const horasDur = Math.floor(duracaoTotalMin / 60);
@@ -591,7 +656,7 @@ export function calcularResumoConsolidadoCorrida(params: {
 
   // 3. Velocidade máxima canônica única
   const vMaxFiltrada = pontosOrdenados.length > 0 ? RouteMatchingService.calcularVelocidadeMaximaFiltrada(pontosOrdenados) : 0;
-  const vMaxSessoes = sessoes.reduce((m, s) => Math.max(m, Number(s.velocidade_maxima) || 0), 0);
+  const vMaxSessoes = sessoesEscopo.reduce((m, s) => Math.max(m, Number(s.velocidade_maxima) || 0), 0);
   let velocidadeMaximaKmH = Math.round(Math.max(vMaxFiltrada, velocidadeMaximaDireta, vMaxSessoes));
   if (velocidadeMaximaKmH <= 0 && distanciaKm > 0 && tempoTransitoMin > 0) {
     velocidadeMaximaKmH = Math.min(160, Math.max(1, Math.round(distanciaKm / (tempoTransitoMin / 60))));
@@ -601,12 +666,12 @@ export function calcularResumoConsolidadoCorrida(params: {
   const combustivel = calcularCombustivelECustoUnificado(
     pontosOrdenados,
     veiculo,
-    sessoes,
+    sessoesEscopo,
     sessaoSelecionadaId,
     distanciaKm
   );
 
-  // 5. Telemetria ECU / OBD2 consolidada (colunas diretas + dados_extras_json + sessões)
+  // 5. Telemetria ECU / OBD2 consolidada (colunas diretas + dados_extras_json + sessões do escopo)
   const temps: number[] = [];
   const rpms: number[] = [];
   const tensoes: number[] = [];
@@ -631,17 +696,17 @@ export function calcularResumoConsolidadoCorrida(params: {
     if (isFinite(mVal) && mVal > 0 && mVal < 400) mafs.push(mVal);
   }
 
-  const sessTempMax = sessoes.reduce<number | null>((acc, s) => {
+  const sessTempMax = sessoesEscopo.reduce<number | null>((acc, s) => {
     const val = Number(s?.temp_motor_max);
     if (isFinite(val) && val > 0) return acc === null ? val : Math.max(acc, val);
     return acc;
   }, null);
-  const sessRpmMax = sessoes.reduce<number | null>((acc, s) => {
+  const sessRpmMax = sessoesEscopo.reduce<number | null>((acc, s) => {
     const val = Number(s?.rpm_maximo);
     if (isFinite(val) && val > 0) return acc === null ? val : Math.max(acc, val);
     return acc;
   }, null);
-  const sessTensaoMin = sessoes.reduce<number | null>((acc, s) => {
+  const sessTensaoMin = sessoesEscopo.reduce<number | null>((acc, s) => {
     const val = Number(s?.tensao_bateria_min);
     if (isFinite(val) && val > 5) return acc === null ? val : Math.min(acc, val);
     return acc;
@@ -656,7 +721,7 @@ export function calcularResumoConsolidadoCorrida(params: {
   const mafMedio = mafs.length > 0 ? Number((mafs.reduce((a, b) => a + b, 0) / mafs.length).toFixed(1)) : null;
   const superaquecimento =
     (tempMax !== null && tempMax >= TEMP_CRITICA_ECU_C) ||
-    sessoes.some((s) => Number(s?.alerta_superaquecimento) === 1);
+    sessoesEscopo.some((s) => Number(s?.alerta_superaquecimento) === 1);
   const ecuDisponivel =
     tempMax !== null || rpmMax !== null || tensaoMin !== null || nivelCombustivel !== null || mafMedio !== null;
 
@@ -675,7 +740,7 @@ export function calcularResumoConsolidadoCorrida(params: {
     tipoApuracao: combustivel.tipoApuracao,
     ecu: {
       disponivel: ecuDisponivel,
-      origemCelular: !ecuDisponivel && (sessoes[0]?.veiculo_fonte || veiculo?.fonte_dado) === 'celular',
+      origemCelular: !ecuDisponivel && (sessoesEscopo[0]?.veiculo_fonte || veiculo?.fonte_dado) === 'celular',
       tempMax,
       rpmMax,
       rpmMedio,
