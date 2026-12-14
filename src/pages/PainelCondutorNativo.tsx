@@ -547,12 +547,12 @@ export const PainelCondutorNativo: React.FC = () => {
           .from('sessoes_viatura')
           .update({
             encerrado_em: timestampFim,
-            finalizado_em: timestampFim,
-            status_sessao: 'encerrado',
-            status: 'finalizado',
+            status_sessao: 'ENCERRADA',
+            hodometro_final: kmFinalSnapshot,
             distancia_gps_m: distGpsMSnapshot,
             distancia_obd_m: distObdMSnapshot,
-            distancia_final_m: distFinalMSnapshot
+            distancia_final_m: distFinalMSnapshot,
+            distancia_total_km: Number((distFinalMSnapshot / 1000).toFixed(2))
           })
           .eq('id', sessaoId);
 
@@ -3399,19 +3399,54 @@ export const PainelCondutorNativo: React.FC = () => {
       const kmFinalConsolidado = +((veiculoAlvo.odometro_km || 0) + kmConsolidado).toFixed(2);
 
       const agoraEncerramentoIso = new Date().toISOString();
-      const dadosFechamento: Partial<SessaoViatura> = {
+      const tempoParadoFinalSeg = Math.max(0, Math.round(tempoParado || 0));
+      const duracaoTotalFinalSeg = Math.max(60, Math.round(duracaoMinutos * 60));
+      const tempoMovimentoFinalSeg = Math.max(0, duracaoTotalFinalSeg - tempoParadoFinalSeg);
+      const consumoEstimadoFinalL = litrosConsumidosSessaoRef.current > 0
+        ? Number(litrosConsumidosSessaoRef.current.toFixed(2))
+        : (consumoMedio > 0 && kmConsolidado > 0 ? Number((kmConsolidado / consumoMedio).toFixed(2)) : null);
+      const odoInicialSessao = Number(sessaoReferencia?.km_inicial ?? (sessaoReferencia as any)?.hodometro_inicial ?? veiculoAlvo.odometro_km ?? 0);
+
+      const resumoDadosFechamento = {
+        origem_nome: sessaoReferencia?.origem_nome || origemTexto || null,
+        origem_lat: sessaoReferencia?.origem_lat ?? null,
+        origem_lng: sessaoReferencia?.origem_lng ?? null,
+        destino_nome: enderecoDestino,
+        destino_lat: latFinal,
+        destino_lng: lngFinal,
+        duracao_minutos: duracaoMinutos,
+        tempo_parado_minutos: Math.round(tempoParadoFinalSeg / 60),
+        velocidade_maxima: velMax,
+        consumo_medio_kml: consumoMedio,
+        temp_motor_max: tempMax ?? null,
+        rpm_maximo: rpmMax ?? null,
+        tensao_bateria_min: tensaoMin ?? null,
+        alerta_superaquecimento: (tempMax !== undefined && tempMax >= 105) ? 1 : 0,
+        trajeto_polilinha: trajetoPolilinha
+      };
+
+      const dadosFechamento: Partial<SessaoViatura> & Record<string, any> = {
+        tenant_id: veiculoAlvo.tenant_id || motorista?.tenant_id,
+        motorista_id: motoristaIdAtual || undefined,
+        iniciado_em: sessaoReferencia?.iniciado_em || agoraEncerramentoIso,
         finalizado_em: agoraEncerramentoIso,
         encerrado_em: agoraEncerramentoIso,
         status: 'finalizado',
         destino_nome: enderecoDestino,
         destino_lat: latFinal,
         destino_lng: lngFinal,
+        km_inicial: odoInicialSessao,
+        hodometro_inicial: odoInicialSessao,
         km_final: kmFinalConsolidado,
+        hodometro_final: kmFinalConsolidado,
         distancia_km: kmConsolidado,
         distancia_total_km: kmConsolidado,
         distancia_gps_m: distGpsM,
         distancia_obd_m: distObdM,
         distancia_final_m: distFinalM,
+        tempo_movimento_segundos: tempoMovimentoFinalSeg,
+        tempo_parado_segundos: tempoParadoFinalSeg,
+        consumo_combustivel_estimado: consumoEstimadoFinalL,
         qualidade_medicao: qualidadeMedicao,
         duracao_minutos: duracaoMinutos,
         consumo_medio_kml: consumoMedio,
@@ -3421,6 +3456,7 @@ export const PainelCondutorNativo: React.FC = () => {
         tensao_bateria_min: tensaoMin,
         alerta_superaquecimento: (tempMax !== undefined && tempMax >= 105) ? 1 : 0,
         trajeto_polilinha: trajetoPolilinha,
+        dados_fechamento: resumoDadosFechamento,
         expurgo_status: 'consolidado'
       };
 
@@ -3435,7 +3471,7 @@ export const PainelCondutorNativo: React.FC = () => {
         await descarregarBufferSupabase();
       } catch (e) {}
 
-      // Encerramento seguro e persistência durável no IndexedDB (fila_sessoes) + SQLite nativo antes da rede
+      // Encerramento seguro e persistência durável no SQLite nativo antes da rede
       if (sessaoIdAtual) {
         await telemetriaQueue.enfileirarEventoSessao({
           tipo: 'FIM_SESSAO',
@@ -3446,12 +3482,17 @@ export const PainelCondutorNativo: React.FC = () => {
             tenant_id: veiculoAlvo.tenant_id || motorista?.tenant_id,
             iniciada_em: sessaoReferencia?.iniciado_em || null,
             encerrada_em: dadosFechamento.encerrado_em || dadosFechamento.finalizado_em || new Date().toISOString(),
-            odometro_inicial: Number(sessaoReferencia?.km_inicial || veiculoAlvo.odometro_km || 0),
+            odometro_inicial: odoInicialSessao,
             odometro_final: dadosFechamento.km_final ?? null,
             distancia_gps_m: dadosFechamento.distancia_gps_m ?? 0,
             distancia_obd_m: dadosFechamento.distancia_obd_m ?? 0,
             distancia_final_m: dadosFechamento.distancia_final_m ?? 0,
-            status: 'FINALIZADA'
+            tempo_movimento_segundos: tempoMovimentoFinalSeg,
+            tempo_parado_segundos: tempoParadoFinalSeg,
+            consumo_combustivel_estimado: consumoEstimadoFinalL,
+            qualidade_medicao: qualidadeMedicao,
+            dados_fechamento: resumoDadosFechamento,
+            status: 'ENCERRADA'
           }
         }).catch((errFimQueue) => {
           console.warn('[CondutorPWA] Erro não-bloqueante ao enfileirar FIM_SESSAO:', errFimQueue);

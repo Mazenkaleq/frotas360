@@ -88,8 +88,153 @@ const PROPRIEDADES_COMBUSTIVEL: Record<string, { razaoEstequiometrica: number; d
   flex: { razaoEstequiometrica: 13.2, densidadeGPorL: 760 }
 };
 
+// Cache em memória de sessoes_viatura já confirmadas no Supabase nesta execução (evita round-trips repetidos)
+const sessoesViaturaConfirmadasSet = new Set<string>();
+
+export const STATUS_SESSAO_ATIVOS_COMPAT = ['ATIVA', 'ativa', 'em_andamento', 'ativo', 'aberta'];
+
+function registrarSessaoConfirmadaCache(sessaoId: string): void {
+  sessoesViaturaConfirmadasSet.add(sessaoId);
+  if (sessoesViaturaConfirmadasSet.size > 500) {
+    const first = sessoesViaturaConfirmadasSet.values().next().value;
+    if (first) sessoesViaturaConfirmadasSet.delete(first);
+  }
+}
+
+export function invalidarSessaoConfirmadaCache(sessaoId: string): void {
+  sessoesViaturaConfirmadasSet.delete(sessaoId);
+}
+
 /**
- * Criação e Abertura de Sessão 100% Nativa no Supabase
+ * Monta payload 100% aderente às colunas reais de public.sessoes_viatura no Supabase
+ * (nunca envia colunas legadas inexistentes como status, finalizado_em, km_inicial, km_final ou distancia_km,
+ * evitando HTTP 400 PGRST204). Metadados extras e resumo de ECU são consolidados em dados_fechamento (JSONB).
+ */
+export function montarDadosFechamentoSessao(dados?: Record<string, any> | null): Record<string, any> {
+  if (!dados || typeof dados !== 'object') return {};
+  const existente = (dados.dados_fechamento && typeof dados.dados_fechamento === 'object')
+    ? dados.dados_fechamento
+    : {};
+  const resumo: Record<string, any> = { ...existente };
+
+  const copiarSeDefinido = (chave: string, valor: any) => {
+    if (valor !== undefined && valor !== null && valor !== '') {
+      resumo[chave] = valor;
+    }
+  };
+
+  copiarSeDefinido('origem_nome', dados.origem_nome ?? dados.origemNome);
+  copiarSeDefinido('origem_lat', dados.origem_lat ?? dados.origemLat);
+  copiarSeDefinido('origem_lng', dados.origem_lng ?? dados.origemLng);
+  copiarSeDefinido('destino_nome', dados.destino_nome ?? dados.destinoNome);
+  copiarSeDefinido('destino_lat', dados.destino_lat ?? dados.destinoLat);
+  copiarSeDefinido('destino_lng', dados.destino_lng ?? dados.destinoLng);
+  copiarSeDefinido('duracao_minutos', dados.duracao_minutos);
+  copiarSeDefinido('tempo_parado_minutos', dados.tempo_parado_minutos);
+  copiarSeDefinido('velocidade_maxima', dados.velocidade_maxima);
+  copiarSeDefinido('consumo_medio_kml', dados.consumo_medio_kml);
+  copiarSeDefinido('temp_motor_max', dados.temp_motor_max);
+  copiarSeDefinido('rpm_maximo', dados.rpm_maximo);
+  copiarSeDefinido('rpm_medio', dados.rpm_medio);
+  copiarSeDefinido('tensao_bateria_min', dados.tensao_bateria_min);
+  copiarSeDefinido('tensao_bateria_media', dados.tensao_bateria_media);
+  copiarSeDefinido('alerta_superaquecimento', dados.alerta_superaquecimento);
+  copiarSeDefinido('trajeto_polilinha', dados.trajeto_polilinha);
+  copiarSeDefinido('device_uuid', dados.device_uuid ?? dados.deviceUuid);
+  copiarSeDefinido('origem_rastreamento', dados.origem_rastreamento);
+  copiarSeDefinido('motivo_encerramento', dados.motivo_encerramento);
+
+  return resumo;
+}
+
+/**
+ * Garante a existência da linha em public.sessoes_viatura ANTES de inserir em public.historico_posicoes
+ * (respeita historico_posicoes_sessao_id_fkey e elimina pontos órfãos com sessao_id = null).
+ */
+export async function garantirSessaoViaturaNoSupabase(dados: {
+  sessaoId: string | number;
+  veiculoId: string | number;
+  motoristaId?: string | number | null;
+  tenantId?: string | number | null;
+  iniciadoEm?: string | null;
+  hodometroInicial?: number | null;
+  qualidadeMedicao?: string | null;
+  dadosFechamento?: Record<string, any> | null;
+  forcarVerificacao?: boolean;
+}): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+  const sessaoIdStr = String(dados.sessaoId || '').trim();
+  const veiculoIdStr = String(dados.veiculoId || '').trim();
+  if (!sessaoIdStr || sessaoIdStr === 'sem_sessao' || !veiculoIdStr) return false;
+
+  if (!dados.forcarVerificacao && sessoesViaturaConfirmadasSet.has(sessaoIdStr)) {
+    return true;
+  }
+
+  try {
+    const agoraIso = dados.iniciadoEm || new Date().toISOString();
+    const tenantIdFinal = getTenantAtivoConsistente(dados.tenantId);
+
+    // Verifica primeiro se já existe (evita sobrescrever uma sessão já encerrada com status ATIVA)
+    const { data: existente } = await supabase
+      .from('sessoes_viatura')
+      .select('id')
+      .eq('id', sessaoIdStr)
+      .maybeSingle();
+
+    if (existente?.id) {
+      registrarSessaoConfirmadaCache(sessaoIdStr);
+      return true;
+    }
+
+    const payloadGarantia: Record<string, any> = {
+      id: sessaoIdStr,
+      tenant_id: tenantIdFinal,
+      veiculo_id: veiculoIdStr,
+      motorista_id: dados.motoristaId ? String(dados.motoristaId) : null,
+      status_sessao: 'ATIVA',
+      iniciado_em: agoraIso,
+      hodometro_inicial: Number(dados.hodometroInicial || 0),
+      distancia_gps_m: 0,
+      distancia_obd_m: 0,
+      distancia_final_m: 0,
+      distancia_total_km: 0.0,
+      tempo_movimento_segundos: 0,
+      tempo_parado_segundos: 0,
+      qualidade_medicao: dados.qualidadeMedicao || 'PADRAO_GPS'
+    };
+
+    const dadosFech = montarDadosFechamentoSessao(dados.dadosFechamento);
+    if (Object.keys(dadosFech).length > 0) {
+      payloadGarantia.dados_fechamento = dadosFech;
+    }
+
+    const { error } = await supabase
+      .from('sessoes_viatura')
+      .upsert([payloadGarantia], { onConflict: 'id', ignoreDuplicates: true });
+
+    if (error) {
+      console.error('[ERRO SUPABASE] garantirSessaoViaturaNoSupabase falhou:', {
+        sessaoId: sessaoIdStr,
+        veiculoId: veiculoIdStr,
+        code: error.code,
+        message: error.message,
+        details: error.details,
+        hint: error.hint
+      });
+      return false;
+    }
+
+    registrarSessaoConfirmadaCache(sessaoIdStr);
+    return true;
+  } catch (err: any) {
+    console.error('[ERRO SUPABASE] Exceção em garantirSessaoViaturaNoSupabase:', err?.message || err);
+    return false;
+  }
+}
+
+/**
+ * Criação e Abertura de Sessão 100% Nativa no Supabase (schema estrito de public.sessoes_viatura)
  */
 export async function iniciarSessaoSupabase(dados: {
   sessaoId?: string | number | null;
@@ -101,6 +246,7 @@ export async function iniciarSessaoSupabase(dados: {
   origemNome?: string;
   origemLat?: number;
   origemLng?: number;
+  qualidadeMedicao?: string;
 }): Promise<any> {
   if (!isSupabaseConfigured || !supabase) {
     console.warn('[iniciarSessaoSupabase] Supabase não configurado');
@@ -115,36 +261,47 @@ export async function iniciarSessaoSupabase(dados: {
 
   // 1. Fechar qualquer sessão anterior aberta para a viatura (exceto o mesmo sessaoId em criação)
   try {
-    await supabase
+    const { error: errClose } = await supabase
       .from('sessoes_viatura')
       .update({
-        status: 'finalizado',
-        status_sessao: 'finalizada',
-        finalizado_em: agoraIso,
+        status_sessao: 'ENCERRADA',
         encerrado_em: agoraIso
       })
       .eq('veiculo_id', String(dados.veiculoId))
       .neq('id', sessaoId)
-      .in('status_sessao', ['em_andamento', 'ativo', 'ativa', 'aberta']);
+      .in('status_sessao', STATUS_SESSAO_ATIVOS_COMPAT);
+
+    if (errClose) {
+      console.warn('[iniciarSessaoSupabase] Aviso ao encerrar sessões residuais:', errClose.message, errClose.details);
+    }
   } catch (e) {
     console.warn('[iniciarSessaoSupabase] Falha ao fechar sessões residuais:', e);
   }
 
-  // 2. Inserir/atualizar sessão única ativa no Supabase (upsert por id evita duplicidade/órfãs)
-  const payloadNovaSessao = {
+  // 2. Inserir/atualizar sessão única ativa no Supabase usando APENAS colunas reais de public.sessoes_viatura
+  const dadosIniciaisJson = montarDadosFechamentoSessao({
+    origem_nome: dados.origemNome,
+    origem_lat: dados.origemLat,
+    origem_lng: dados.origemLng,
+    device_uuid: dados.deviceUuid
+  });
+
+  const payloadNovaSessao: Record<string, any> = {
     id: sessaoId,
     veiculo_id: String(dados.veiculoId),
     motorista_id: dados.motoristaId ? String(dados.motoristaId) : null,
     tenant_id: tenantIdFinal,
-    status: 'ativo',
-    status_sessao: 'em_andamento',
+    status_sessao: 'ATIVA',
     iniciado_em: agoraIso,
     hodometro_inicial: Number(dados.hodometroInicial || 0),
     distancia_gps_m: 0,
     distancia_obd_m: 0,
     distancia_final_m: 0,
     distancia_total_km: 0.0,
-    qualidade_medicao: 'PADRAO_GPS'
+    tempo_movimento_segundos: 0,
+    tempo_parado_segundos: 0,
+    qualidade_medicao: dados.qualidadeMedicao || 'PADRAO_GPS',
+    dados_fechamento: Object.keys(dadosIniciaisJson).length > 0 ? dadosIniciaisJson : {}
   };
 
   const { data: novaSessao, error } = await supabase
@@ -154,9 +311,17 @@ export async function iniciarSessaoSupabase(dados: {
     .single();
 
   if (error) {
-    console.error('[ERRO SUPABASE] Falha ao criar sessoes_viatura:', error);
+    console.error('[ERRO SUPABASE] Falha ao criar sessoes_viatura:', {
+      code: error.code,
+      message: error.message,
+      details: error.details,
+      hint: error.hint,
+      payload: payloadNovaSessao
+    });
     throw error;
   }
+
+  registrarSessaoConfirmadaCache(sessaoId);
 
   // 3. Atualizar viatura no snapshot para refletir condutor e em_viagem
   try {
@@ -205,19 +370,34 @@ export async function gravarPontoTelemetriaSupabase(dados: {
   const vel = Number(dados.velocidade || 0);
 
   try {
+    // 0. Garante a existência da sessão pai em public.sessoes_viatura antes de gravar o ponto (evita FK 23503 / sessao_id = null)
+    let sessaoIdValida: string | null = null;
+    if (dados.sessaoId && String(dados.sessaoId).trim() && String(dados.sessaoId) !== 'sem_sessao') {
+      const okSess = await garantirSessaoViaturaNoSupabase({
+        sessaoId: String(dados.sessaoId).trim(),
+        veiculoId: String(dados.veiculoId),
+        tenantId: tenantIdFinal,
+        iniciadoEm: agoraIso,
+        hodometroInicial: dados.odometroKm ?? 0
+      });
+      if (okSess) {
+        sessaoIdValida = String(dados.sessaoId).trim();
+      }
+    }
+
     // 1. Gravar no historico_posicoes (id auto-increment bigint gerado pelo PostgreSQL)
     const { error: errPos } = await supabase
       .from('historico_posicoes')
       .insert([{
         tenant_id: tenantIdFinal,
-        sessao_id: dados.sessaoId ? String(dados.sessaoId) : null,
+        sessao_id: sessaoIdValida,
         veiculo_id: String(dados.veiculoId),
         latitude: Number(dados.latitude),
         longitude: Number(dados.longitude),
         velocidade: vel,
         rpm: dados.rpm !== undefined && dados.rpm !== null ? Number(dados.rpm) : 0,
         ignicao: ignicaoBool,
-        distancia_percorrida_m: dados.distanciaPercorridaM !== undefined && dados.distanciaPercorridaM !== null ? Number(dados.distanciaPercorridaM) : null,
+        distancia_percorrida_m: dados.distanciaPercorridaM !== undefined && dados.distanciaPercorridaM !== null ? Number(dados.distanciaPercorridaM) : 0,
         odometro_km: dados.odometroKm !== undefined && dados.odometroKm !== null ? Number(Number(dados.odometroKm).toFixed(2)) : null,
         precisao_gps: dados.precisaoGps !== undefined && dados.precisaoGps !== null ? Number(dados.precisaoGps) : null,
         tensao_bateria: dados.tensaoBateria !== undefined && dados.tensaoBateria !== null ? Number(dados.tensaoBateria) : null,
@@ -634,12 +814,35 @@ export async function gravarLoteTelemetriaSupabase(pontos: PontoTelemetriaItem[]
 
     if (pontosFiltradosFinal.length === 0) return true;
 
+    // 2.5 Garante que todas as sessões referenciadas no lote existam em public.sessoes_viatura ANTES do insert
+    const sessoesPorGarantir = new Map<string, PontoTelemetriaItem>();
+    for (const p of pontosFiltradosFinal) {
+      const sStr = p.sessaoId ? String(p.sessaoId).trim() : '';
+      if (sStr && sStr !== 'sem_sessao' && !sessoesPorGarantir.has(sStr)) {
+        sessoesPorGarantir.set(sStr, p);
+      }
+    }
+    const sessoesConfirmadasNoLote = new Set<string>();
+    for (const [sStr, sample] of sessoesPorGarantir.entries()) {
+      const okGarantia = await garantirSessaoViaturaNoSupabase({
+        sessaoId: sStr,
+        veiculoId: String(sample.veiculoId),
+        tenantId: getTenantAtivoConsistente(sample.tenantId || tenantPadraoLote),
+        iniciadoEm: sample.capturadoEm || new Date().toISOString(),
+        hodometroInicial: sample.odometroKm ?? 0
+      });
+      if (okGarantia) {
+        sessoesConfirmadasNoLote.add(sStr);
+      }
+    }
+
     const rows = pontosFiltradosFinal.map(p => {
       const agoraIso = p.capturadoEm || new Date().toISOString();
       const tenantFinal = getTenantAtivoConsistente(p.tenantId || tenantPadraoLote);
+      const sStr = p.sessaoId ? String(p.sessaoId).trim() : '';
       return {
         tenant_id: tenantFinal,
-        sessao_id: p.sessaoId ? String(p.sessaoId) : null,
+        sessao_id: (sStr && sessoesConfirmadasNoLote.has(sStr)) ? sStr : null,
         veiculo_id: String(p.veiculoId),
         latitude: Number(p.latitude),
         longitude: Number(p.longitude),
@@ -1076,7 +1279,7 @@ export async function encerrarSessaoCompleta(
           .from('sessoes_viatura')
           .select('id')
           .eq('veiculo_id', String(veiculoId))
-          .in('status_sessao', ['em_andamento', 'ativo'])
+          .in('status_sessao', STATUS_SESSAO_ATIVOS_COMPAT)
           .order('iniciado_em', { ascending: false })
           .limit(1)
           .maybeSingle();
@@ -1101,47 +1304,93 @@ export async function encerrarSessaoCompleta(
     const distFinalEfetivaKm = Number((distFinalEfetivaM / 1000).toFixed(2));
     const encerradoEmFinal = dadosExtras?.encerrado_em || dadosExtras?.finalizado_em || agoraIso;
 
-    const payloadSessao: Record<string, any> = {
-      ...(dadosExtras || {}),
-      status: 'finalizado',
-      status_sessao: 'finalizada',
-      finalizado_em: encerradoEmFinal,
+    const tempoParadoSeg = dadosExtras?.tempo_parado_segundos !== undefined && dadosExtras?.tempo_parado_segundos !== null
+      ? Math.round(Number(dadosExtras.tempo_parado_segundos))
+      : (dadosExtras?.tempoParado !== undefined ? Math.round(Number(dadosExtras.tempoParado)) : (dadosExtras?.tempo_parado_minutos ? Math.round(Number(dadosExtras.tempo_parado_minutos) * 60) : 0));
+    const duracaoTotalSeg = dadosExtras?.duracao_minutos ? Math.round(Number(dadosExtras.duracao_minutos) * 60) : 0;
+    const tempoMovimentoSeg = dadosExtras?.tempo_movimento_segundos !== undefined && dadosExtras?.tempo_movimento_segundos !== null
+      ? Math.round(Number(dadosExtras.tempo_movimento_segundos))
+      : (dadosExtras?.tempoMovimento !== undefined ? Math.round(Number(dadosExtras.tempoMovimento)) : Math.max(0, duracaoTotalSeg - tempoParadoSeg));
+
+    const consumoMedioKml = Number(dadosExtras?.consumo_medio_kml || 0);
+    const consumoCombustivelEst = dadosExtras?.consumo_combustivel_estimado !== undefined && dadosExtras?.consumo_combustivel_estimado !== null
+      ? Number(Number(dadosExtras.consumo_combustivel_estimado).toFixed(2))
+      : (consumoMedioKml > 0 && distFinalEfetivaKm > 0 ? Number((distFinalEfetivaKm / consumoMedioKml).toFixed(2)) : null);
+
+    const odoFinalVal = dadosExtras?.hodometro_final ?? dadosExtras?.km_final ?? null;
+    const odoInicialVal = dadosExtras?.hodometro_inicial ?? dadosExtras?.km_inicial ?? null;
+    const dadosFechamentoJson = montarDadosFechamentoSessao(dadosExtras);
+
+    // Payload estritamente aderente às 18 colunas reais de public.sessoes_viatura
+    const payloadFechamentoEstrito: Record<string, any> = {
+      status_sessao: 'ENCERRADA',
       encerrado_em: encerradoEmFinal,
       distancia_gps_m: distGpsM,
       distancia_obd_m: distObdM,
       distancia_final_m: distFinalEfetivaM,
       distancia_total_km: distFinalEfetivaKm,
-      distancia_km: distFinalEfetivaKm,
-      tempo_movimento_segundos: dadosExtras?.tempoMovimento || dadosExtras?.tempo_movimento_segundos || 0,
-      tempo_parado_segundos: dadosExtras?.tempoParado || dadosExtras?.tempo_parado_segundos || 0
+      tempo_movimento_segundos: tempoMovimentoSeg,
+      tempo_parado_segundos: tempoParadoSeg,
+      qualidade_medicao: dadosExtras?.qualidade_medicao || 'PADRAO_GPS',
+      dados_fechamento: dadosFechamentoJson
     };
 
-    if (idParaFechar) {
-      const { error: erroSessao } = await supabase
-        .from('sessoes_viatura')
-        .update(payloadSessao)
-        .eq('id', idParaFechar);
+    if (odoFinalVal !== null && odoFinalVal !== undefined && !isNaN(Number(odoFinalVal))) {
+      payloadFechamentoEstrito.hodometro_final = Number(odoFinalVal);
+    }
+    if (consumoCombustivelEst !== null && !isNaN(consumoCombustivelEst)) {
+      payloadFechamentoEstrito.consumo_combustivel_estimado = consumoCombustivelEst;
+    }
 
-      if (erroSessao) {
-        console.error('[ERRO SUPABASE] Falha ao fechar sessoes_viatura:', erroSessao);
+    if (idParaFechar) {
+      // Verifica se já existe no Supabase; se iniciou offline e ainda não foi criada, cria via upsert completo
+      const { data: sessExistente } = await supabase
+        .from('sessoes_viatura')
+        .select('id, dados_fechamento')
+        .eq('id', idParaFechar)
+        .maybeSingle();
+
+      if (sessExistente?.id) {
+        const dadosMesclados = {
+          ...(sessExistente.dados_fechamento && typeof sessExistente.dados_fechamento === 'object' ? sessExistente.dados_fechamento : {}),
+          ...dadosFechamentoJson
+        };
+        const { error: erroSessao } = await supabase
+          .from('sessoes_viatura')
+          .update({ ...payloadFechamentoEstrito, dados_fechamento: dadosMesclados })
+          .eq('id', idParaFechar);
+
+        if (erroSessao) {
+          console.error('[ERRO SUPABASE] Falha ao fechar sessoes_viatura (UPDATE):', erroSessao);
+          throw erroSessao;
+        }
+      } else {
+        const tenantFinal = getTenantAtivoConsistente(dadosExtras?.tenant_id);
+        const { error: erroUpsert } = await supabase
+          .from('sessoes_viatura')
+          .upsert([{
+            id: idParaFechar,
+            tenant_id: tenantFinal,
+            veiculo_id: String(veiculoId),
+            motorista_id: dadosExtras?.motorista_id ? String(dadosExtras.motorista_id) : null,
+            iniciado_em: dadosExtras?.iniciado_em || encerradoEmFinal,
+            hodometro_inicial: odoInicialVal !== null && !isNaN(Number(odoInicialVal)) ? Number(odoInicialVal) : 0,
+            ...payloadFechamentoEstrito
+          }], { onConflict: 'id' });
+
+        if (erroUpsert) {
+          console.error('[ERRO SUPABASE] Falha ao fechar sessoes_viatura (UPSERT):', erroUpsert);
+          throw erroUpsert;
+        }
       }
+      registrarSessaoConfirmadaCache(idParaFechar);
     } else {
-      // Fallback em lote caso não tenha um ID específico: encerra qualquer sessão em andamento do veículo
+      // Fallback em lote caso não tenha um ID específico: encerra qualquer sessão ativa do veículo
       const { error: erroSessaoLote } = await supabase
         .from('sessoes_viatura')
-        .update({
-          status: 'finalizado',
-          status_sessao: 'finalizada',
-          finalizado_em: encerradoEmFinal,
-          encerrado_em: encerradoEmFinal,
-          distancia_gps_m: distGpsM,
-          distancia_obd_m: distObdM,
-          distancia_final_m: distFinalEfetivaM,
-          distancia_total_km: distFinalEfetivaKm,
-          distancia_km: distFinalEfetivaKm
-        })
+        .update(payloadFechamentoEstrito)
         .eq('veiculo_id', String(veiculoId))
-        .in('status_sessao', ['em_andamento', 'ativo']);
+        .in('status_sessao', STATUS_SESSAO_ATIVOS_COMPAT);
 
       if (erroSessaoLote) {
         console.warn('[Supabase] Falha ao encerrar sessões residuais do veiculo:', erroSessaoLote);

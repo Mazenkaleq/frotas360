@@ -1,10 +1,10 @@
 {
   "version": "1.3.0",
-  "build": "build-331",
+  "build": "build-332",
   "channel": "stable",
   "apkFileName": "frotas360.apk",
   "apkUrl": "https://github.com/Mazenkaleq/frotas360/releases/download/v1.3.0-build-321/frotas360.apk",
   "apkFallbackUrl": "",
-  "releaseNotes": "Etapa 2: Separação estrita de 1 corrida por relatório no Histórico de Trajetos e Dossiê PDF, isolamento rigoroso por sessao_id/janela sem mistura de turnos e paridade total de métricas, ECU e marcadores Início/Fim.",
-  "updatedAt": "2026-12-11T16:30:00Z"
+  "releaseNotes": "Correção definitiva do schema real de public.sessoes_viatura (removendo colunas inexistentes status/finalizado_em/km_final/distancia_km que geravam HTTP 400 PGRST204), garantia automática de sessao_id antes de historico_posicoes (JS e Android nativo), persistência de ECU em dados_fechamento e 1 corrida por relatório.",
+  "updatedAt": "2026-12-14T07:15:00Z"
 }

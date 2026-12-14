@@ -34,6 +34,7 @@ import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -307,6 +308,17 @@ public class TrackingForegroundService extends Service implements LocationListen
             }
         }
         Log.d(TAG, "Contexto de rastreamento nativo configurado: veiculo=" + veiculoIdAtivo + ", sessao=" + sessaoIdAtiva + ", odoBase=" + odometroBaseKm + ", odoMono=" + ultimoOdometroMonotonicoKm);
+        if (sessaoIdAtiva != null && !sessaoIdAtiva.isEmpty() && veiculoIdAtivo != null && !veiculoIdAtivo.isEmpty()) {
+            final String sIdProativo = sessaoIdAtiva;
+            final String vIdProativo = veiculoIdAtivo;
+            final String tIdProativo = tenantIdAtivo != null ? tenantIdAtivo : "tenant-pmcv";
+            final double odoProativo = odometroBaseKm;
+            httpExecutor.execute(() -> {
+                SimpleDateFormat sdfIso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+                sdfIso.setTimeZone(TimeZone.getTimeZone("UTC"));
+                garantirSessaoNoSupabaseHttpNativo(sIdProativo, vIdProativo, tIdProativo, sdfIso.format(new Date()), odoProativo);
+            });
+        }
         if (s != null) {
             s.gravarBatimentoDiagnostico("CONTEXTO_CONFIGURADO");
         }
@@ -893,7 +905,13 @@ public class TrackingForegroundService extends Service implements LocationListen
             }
 
             // 3. Envio HTTP POST 100% autônomo diretamente para o Supabase em background thread com confirmação e marcação de sync
-            despacharPontoHttpNativo(pontoUuid, loc, vel, capturadoIso, distanciaMFinal, odometroCalculadoKm, rpmSnap, ignSnap, tempMotorSnap, tensaoBateriaSnap);
+            String sessaoIdSnapshot = sessaoIdAtiva;
+            if (sessaoIdSnapshot == null || sessaoIdSnapshot.isEmpty()) {
+                try {
+                    sessaoIdSnapshot = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(PREF_SESSAO_ID, null);
+                } catch (Exception ignored) {}
+            }
+            despacharPontoHttpNativo(pontoUuid, sessaoIdSnapshot, loc, vel, capturadoIso, distanciaMFinal, odometroCalculadoKm, rpmSnap, ignSnap, tempMotorSnap, tensaoBateriaSnap);
         } catch (Exception e) {
             Log.w(TAG, "Falha ao serializar/persistir ponto GPS: " + e.getMessage());
         }
@@ -1000,18 +1018,98 @@ public class TrackingForegroundService extends Service implements LocationListen
         });
     }
 
+    private static String lerCorpoErroHttp(HttpURLConnection conn) {
+        try {
+            InputStream errStream = conn.getErrorStream();
+            if (errStream == null) return "";
+            byte[] buf = new byte[1024];
+            int n;
+            StringBuilder sb = new StringBuilder();
+            while ((n = errStream.read(buf)) != -1 && sb.length() < 2048) {
+                sb.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+            }
+            errStream.close();
+            return sb.toString();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * Garante a existência da linha pai em public.sessoes_viatura (colunas reais exatas) via REST
+     * com resolution=ignore-duplicates antes/durante envio de pontos de historico_posicoes,
+     * respeitando historico_posicoes_sessao_id_fkey sem jamais degradar sessao_id para null.
+     */
+    private static boolean garantirSessaoNoSupabaseHttpNativo(
+        String sId, String vId, String tId, String iniciadoIso, double odoInicialKm
+    ) {
+        if (sId == null || sId.isEmpty() || "sem_sessao".equals(sId) || vId == null || vId.isEmpty()) {
+            return false;
+        }
+        try {
+            URL urlSessao = new URL(supabaseUrl + "/rest/v1/sessoes_viatura?on_conflict=id");
+            HttpURLConnection conn = (HttpURLConnection) urlSessao.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("apikey", supabaseAnonKey);
+            conn.setRequestProperty("Authorization", "Bearer " + supabaseAnonKey);
+            conn.setRequestProperty("Prefer", "resolution=ignore-duplicates,return=minimal");
+
+            JSONObject rowSess = new JSONObject();
+            rowSess.put("id", sId);
+            rowSess.put("tenant_id", (tId != null && !tId.isEmpty()) ? tId : "tenant-pmcv");
+            rowSess.put("veiculo_id", vId);
+            rowSess.put("status_sessao", "ATIVA");
+            rowSess.put("iniciado_em", iniciadoIso);
+            rowSess.put("hodometro_inicial", odoInicialKm);
+            rowSess.put("distancia_gps_m", 0);
+            rowSess.put("distancia_obd_m", 0);
+            rowSess.put("distancia_final_m", 0);
+            rowSess.put("distancia_total_km", 0.0);
+            rowSess.put("tempo_movimento_segundos", 0);
+            rowSess.put("tempo_parado_segundos", 0);
+            rowSess.put("qualidade_medicao", "PADRAO_GPS");
+
+            JSONArray arr = new JSONArray();
+            arr.put(rowSess);
+            byte[] data = arr.toString().getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(data.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(data);
+                os.flush();
+            }
+
+            int code = conn.getResponseCode();
+            if (code >= 400) {
+                String errBody = lerCorpoErroHttp(conn);
+                Log.w(TAG, "[Supabase Nativo] Falha ao garantir sessoes_viatura (" + sId + ") HTTP " + code + ": " + errBody);
+            }
+            conn.disconnect();
+            return (code >= 200 && code < 300) || code == 409;
+        } catch (Exception e) {
+            Log.d(TAG, "[Supabase Nativo] Erro de rede ao garantir sessoes_viatura: " + e.getMessage());
+            return false;
+        }
+    }
+
     /**
      * Envia o ponto capturado diretamente para o Supabase REST via HttpURLConnection em background,
      * garantindo transmissão ininterrupta com a tela bloqueada ou suspensão da WebView.
-     * Somente marca 'SYNCED' no SQLite após receber HTTP 2xx do Supabase.
+     * Trata HTTP 409 distinguindo duplicidade 23505 (SYNCED) de FK 23503 (garante sessão e reenvia).
      */
     private void despacharPontoHttpNativo(
-        String pontoUuid, Location loc, double velKmh, String capturadoIso,
+        String pontoUuid, String sessaoIdSnap, Location loc, double velKmh, String capturadoIso,
         double distanciaM, double odometroKm, int rpmSnap, boolean ignSnap,
         double tempMotorSnap, double tensaoBateriaSnap
     ) {
         if (veiculoIdAtivo == null || veiculoIdAtivo.isEmpty()) return;
 
+        final String vIdFinal = veiculoIdAtivo;
+        final String tIdFinal = tenantIdAtivo != null ? tenantIdAtivo : "tenant-pmcv";
+        final String sIdFinal = (sessaoIdSnap != null && !sessaoIdSnap.isEmpty() && !"sem_sessao".equals(sessaoIdSnap)) ? sessaoIdSnap : null;
         final double lat = loc.getLatitude();
         final double lng = loc.getLongitude();
         final double precisao = loc.hasAccuracy() ? loc.getAccuracy() : 10.0;
@@ -1022,65 +1120,86 @@ public class TrackingForegroundService extends Service implements LocationListen
             boolean envioSucesso = false;
             String erroCapturado = null;
             try {
-                // 1. Inserir em 'historico_posicoes'
-                URL urlHistorico = new URL(supabaseUrl + "/rest/v1/historico_posicoes");
-                HttpURLConnection connHist = (HttpURLConnection) urlHistorico.openConnection();
-                connHist.setRequestMethod("POST");
-                connHist.setConnectTimeout(8000);
-                connHist.setReadTimeout(8000);
-                connHist.setDoOutput(true);
-                connHist.setRequestProperty("Content-Type", "application/json");
-                connHist.setRequestProperty("apikey", supabaseAnonKey);
-                connHist.setRequestProperty("Authorization", "Bearer " + supabaseAnonKey);
-                connHist.setRequestProperty("Prefer", "return=minimal");
+                // 1. Inserir em 'historico_posicoes' com retry automático em FK 23503 (garante sessão pai antes)
+                for (int tentativa = 0; tentativa < 2; tentativa++) {
+                    URL urlHistorico = new URL(supabaseUrl + "/rest/v1/historico_posicoes");
+                    HttpURLConnection connHist = (HttpURLConnection) urlHistorico.openConnection();
+                    connHist.setRequestMethod("POST");
+                    connHist.setConnectTimeout(8000);
+                    connHist.setReadTimeout(8000);
+                    connHist.setDoOutput(true);
+                    connHist.setRequestProperty("Content-Type", "application/json");
+                    connHist.setRequestProperty("apikey", supabaseAnonKey);
+                    connHist.setRequestProperty("Authorization", "Bearer " + supabaseAnonKey);
+                    connHist.setRequestProperty("Prefer", "return=minimal");
 
-                JSONObject rowHist = new JSONObject();
-                rowHist.put("tenant_id", tenantIdAtivo);
-                if (sessaoIdAtiva != null && !sessaoIdAtiva.isEmpty()) {
-                    rowHist.put("sessao_id", sessaoIdAtiva);
-                }
-                rowHist.put("veiculo_id", veiculoIdAtivo);
-                rowHist.put("latitude", lat);
-                rowHist.put("longitude", lng);
-                rowHist.put("velocidade", velKmh);
-                rowHist.put("rpm", rpmSnap);
-                rowHist.put("ignicao", ignSnap);
-                if (tempMotorSnap > 0) {
-                    rowHist.put("temperatura_motor", tempMotorSnap);
-                }
-                if (tensaoBateriaSnap > 0) {
-                    rowHist.put("tensao_bateria", tensaoBateriaSnap);
-                }
-                rowHist.put("precisao_gps", precisao);
-                rowHist.put("distancia_percorrida_m", distanciaM);
-                rowHist.put("odometro_km", odometroKm);
-                rowHist.put("evento_tipo", "TRACKING_NATIVO_BACKGROUND");
-                rowHist.put("capturado_em", agoraIso);
-                rowHist.put("criado_em", agoraIso);
+                    JSONObject rowHist = new JSONObject();
+                    rowHist.put("tenant_id", tIdFinal);
+                    if (sIdFinal != null) {
+                        rowHist.put("sessao_id", sIdFinal);
+                    }
+                    rowHist.put("veiculo_id", vIdFinal);
+                    rowHist.put("latitude", lat);
+                    rowHist.put("longitude", lng);
+                    rowHist.put("velocidade", velKmh);
+                    rowHist.put("rpm", rpmSnap);
+                    rowHist.put("ignicao", ignSnap);
+                    if (tempMotorSnap > 0) {
+                        rowHist.put("temperatura_motor", tempMotorSnap);
+                    }
+                    if (tensaoBateriaSnap > 0) {
+                        rowHist.put("tensao_bateria", tensaoBateriaSnap);
+                    }
+                    rowHist.put("precisao_gps", precisao);
+                    rowHist.put("distancia_percorrida_m", distanciaM);
+                    rowHist.put("odometro_km", odometroKm);
+                    rowHist.put("evento_tipo", "TRACKING_NATIVO_BACKGROUND");
+                    rowHist.put("capturado_em", agoraIso);
+                    rowHist.put("criado_em", agoraIso);
 
-                JSONArray batchArray = new JSONArray();
-                batchArray.put(rowHist);
+                    JSONArray batchArray = new JSONArray();
+                    batchArray.put(rowHist);
 
-                byte[] postData = batchArray.toString().getBytes(StandardCharsets.UTF_8);
-                connHist.setFixedLengthStreamingMode(postData.length);
-                try (OutputStream os = connHist.getOutputStream()) {
-                    os.write(postData);
-                    os.flush();
-                }
+                    byte[] postData = batchArray.toString().getBytes(StandardCharsets.UTF_8);
+                    connHist.setFixedLengthStreamingMode(postData.length);
+                    try (OutputStream os = connHist.getOutputStream()) {
+                        os.write(postData);
+                        os.flush();
+                    }
 
-                int codeHist = connHist.getResponseCode();
-                connHist.disconnect();
+                    int codeHist = connHist.getResponseCode();
+                    String corpoErro = (codeHist >= 400) ? lerCorpoErroHttp(connHist) : "";
+                    connHist.disconnect();
 
-                if ((codeHist >= 200 && codeHist < 300) || codeHist == 409) {
-                    envioSucesso = true;
-                    Log.d(TAG, "[Supabase Nativo] Ponto GPS confirmado (" + lat + ", " + lng + ") HTTP " + codeHist);
-                } else {
-                    erroCapturado = "HTTP " + codeHist;
-                    Log.w(TAG, "[Supabase Nativo] Resposta inesperada ao inserir historico_posicoes: HTTP " + codeHist);
+                    if (codeHist >= 200 && codeHist < 300) {
+                        envioSucesso = true;
+                        Log.d(TAG, "[Supabase Nativo] Ponto GPS confirmado (" + lat + ", " + lng + ") HTTP " + codeHist);
+                        break;
+                    } else if (codeHist == 409) {
+                        String errLower = corpoErro.toLowerCase(Locale.US);
+                        if (errLower.contains("23503") || errLower.contains("sessao_id_fkey") || errLower.contains("foreign key")) {
+                            if (tentativa == 0 && sIdFinal != null) {
+                                Log.w(TAG, "[Supabase Nativo] FK 23503 para sessao " + sIdFinal + " — garantindo sessoes_viatura e reenviando ponto...");
+                                garantirSessaoNoSupabaseHttpNativo(sIdFinal, vIdFinal, tIdFinal, agoraIso, odometroBaseKm);
+                                continue;
+                            }
+                            erroCapturado = "HTTP 409 FK 23503";
+                            break;
+                        } else {
+                            // 23505 (duplicate key / índice único de segundo UTC): ponto já registrado
+                            envioSucesso = true;
+                            Log.d(TAG, "[Supabase Nativo] Ponto já registrado (409/23505) tratado como SYNCED.");
+                            break;
+                        }
+                    } else {
+                        erroCapturado = "HTTP " + codeHist;
+                        Log.w(TAG, "[Supabase Nativo] Resposta inesperada ao inserir historico_posicoes: HTTP " + codeHist + " " + corpoErro);
+                        break;
+                    }
                 }
 
                 // 2. Atualizar snapshot da viatura em 'veiculos'
-                URL urlVeiculo = new URL(supabaseUrl + "/rest/v1/veiculos?id=eq." + veiculoIdAtivo);
+                URL urlVeiculo = new URL(supabaseUrl + "/rest/v1/veiculos?id=eq." + vIdFinal);
                 HttpURLConnection connVeic = (HttpURLConnection) urlVeiculo.openConnection();
                 connVeic.setRequestMethod("PATCH");
                 connVeic.setConnectTimeout(6000);
@@ -1197,55 +1316,75 @@ public class TrackingForegroundService extends Service implements LocationListen
         double tempMotor, double tensaoBateria, double distanciaM, double odometroKm, String agoraIso
     ) {
         try {
-            URL urlHistorico = new URL(supabaseUrl + "/rest/v1/historico_posicoes");
-            HttpURLConnection connHist = (HttpURLConnection) urlHistorico.openConnection();
-            connHist.setRequestMethod("POST");
-            connHist.setConnectTimeout(6000);
-            connHist.setReadTimeout(6000);
-            connHist.setDoOutput(true);
-            connHist.setRequestProperty("Content-Type", "application/json");
-            connHist.setRequestProperty("apikey", supabaseAnonKey);
-            connHist.setRequestProperty("Authorization", "Bearer " + supabaseAnonKey);
-            connHist.setRequestProperty("Prefer", "return=minimal");
+            boolean temSessaoValida = (sId != null && !sId.isEmpty() && !"sem_sessao".equals(sId));
+            for (int tentativa = 0; tentativa < 2; tentativa++) {
+                URL urlHistorico = new URL(supabaseUrl + "/rest/v1/historico_posicoes");
+                HttpURLConnection connHist = (HttpURLConnection) urlHistorico.openConnection();
+                connHist.setRequestMethod("POST");
+                connHist.setConnectTimeout(6000);
+                connHist.setReadTimeout(6000);
+                connHist.setDoOutput(true);
+                connHist.setRequestProperty("Content-Type", "application/json");
+                connHist.setRequestProperty("apikey", supabaseAnonKey);
+                connHist.setRequestProperty("Authorization", "Bearer " + supabaseAnonKey);
+                connHist.setRequestProperty("Prefer", "return=minimal");
 
-            JSONObject rowHist = new JSONObject();
-            rowHist.put("tenant_id", tId);
-            if (sId != null && !sId.isEmpty() && !"sem_sessao".equals(sId)) {
-                rowHist.put("sessao_id", sId);
+                JSONObject rowHist = new JSONObject();
+                rowHist.put("tenant_id", tId);
+                if (temSessaoValida) {
+                    rowHist.put("sessao_id", sId);
+                }
+                rowHist.put("veiculo_id", vId);
+                rowHist.put("latitude", lat);
+                rowHist.put("longitude", lng);
+                rowHist.put("velocidade", velKmh);
+                rowHist.put("rpm", rpm);
+                rowHist.put("ignicao", ignicao);
+                if (tempMotor > 0) {
+                    rowHist.put("temperatura_motor", tempMotor);
+                }
+                if (tensaoBateria > 0) {
+                    rowHist.put("tensao_bateria", tensaoBateria);
+                }
+                rowHist.put("precisao_gps", precisao);
+                rowHist.put("distancia_percorrida_m", distanciaM);
+                rowHist.put("odometro_km", odometroKm);
+                rowHist.put("evento_tipo", "TRACKING_NATIVO_BACKGROUND");
+                rowHist.put("capturado_em", agoraIso);
+                rowHist.put("criado_em", agoraIso);
+
+                JSONArray batchArray = new JSONArray();
+                batchArray.put(rowHist);
+
+                byte[] postData = batchArray.toString().getBytes(StandardCharsets.UTF_8);
+                connHist.setFixedLengthStreamingMode(postData.length);
+                try (OutputStream os = connHist.getOutputStream()) {
+                    os.write(postData);
+                    os.flush();
+                }
+
+                int codeHist = connHist.getResponseCode();
+                String corpoErro = (codeHist >= 400) ? lerCorpoErroHttp(connHist) : "";
+                connHist.disconnect();
+
+                if (codeHist >= 200 && codeHist < 300) {
+                    return true;
+                }
+                if (codeHist == 409) {
+                    String errLower = corpoErro.toLowerCase(Locale.US);
+                    if (errLower.contains("23503") || errLower.contains("sessao_id_fkey") || errLower.contains("foreign key")) {
+                        if (tentativa == 0 && temSessaoValida) {
+                            garantirSessaoNoSupabaseHttpNativo(sId, vId, tId, agoraIso, odometroKm);
+                            continue;
+                        }
+                        return false;
+                    }
+                    // 23505 (duplicate key): já sincronizado
+                    return true;
+                }
+                return false;
             }
-            rowHist.put("veiculo_id", vId);
-            rowHist.put("latitude", lat);
-            rowHist.put("longitude", lng);
-            rowHist.put("velocidade", velKmh);
-            rowHist.put("rpm", rpm);
-            rowHist.put("ignicao", ignicao);
-            if (tempMotor > 0) {
-                rowHist.put("temperatura_motor", tempMotor);
-            }
-            if (tensaoBateria > 0) {
-                rowHist.put("tensao_bateria", tensaoBateria);
-            }
-            rowHist.put("precisao_gps", precisao);
-            rowHist.put("distancia_percorrida_m", distanciaM);
-            rowHist.put("odometro_km", odometroKm);
-            rowHist.put("evento_tipo", "TRACKING_NATIVO_BACKGROUND");
-            rowHist.put("capturado_em", agoraIso);
-            rowHist.put("criado_em", agoraIso);
-
-            JSONArray batchArray = new JSONArray();
-            batchArray.put(rowHist);
-
-            byte[] postData = batchArray.toString().getBytes(StandardCharsets.UTF_8);
-            connHist.setFixedLengthStreamingMode(postData.length);
-            try (OutputStream os = connHist.getOutputStream()) {
-                os.write(postData);
-                os.flush();
-            }
-
-            int codeHist = connHist.getResponseCode();
-            connHist.disconnect();
-
-            return (codeHist >= 200 && codeHist < 300) || codeHist == 409;
+            return false;
         } catch (Exception e) {
             return false;
         }

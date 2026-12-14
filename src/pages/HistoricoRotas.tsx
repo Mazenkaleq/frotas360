@@ -1354,7 +1354,8 @@ const HistoricoRotas: React.FC = () => {
           }
 
           // Quando uma corrida/sessão real específica é selecionada, consulta estritamente por sessao_id
-          // sem recortar por meia-noite e sem misturar pontos de outras corridas
+          // sem recortar por meia-noite e sem misturar pontos de outras corridas.
+          // Nota: public.historico_posicoes não possui coluna motorista_id; o filtro por motorista já atua via sessoes_viatura.
           if (sFiltroId && sFiltroId !== 'todas' && !String(sFiltroId).startsWith('trecho_')) {
             q = q.eq('sessao_id', String(sFiltroId));
           } else {
@@ -1362,10 +1363,14 @@ const HistoricoRotas: React.FC = () => {
             if (vid && vid !== 'todos') {
               q = q.eq('veiculo_id', vid);
             }
-          }
-
-          if (motoristaFiltroId && motoristaFiltroId !== 'todos') {
-            q = q.eq('motorista_id', motoristaFiltroId);
+            if (motoristaFiltroId && motoristaFiltroId !== 'todos' && listaSessoesAtual.length > 0) {
+              const idsSessoesMotorista = listaSessoesAtual
+                .map(s => String(s.id))
+                .filter(id => id && !id.startsWith('trecho_'));
+              if (idsSessoesMotorista.length > 0) {
+                q = q.in('sessao_id', idsSessoesMotorista);
+              }
+            }
           }
 
           return q;
@@ -1502,22 +1507,41 @@ const HistoricoRotas: React.FC = () => {
           const resultado: RelatorioSessao[] = sessoesData.map((s: any) => {
             const veic = s.veiculos || {};
             const mot = s.motoristas || {};
+            const df = (s.dados_fechamento && typeof s.dados_fechamento === 'object') ? s.dados_fechamento : {};
             const distKm = s.distancia_total_km ?? s.distancia_km ?? (s.distancia_final_m ? Number((s.distancia_final_m / 1000).toFixed(2)) : 0);
+            const stSess = String(s.status_sessao || s.status || '').toUpperCase();
+            const isAtiva = stSess === 'ATIVA' || stSess === 'EM_ANDAMENTO' || stSess === 'ATIVO' || stSess === 'ABERTA';
+            const duracaoSeg = Number(s.tempo_movimento_segundos || 0) + Number(s.tempo_parado_segundos || 0);
 
             return {
               ...s,
+              status: isAtiva ? 'ativo' : 'finalizado',
               veiculo_placa: veic.placa || s.veiculo_placa || null,
               veiculo_marca: veic.marca || s.veiculo_marca || null,
               veiculo_modelo: veic.modelo || s.veiculo_modelo || null,
               veiculo_ano: veic.ano || s.veiculo_ano || null,
               veiculo_chassi: veic.chassi || s.veiculo_chassi || null,
               veiculo_foto_url: veic.foto_url || s.veiculo_foto_url || null,
-              motorista_nome: mot.nome || s.motorista_nome || null,
+              motorista_nome: mot.nome || df.motorista_nome || s.motorista_nome || null,
               motorista_cpf: mot.cpf || s.motorista_cpf || null,
               motorista_foto_url: mot.foto_url || s.motorista_foto_url || null,
+              km_inicial: s.hodometro_inicial ?? s.km_inicial ?? 0,
+              km_final: s.hodometro_final ?? s.km_final ?? null,
               distancia_km: Number(distKm),
               distancia_total_km: Number(distKm),
-              finalizado_em: s.finalizado_em || s.encerrado_em || null
+              finalizado_em: s.finalizado_em || s.encerrado_em || null,
+              origem_nome: s.origem_nome || df.origem_nome || null,
+              destino_nome: s.destino_nome || df.destino_nome || null,
+              duracao_minutos: s.duracao_minutos ?? df.duracao_minutos ?? (duracaoSeg > 0 ? Math.max(1, Math.round(duracaoSeg / 60)) : null),
+              tempo_parado_minutos: s.tempo_parado_minutos ?? df.tempo_parado_minutos ?? (s.tempo_parado_segundos ? Math.round(Number(s.tempo_parado_segundos) / 60) : 0),
+              velocidade_maxima: s.velocidade_maxima ?? df.velocidade_maxima ?? null,
+              consumo_medio_kml: s.consumo_medio_kml ?? df.consumo_medio_kml ?? null,
+              combustivel_estimado_l: s.consumo_combustivel_estimado ?? df.consumo_combustivel_estimado ?? null,
+              temp_motor_max: s.temp_motor_max ?? df.temp_motor_max ?? null,
+              rpm_maximo: s.rpm_maximo ?? df.rpm_maximo ?? null,
+              tensao_bateria_min: s.tensao_bateria_min ?? df.tensao_bateria_min ?? null,
+              alerta_superaquecimento: s.alerta_superaquecimento ?? df.alerta_superaquecimento ?? 0,
+              trajeto_polilinha: s.trajeto_polilinha ?? df.trajeto_polilinha ?? null
             };
           });
 

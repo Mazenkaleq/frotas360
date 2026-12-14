@@ -59,9 +59,7 @@ export async function processarWatchdogIgnicao(
         if (client) {
           const updatePayload: Record<string, any> = {
             encerrado_em: timestampFim,
-            finalizado_em: timestampFim,
-            status: 'finalizado',
-            status_sessao: 'finalizada'
+            status_sessao: 'ENCERRADA'
           };
 
           const { error } = await client

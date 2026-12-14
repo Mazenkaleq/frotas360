@@ -36,7 +36,7 @@ import {
   SEED_HISTORICO_VEICULO_1
 } from '../data/seedData';
 import { Capacitor } from '@capacitor/core';
-import { telemetriaService, deduplicarPontosLoteEstrito, inserirLoteHistoricoPosicoesComTolerancia, isErroUniqueViolation23505, calcularHaversineMetros, PontoTelemetriaItem } from './telemetriaService';
+import { telemetriaService, deduplicarPontosLoteEstrito, inserirLoteHistoricoPosicoesComTolerancia, isErroUniqueViolation23505, calcularHaversineMetros, garantirSessaoViaturaNoSupabase, montarDadosFechamentoSessao, STATUS_SESSAO_ATIVOS_COMPAT, PontoTelemetriaItem } from './telemetriaService';
 import { normalizarPontosEOrdenarOdometro } from '../utils/telemetryCalculations';
 import { dbRouter } from './fleetDatabaseRouter';
 import { supabase, isSupabaseConfigured, buscarTodosPontosPaginadosSupabase } from './supabaseClient';
@@ -3561,33 +3561,40 @@ export class SupabaseApiClient {
         await supabase
           .from('sessoes_viatura')
           .update({
-            status: 'finalizado',
-            status_sessao: 'finalizada',
-            finalizado_em: agoraIso,
+            status_sessao: 'ENCERRADA',
             encerrado_em: agoraIso
           })
           .eq('veiculo_id', String(sessao.veiculo_id))
           .neq('id', sessaoIdStr)
-          .in('status_sessao', ['em_andamento', 'ativo', 'ativa', 'aberta']);
+          .in('status_sessao', STATUS_SESSAO_ATIVOS_COMPAT);
 
-        const payloadSupabase = {
+        const dadosIniciaisJson = montarDadosFechamentoSessao(sessao as any);
+        const payloadSupabase: Record<string, any> = {
           id: sessaoIdStr,
           tenant_id: tenantConsistente,
           veiculo_id: String(sessao.veiculo_id),
           motorista_id: sessao.motorista_id ? String(sessao.motorista_id) : null,
           iniciado_em: agoraIso,
           hodometro_inicial: Number(sessao.hodometro_inicial || sessao.km_inicial || 0),
-          status: 'ativo',
-          status_sessao: 'em_andamento',
+          status_sessao: 'ATIVA',
           distancia_gps_m: 0,
           distancia_obd_m: 0,
           distancia_final_m: 0,
           distancia_total_km: 0.0,
-          qualidade_medicao: sessao.qualidade_medicao || sessao.origem_rastreamento || 'PADRAO_GPS'
+          tempo_movimento_segundos: 0,
+          tempo_parado_segundos: 0,
+          qualidade_medicao: sessao.qualidade_medicao || sessao.origem_rastreamento || 'PADRAO_GPS',
+          dados_fechamento: dadosIniciaisJson
         };
         const { error } = await supabase.from('sessoes_viatura').upsert([payloadSupabase], { onConflict: 'id' });
         if (error) {
-          console.warn('[Supabase] Erro ao gravar sessão de viatura:', error);
+          console.error('[Supabase] Erro ao gravar sessão de viatura:', {
+            code: error.code,
+            message: error.message,
+            details: error.details,
+            hint: error.hint
+          });
+          throw error;
         }
       } catch (err) {
         console.warn('[Supabase] Exceção ao gravar sessão de viatura:', err);
@@ -3644,17 +3651,16 @@ export class SupabaseApiClient {
             console.warn('[Supabase] Erro ao liberar veiculo forçado:', erroVeic);
           }
 
-          // 2. Encerrar sessões em andamento na sessoes_viatura
+          // 2. Encerrar sessões em andamento na sessoes_viatura (colunas reais)
           const { error: erroSessao } = await supabase
             .from('sessoes_viatura')
             .update({
-              status: 'finalizado',
-              status_sessao: 'finalizada',
-              finalizado_em: agoraIso,
-              encerrado_em: agoraIso
+              status_sessao: 'ENCERRADA',
+              encerrado_em: agoraIso,
+              dados_fechamento: { motivo_encerramento: motivo }
             })
             .eq('veiculo_id', String(veiculoId))
-            .in('status_sessao', ['em_andamento', 'ativo']);
+            .in('status_sessao', STATUS_SESSAO_ATIVOS_COMPAT);
 
           if (erroSessao) {
             console.warn('[Supabase] Erro ao encerrar sessoes pendentes:', erroSessao);
@@ -3762,34 +3768,35 @@ export class SupabaseApiClient {
         ? Number((distKmCalculada / consumoMedioKml).toFixed(2))
         : null;
 
-      await supabase.from('sessoes_viatura').update({
-        status: 'finalizado',
-        status_sessao: 'finalizada',
-        finalizado_em: agoraIso,
-        encerrado_em: agoraIso,
-        destino_nome: dadosFinais.destino_nome || null,
-        destino_lat: dadosFinais.destino_lat || null,
-        destino_lng: dadosFinais.destino_lng || null,
-        km_final: dadosFinais.km_final || null,
-        hodometro_final: dadosFinais.km_final ? Number(dadosFinais.km_final) : null,
-        distancia_km: distKmCalculada,
-        distancia_total_km: distKmCalculada,
-        duracao_minutos: dadosFinais.duracao_minutos || null,
+      const encerradoEmFinal = dadosFinais.encerrado_em || dadosFinais.finalizado_em || agoraIso;
+      const dadosFechamentoJson = montarDadosFechamentoSessao(dadosFinais as any);
+      const updatePayload: Record<string, any> = {
+        status_sessao: 'ENCERRADA',
+        encerrado_em: encerradoEmFinal,
+        distancia_total_km: distKmCalculada ?? Number((distFinalM / 1000).toFixed(2)),
         tempo_movimento_segundos: tempoMovimentoSegundos,
         tempo_parado_segundos: tempoParadoSegundos,
-        tempo_parado_minutos: dadosFinais.tempo_parado_minutos ?? null,
         consumo_combustivel_estimado: consumoEstimadoLitros,
-        velocidade_maxima: dadosFinais.velocidade_maxima || null,
-        consumo_medio_kml: dadosFinais.consumo_medio_kml || null,
-        temp_motor_max: dadosFinais.temp_motor_max ?? null,
-        rpm_maximo: dadosFinais.rpm_maximo ?? null,
-        tensao_bateria_min: dadosFinais.tensao_bateria_min ?? null,
-        trajeto_polilinha: dadosFinais.trajeto_polilinha ?? null,
         distancia_gps_m: distGpsM,
         distancia_obd_m: distObdM,
         distancia_final_m: distFinalM,
-        qualidade_medicao: dadosFinais.qualidade_medicao || null
-      }).eq('id', String(sessaoId));
+        qualidade_medicao: dadosFinais.qualidade_medicao || 'PADRAO_GPS',
+        dados_fechamento: dadosFechamentoJson
+      };
+      const odoFinalVal = dadosFinais.hodometro_final ?? dadosFinais.km_final;
+      if (odoFinalVal !== undefined && odoFinalVal !== null && !isNaN(Number(odoFinalVal))) {
+        updatePayload.hodometro_final = Number(odoFinalVal);
+      }
+
+      const { error: errEnc } = await supabase.from('sessoes_viatura').update(updatePayload).eq('id', String(sessaoId));
+      if (errEnc) {
+        console.error('[Supabase] Erro ao encerrar sessoes_viatura:', {
+          sessaoId,
+          code: errEnc.code,
+          message: errEnc.message,
+          details: errEnc.details
+        });
+      }
     };
 
     return await dbRouter.executeWrite(d1Action, supabaseAction);
@@ -3817,7 +3824,7 @@ export class SupabaseApiClient {
           .from('sessoes_viatura')
           .select('*, motoristas:motorista_id(nome, cpf, foto_url, telefone)')
           .eq('veiculo_id', String(veiculoId))
-          .in('status_sessao', ['em_andamento', 'ativo'])
+          .in('status_sessao', STATUS_SESSAO_ATIVOS_COMPAT)
           .order('iniciado_em', { ascending: false })
           .limit(1)
           .maybeSingle();
@@ -3980,7 +3987,7 @@ export class SupabaseApiClient {
         let query = supabase
           .from('sessoes_viatura')
           .select('*, motoristas:motorista_id(nome, cpf, foto_url, telefone)')
-          .in('status_sessao', ['em_andamento', 'ativo'])
+          .in('status_sessao', STATUS_SESSAO_ATIVOS_COMPAT)
           .order('iniciado_em', { ascending: false });
 
         if (tid) {
@@ -5236,17 +5243,25 @@ export class SupabaseApiClient {
     const supabaseAction = async (): Promise<boolean> => {
       if (!supabase) return false;
       try {
-        // Validação de sessoes para evitar erro de Foreign Key
-        const sessoesCandidatas = Array.from(new Set(pontos.map(pt => pt.sessao_id).filter(Boolean))) as string[];
+        // Garantia obrigatória das sessões pai em public.sessoes_viatura antes de gravar o lote (evita FK 23503 e sessao_id = null)
         const sessoesValidas = new Set<string>();
-        if (sessoesCandidatas.length > 0) {
-          const { data: sessoesExistentes } = await supabase
-            .from('sessoes_viatura')
-            .select('id')
-            .in('id', sessoesCandidatas);
-          if (sessoesExistentes) {
-            sessoesExistentes.forEach(s => sessoesValidas.add(s.id));
+        const amostraPorSessao = new Map<string, typeof pontos[number]>();
+        for (const pt of pontos) {
+          if (pt.sessao_id && String(pt.sessao_id).trim() && String(pt.sessao_id) !== 'sem_sessao') {
+            const sKey = String(pt.sessao_id).trim();
+            if (!amostraPorSessao.has(sKey)) amostraPorSessao.set(sKey, pt);
           }
+        }
+        for (const [sKey, pt] of amostraPorSessao.entries()) {
+          const okSess = await garantirSessaoViaturaNoSupabase({
+            sessaoId: sKey,
+            veiculoId: String(pt.veiculo_id),
+            motoristaId: pt.motorista_id || null,
+            tenantId: pt.tenant_id || this.getTenantAtivoId(),
+            iniciadoEm: pt.capturado_em || new Date().toISOString(),
+            hodometroInicial: pt.odometro_km ?? 0
+          });
+          if (okSess) sessoesValidas.add(sKey);
         }
 
         // Deduplicação estrita de pontos em lote antes da inserção
@@ -5507,13 +5522,15 @@ export class SupabaseApiClient {
         const dadosAny = dados as any;
         const tenantSeguro = dadosAny.tenant_id || tenantId || (this as any).tenantId || this.getTenantAtivoId() || 'tenant-pmcv';
         let sessaoValida: string | null = null;
-        if (sessao_id) {
-          const { data: sRow } = await supabase
-            .from('sessoes_viatura')
-            .select('id')
-            .eq('id', String(sessao_id))
-            .maybeSingle();
-          if (sRow) sessaoValida = String(sessao_id);
+        if (sessao_id && String(sessao_id).trim() && String(sessao_id) !== 'sem_sessao') {
+          const okGarantia = await garantirSessaoViaturaNoSupabase({
+            sessaoId: String(sessao_id).trim(),
+            veiculoId: String(veiculo_id),
+            motoristaId: dadosAny.motorista_id || null,
+            tenantId: tenantSeguro,
+            hodometroInicial: dadosAny.odometro_km ?? odometroKm ?? 0
+          });
+          if (okGarantia) sessaoValida = String(sessao_id).trim();
         }
 
         const dataHoraCriado = dadosAny.data_hora_gps || dadosAny.data_hora || (dadosAny.timestamp ? new Date(dadosAny.timestamp).toISOString() : new Date().toISOString());
@@ -5692,24 +5709,26 @@ export class SupabaseApiClient {
         const prevVeic = ultimoEnvioHistoricoPorVeiculoMap.get(veicIdStr);
 
         let sessaoIdValida: string | null = null;
-        if (payload.sessao_id) {
-          const { data: sessaoExistente } = await supabase
-            .from('sessoes_viatura')
-            .select('id')
-            .eq('id', String(payload.sessao_id))
-            .maybeSingle();
-
-          if (sessaoExistente?.id) {
-            sessaoIdValida = String(sessaoExistente.id);
+        if (payload.sessao_id && String(payload.sessao_id).trim() && String(payload.sessao_id) !== 'sem_sessao') {
+          const okGarantia = await garantirSessaoViaturaNoSupabase({
+            sessaoId: String(payload.sessao_id).trim(),
+            veiculoId: veicIdStr,
+            motoristaId: payload.motorista_id || null,
+            tenantId: String(payload.tenant_id || this.getTenantAtivoId() || 'tenant-pmcv'),
+            iniciadoEm: agoraIso,
+            hodometroInicial: payload.odometro_km ?? 0
+          });
+          if (okGarantia) {
+            sessaoIdValida = String(payload.sessao_id).trim();
           }
         } else {
-          // Associa automaticamente sessao_id se houver turno em andamento para esta viatura
+          // Associa automaticamente sessao_id se houver turno ativo para esta viatura
           try {
             const { data: sessaoAtivaDb } = await supabase
               .from('sessoes_viatura')
               .select('id')
               .eq('veiculo_id', veicIdStr)
-              .eq('status_sessao', 'em_andamento')
+              .in('status_sessao', STATUS_SESSAO_ATIVOS_COMPAT)
               .order('iniciado_em', { ascending: false })
               .limit(1)
               .maybeSingle();
@@ -5885,18 +5904,39 @@ export class SupabaseApiClient {
             : (distKmCalc ? Math.round(distKmCalc * 1000) : Math.max(distGpsCalc, distObdCalc));
           const encerradoEmCalc = dadosFinais?.encerrado_em || dadosFinais?.finalizado_em || agoraIso;
 
-          await supabase.from('sessoes_viatura').update({
-            ...(dadosFinais || {}),
-            status: 'finalizado',
-            status_sessao: 'finalizada',
-            finalizado_em: encerradoEmCalc,
+          const tempoParadoSeg = dadosFinais?.tempo_parado_minutos ? Math.round(Number(dadosFinais.tempo_parado_minutos) * 60) : 0;
+          const duracaoSeg = dadosFinais?.duracao_minutos ? Math.round(Number(dadosFinais.duracao_minutos) * 60) : 0;
+          const tempoMovSeg = Math.max(0, duracaoSeg - tempoParadoSeg);
+          const consumoKml = Number(dadosFinais?.consumo_medio_kml || 0);
+          const consumoEst = consumoKml > 0 && distKmCalc > 0 ? Number((distKmCalc / consumoKml).toFixed(2)) : null;
+          const odoFimVal = dadosFinais?.hodometro_final ?? dadosFinais?.km_final;
+
+          const updateFechTurno: Record<string, any> = {
+            status_sessao: 'ENCERRADA',
             encerrado_em: encerradoEmCalc,
             distancia_gps_m: distGpsCalc,
             distancia_obd_m: distObdCalc,
             distancia_final_m: distMCalc,
             distancia_total_km: distKmCalc,
-            distancia_km: distKmCalc
-          }).eq('id', String(targetSessaoId));
+            tempo_movimento_segundos: tempoMovSeg,
+            tempo_parado_segundos: tempoParadoSeg,
+            qualidade_medicao: dadosFinais?.qualidade_medicao || 'PADRAO_GPS',
+            dados_fechamento: montarDadosFechamentoSessao(dadosFinais as any)
+          };
+          if (odoFimVal !== undefined && odoFimVal !== null && !isNaN(Number(odoFimVal))) {
+            updateFechTurno.hodometro_final = Number(odoFimVal);
+          }
+          if (consumoEst !== null) {
+            updateFechTurno.consumo_combustivel_estimado = consumoEst;
+          }
+
+          const { error: errTurnoSess } = await supabase
+            .from('sessoes_viatura')
+            .update(updateFechTurno)
+            .eq('id', String(targetSessaoId));
+          if (errTurnoSess) {
+            console.error('[Supabase] Erro em encerrarTurnoCondutor (sessoes_viatura):', errTurnoSess);
+          }
         }
 
         await supabase.from('veiculos').update({

@@ -5,7 +5,8 @@ import {
   PontoTelemetriaItem,
   getTenantAtivoConsistente,
   telemetriaService,
-  calcularHaversineMetros
+  calcularHaversineMetros,
+  montarDadosFechamentoSessao
 } from './telemetriaService';
 import { sqliteStorage } from './sqliteStorageService';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
@@ -25,6 +26,11 @@ export interface EventoSessaoOffline {
     distancia_gps_m?: number | null;
     distancia_obd_m?: number | null;
     distancia_final_m?: number | null;
+    tempo_movimento_segundos?: number | null;
+    tempo_parado_segundos?: number | null;
+    consumo_combustivel_estimado?: number | null;
+    qualidade_medicao?: string | null;
+    dados_fechamento?: Record<string, any> | null;
     status?: string | null;
   };
   criado_em: string;
@@ -417,6 +423,11 @@ export class TelemetriaQueueService {
       distancia_gps_m?: number | null;
       distancia_obd_m?: number | null;
       distancia_final_m?: number | null;
+      tempo_movimento_segundos?: number | null;
+      tempo_parado_segundos?: number | null;
+      consumo_combustivel_estimado?: number | null;
+      qualidade_medicao?: string | null;
+      dados_fechamento?: Record<string, any> | null;
       status?: string | null;
     },
     distanciaPontosFilaM: number = 0
@@ -425,7 +436,8 @@ export class TelemetriaQueueService {
 
     const sessaoIdStr = String(sessao.id);
     const tenantFinal = getTenantAtivoConsistente(sessao.tenant_id);
-    const ehFinalizada = String(sessao.status || '').toUpperCase() === 'FINALIZADA' || Boolean(sessao.encerrada_em);
+    const statusNorm = String(sessao.status || '').toUpperCase();
+    const ehFinalizada = statusNorm === 'FINALIZADA' || statusNorm === 'ENCERRADA' || statusNorm === 'FINALIZADO' || Boolean(sessao.encerrada_em);
     const iniciadoIso = sessao.iniciada_em || new Date().toISOString();
     const fimIso = ehFinalizada ? (sessao.encerrada_em || new Date().toISOString()) : null;
 
@@ -445,7 +457,7 @@ export class TelemetriaQueueService {
     try {
       const { data } = await supabase
         .from('sessoes_viatura')
-        .select('id, veiculo_id, motorista_id, tenant_id, iniciado_em, hodometro_inicial, distancia_gps_m, distancia_obd_m, distancia_final_m')
+        .select('id, veiculo_id, motorista_id, tenant_id, iniciado_em, hodometro_inicial, distancia_gps_m, distancia_obd_m, distancia_final_m, dados_fechamento')
         .eq('id', sessaoIdStr)
         .maybeSingle();
       existente = data || null;
@@ -465,6 +477,12 @@ export class TelemetriaQueueService {
     if (!veiculoIdFinal) return false;
 
     const distTotalKm = Number((distFinalM / 1000).toFixed(2));
+    const dadosFechMesclados = {
+      ...(existente?.dados_fechamento && typeof existente.dados_fechamento === 'object' ? existente.dados_fechamento : {}),
+      ...montarDadosFechamentoSessao(sessao.dados_fechamento)
+    };
+
+    // Payload 100% aderente às 18 colunas reais de public.sessoes_viatura (sem status, finalizado_em, km_final ou distancia_km)
     const upsertPayload: Record<string, any> = {
       id: sessaoIdStr,
       tenant_id: existente?.tenant_id || tenantFinal,
@@ -476,23 +494,31 @@ export class TelemetriaQueueService {
       hodometro_inicial: existente?.hodometro_inicial !== undefined && existente?.hodometro_inicial !== null
         ? Number(existente.hodometro_inicial)
         : odoIni,
-      status: ehFinalizada ? 'finalizado' : 'ativo',
-      status_sessao: ehFinalizada ? 'finalizada' : 'em_andamento',
+      status_sessao: ehFinalizada ? 'ENCERRADA' : 'ATIVA',
       distancia_gps_m: distGpsM,
       distancia_obd_m: distObdM,
       distancia_final_m: distFinalM,
       distancia_total_km: distTotalKm,
-      distancia_km: distTotalKm
+      qualidade_medicao: sessao.qualidade_medicao || (distObdM > 0 ? 'OBD2_BLUETOOTH' : 'PADRAO_GPS')
     };
 
     if (ehFinalizada && fimIso) {
-      upsertPayload.finalizado_em = fimIso;
       upsertPayload.encerrado_em = fimIso;
     }
-
-    if (odoFim !== null) {
-      upsertPayload.km_final = odoFim;
+    if (odoFim !== null && !isNaN(odoFim)) {
       upsertPayload.hodometro_final = odoFim;
+    }
+    if (sessao.tempo_movimento_segundos !== undefined && sessao.tempo_movimento_segundos !== null) {
+      upsertPayload.tempo_movimento_segundos = Math.max(0, Math.round(Number(sessao.tempo_movimento_segundos)));
+    }
+    if (sessao.tempo_parado_segundos !== undefined && sessao.tempo_parado_segundos !== null) {
+      upsertPayload.tempo_parado_segundos = Math.max(0, Math.round(Number(sessao.tempo_parado_segundos)));
+    }
+    if (sessao.consumo_combustivel_estimado !== undefined && sessao.consumo_combustivel_estimado !== null) {
+      upsertPayload.consumo_combustivel_estimado = Number(Number(sessao.consumo_combustivel_estimado).toFixed(2));
+    }
+    if (Object.keys(dadosFechMesclados).length > 0) {
+      upsertPayload.dados_fechamento = dadosFechMesclados;
     }
 
     const { error: sessErr } = await supabase
@@ -500,8 +526,12 @@ export class TelemetriaQueueService {
       .upsert([upsertPayload], { onConflict: 'id' });
 
     if (sessErr) {
-      const errDetail = sessErr?.message || JSON.stringify(sessErr);
-      console.warn(`[TelemetriaQueue] Falha no upsert da sessão ${sessaoIdStr} no Supabase: ${errDetail}`);
+      console.error(`[TelemetriaQueue] Falha no upsert da sessão ${sessaoIdStr} no Supabase:`, {
+        code: sessErr.code,
+        message: sessErr.message,
+        details: sessErr.details,
+        hint: sessErr.hint
+      });
       return false;
     }
 

@@ -450,7 +450,8 @@ export function calcularCombustivelECustoUnificado(
 
       const litrosExtras = Number(ultimoExtrasSessao?.litros_consumidos_sessao || 0);
       const litrosSessao = Number(
-        (s as any).combustivel_estimado_l ??
+        (s as any).consumo_combustivel_estimado ??
+          (s as any).combustivel_estimado_l ??
           (s as any).litrosConsumidos ??
           (s as any).consumoLitros ??
           (s as any).litros_consumidos ??
@@ -501,7 +502,8 @@ export function calcularCombustivelECustoUnificado(
 
     const litrosExtras = Number(ultimoExtrasValido?.litros_consumidos_sessao || 0);
     const litrosNaSessao = Number(
-      (sessaoAlvo as any)?.litrosConsumidos ??
+      (sessaoAlvo as any)?.consumo_combustivel_estimado ??
+        (sessaoAlvo as any)?.litrosConsumidos ??
         (sessaoAlvo as any)?.consumoLitros ??
         (sessaoAlvo as any)?.litros_consumidos ??
         (sessaoAlvo as any)?.combustivel_estimado_l ??
@@ -697,17 +699,20 @@ export function calcularResumoConsolidadoCorrida(params: {
   }
 
   const sessTempMax = sessoesEscopo.reduce<number | null>((acc, s) => {
-    const val = Number(s?.temp_motor_max);
+    const df = (s as any)?.dados_fechamento;
+    const val = Number(s?.temp_motor_max ?? df?.temp_motor_max);
     if (isFinite(val) && val > 0) return acc === null ? val : Math.max(acc, val);
     return acc;
   }, null);
   const sessRpmMax = sessoesEscopo.reduce<number | null>((acc, s) => {
-    const val = Number(s?.rpm_maximo);
+    const df = (s as any)?.dados_fechamento;
+    const val = Number(s?.rpm_maximo ?? df?.rpm_maximo);
     if (isFinite(val) && val > 0) return acc === null ? val : Math.max(acc, val);
     return acc;
   }, null);
   const sessTensaoMin = sessoesEscopo.reduce<number | null>((acc, s) => {
-    const val = Number(s?.tensao_bateria_min);
+    const df = (s as any)?.dados_fechamento;
+    const val = Number(s?.tensao_bateria_min ?? df?.tensao_bateria_min);
     if (isFinite(val) && val > 5) return acc === null ? val : Math.min(acc, val);
     return acc;
   }, null);

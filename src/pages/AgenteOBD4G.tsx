@@ -99,16 +99,21 @@ export const AgenteOBD4G: React.FC = () => {
         const agoraIso = new Date().toISOString();
         const novaSessaoId = `sess-obd4g-${Date.now()}`;
 
-        // 1. Cria ou registra sessão ativa da viatura compartilhada
+        // 1. Cria ou registra sessão ativa da viatura compartilhada (colunas reais de public.sessoes_viatura)
         const { error: errSess } = await supabase.from('sessoes_viatura').insert([{
           id: novaSessaoId,
           tenant_id: tenantId || 'tenant-pmcv',
           veiculo_id: veiculoSelecionado,
           motorista_id: motoristaId || null,
-          motorista_nome: motoristaNome || null,
-          status: 'ativo',
-          status_sessao: 'ativa',
-          iniciado_em: agoraIso
+          status_sessao: 'ATIVA',
+          iniciado_em: agoraIso,
+          hodometro_inicial: 0,
+          distancia_gps_m: 0,
+          distancia_obd_m: 0,
+          distancia_final_m: 0,
+          distancia_total_km: 0,
+          qualidade_medicao: 'OBD2_4G_NATIVO',
+          dados_fechamento: motoristaNome ? { motorista_nome: motoristaNome } : {}
         }]);
         if (errSess) throw errSess;
 
