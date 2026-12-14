@@ -40,7 +40,7 @@ import { RouteMatchingService, RouteSegment, formatarNumeroSeguro, extrairDataSe
 import { SnapToRoadService } from '../services/snapToRoadService';
 import { formatarDistanciaDisplay, formatarDistanciaLegivel, obterPartesDistanciaLegivel } from '../utils/formatters';
 import { ModalDossiePDF } from '../components/ModalDossiePDF';
-import { calcularResumoConsolidadoCorrida, filtrarPontosDaCorrida } from '../utils/telemetryCalculations';
+import { calcularResumoConsolidadoCorrida, filtrarPontosDaCorrida, calcularDistanciaCanonicaKm } from '../utils/telemetryCalculations';
 import { supabase, isSupabaseConfigured, buscarTodosPontosPaginadosSupabase } from '../services/supabaseClient';
 
 // ============================================================================
@@ -728,9 +728,7 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
             <h1 className="text-lg font-black leading-tight text-slate-900">Dossiê Operacional de Bordo &amp; Auditoria</h1>
             <div className="flex items-center gap-2 mt-0.5">
               <span className="text-[10px] font-bold text-sky-800 bg-sky-100 px-2 py-0.5 rounded">
-                {dia.totalDias <= 1
-                  ? `Relatório Individual da Corrida • ${dia.dataExtenso}`
-                  : `Corrida ${dia.diaNumero} de ${Math.max(1, dia.totalDias - 1)}: ${dia.dataExtenso}`}
+                Corrida {dia.diaNumero} de {Math.max(1, dia.totalDias - 1)} • {dia.dataExtenso}
               </span>
               <span className="text-[10px] text-slate-500">• Ref: {dia.sessaoRef}</span>
             </div>
@@ -977,15 +975,21 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
           )}
         </section>
 
-        {/* 7. Assinaturas */}
-        <section className="dossie-bloco grid grid-cols-2 gap-10 pt-10">
-          <div className="text-center">
-            <div className="border-t border-slate-800 pt-1 text-[11px] font-bold">Servidor / Condutor Designado</div>
-            <div className="text-[10px] text-slate-600">{dia.motorista.nome}</div>
-          </div>
-          <div className="text-center">
-            <div className="border-t border-slate-800 pt-1 text-[11px] font-bold">Gestor Responsável pela Frota</div>
-            <div className="text-[10px] text-slate-600">{dia.tenantNome}</div>
+        {/* 7. Total Individual da Corrida (assinaturas e total geral consolidado na última página) */}
+        <section className="dossie-bloco bg-slate-100 border border-slate-400 rounded-lg px-3 py-2 mt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+            <span className="font-black uppercase tracking-wider text-slate-800">
+              Total Individual da Corrida #{dia.diaNumero}
+            </span>
+            <div className="flex flex-wrap items-center gap-3 font-mono font-bold text-slate-900">
+              <span>Distância: {formatarDistanciaLegivel(distExibir, 'km')}</span>
+              <span>•</span>
+              <span>Tempo: {fmtDuracao((Number(dia.transitoMin) || 0) + (Number(dia.paradoMin) || 0))}</span>
+              <span>•</span>
+              <span className="text-cyan-900">Combustível: {formatarNumeroSeguro(dia?.litrosFinais ?? dia?.litrosConsumidos, 2, '0,00')} L</span>
+              <span>•</span>
+              <span className="text-emerald-800">Custo: R$ {formatarNumeroSeguro(dia?.custoTotalCorrida ?? dia?.custoTotalEstimado, 2, '0,00')}</span>
+            </div>
           </div>
         </section>
       </div>
@@ -1051,6 +1055,14 @@ const HistoricoRotas: React.FC = () => {
     if (!v) return false;
     if (targetTid && v.tenant_id) {
       return String(v.tenant_id) === String(targetTid);
+    }
+    return true;
+  });
+
+  const motoristasDoTenant = (motoristas || []).filter(m => {
+    if (!m) return false;
+    if (targetTid && m.tenant_id) {
+      return String(m.tenant_id) === String(targetTid);
     }
     return true;
   });
@@ -1191,9 +1203,33 @@ const HistoricoRotas: React.FC = () => {
     setReproduzindo(false);
   }, [tenantAtual?.id, tenantAtivoId]);
 
+  // Normaliza intervalo de datas [inicio, fim] garantindo coerência mesmo se invertido
+  const obterIntervaloDatas = () => {
+    const dIni = dataInicio && dataFim && dataInicio > dataFim ? dataFim : dataInicio;
+    const dFim = dataInicio && dataFim && dataInicio > dataFim ? dataInicio : dataFim;
+    const fmtBr = (ymd: string) => {
+      const p = safeSplitLocal(ymd, '-');
+      return p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : ymd;
+    };
+    return {
+      inicio: dIni,
+      fim: dFim,
+      isoInicio: `${dIni}T00:00:00.000-04:00`,
+      isoFim: `${dFim}T23:59:59.999-04:00`,
+      periodoLabel: dIni === dFim ? fmtBr(dIni) : `${fmtBr(dIni)} a ${fmtBr(dFim)}`
+    };
+  };
+
   // Deriva corridas a partir de pontos de telemetria quando sessoes_viatura não tiver registros
-  const derivarCorridasDePontos = (pontosValidos: HistoricoPosicao[]): RelatorioSessao[] => {
+  // ou houver pontos órfãos (sessao_id nulo) no período selecionado
+  const derivarCorridasDePontos = (pontosValidos: HistoricoPosicao[], vidRef?: string): RelatorioSessao[] => {
     if (!pontosValidos || pontosValidos.length === 0) return [];
+
+    const vidUsado = vidRef || veiculoId;
+    const veicRef = veiculosDoTenant.find(v => String(v.id) === String(vidUsado));
+    const motoristaFiltrado = motoristaFiltroId && motoristaFiltroId !== 'todos'
+      ? motoristasDoTenant.find(m => String(m.id) === String(motoristaFiltroId))
+      : null;
 
     // Agrupa por sessao_id se existir
     const mapaSessoesId = new Map<string, HistoricoPosicao[]>();
@@ -1211,56 +1247,62 @@ const HistoricoRotas: React.FC = () => {
 
     const corridasDerivadas: RelatorioSessao[] = [];
 
-    // Se temos sessao_id gravado nos pontos
+    // 1. Pontos com sessao_id gravado que não estavam na listagem de sessoes_viatura
     if (mapaSessoesId.size > 0) {
       mapaSessoesId.forEach((pts, sid) => {
         if (pts.length === 0) return;
+        pts.sort((a, b) => parseTs(a.capturado_em || a.data_hora_gps || a.data_hora) - parseTs(b.capturado_em || b.data_hora_gps || b.data_hora));
         const pIni = pts[0];
         const pFim = pts[pts.length - 1];
-        let distKm = 0;
-        for (let i = 0; i < pts.length - 1; i++) {
-          distKm += calcularDistanciaMetros(
-            Number(pts[i].latitude),
-            Number(pts[i].longitude),
-            Number(pts[i + 1].latitude),
-            Number(pts[i + 1].longitude)
-          ) / 1000;
-        }
+        const { distanciaKm: distKm } = calcularDistanciaCanonicaKm(pts);
 
-        const motoristaNome = (pts.find(p => (p as any).motorista_nome) as any)?.motorista_nome || veiculoAtual?.motorista?.nome || 'Condutor Operacional';
-        const motoristaId = pts.find(p => p.motorista_id)?.motorista_id || veiculoAtual?.motorista_id || '';
+        const motoristaNome = motoristaFiltrado?.nome
+          || (pts.find(p => (p as any).motorista_nome) as any)?.motorista_nome
+          || veicRef?.motorista_ativo_nome
+          || veicRef?.motorista?.nome
+          || 'Condutor Operacional';
+        const motoristaId = motoristaFiltrado?.id
+          || pts.find(p => p.motorista_id)?.motorista_id
+          || veicRef?.motorista_ativo_id
+          || veicRef?.motorista_id
+          || '';
 
-        const dataIniStr = String(pIni?.data_hora_gps || pIni?.data_hora || (pIni as any)?.data_hora_servidor || '');
-        const dataFimStr = String(pFim?.data_hora_gps || pFim?.data_hora || (pFim as any)?.data_hora_servidor || '');
+        const dataIniStr = String(pIni?.capturado_em || pIni?.data_hora_gps || pIni?.data_hora || (pIni as any)?.data_hora_servidor || '');
+        const dataFimStr = String(pFim?.capturado_em || pFim?.data_hora_gps || pFim?.data_hora || (pFim as any)?.data_hora_servidor || '');
 
         corridasDerivadas.push({
           id: sid,
-          tenant_id: veiculoAtual?.tenant_id || '',
-          veiculo_id: veiculoId,
+          tenant_id: veicRef?.tenant_id || String(targetTid || ''),
+          veiculo_id: vidUsado,
           motorista_id: motoristaId as any,
           motorista_nome: motoristaNome,
           iniciado_em: dataIniStr,
-          finalizado_em: pts.length > 1 ? dataFimStr : null,
+          finalizado_em: dataFimStr || null,
           status: 'finalizado',
           distancia_km: Number(distKm.toFixed(2)),
+          distancia_total_km: Number(distKm.toFixed(2)),
           origem_nome: `Ponto Inicial (${Number(pIni.latitude).toFixed(4)}, ${Number(pIni.longitude).toFixed(4)})`,
           destino_nome: `Ponto Final (${Number(pFim.latitude).toFixed(4)}, ${Number(pFim.longitude).toFixed(4)})`
         });
       });
     }
 
-    // Se houver pontos sem sessao_id, agrupa por intervalo de interrupção > 5 minutos (300.000 ms)
+    // 2. Pontos sem sessao_id: agrupa por interrupção > 5 minutos ou troca de dia civil
     if (pontosSemSessao.length > 0) {
+      pontosSemSessao.sort((a, b) => parseTs(a.capturado_em || a.data_hora_gps || a.data_hora) - parseTs(b.capturado_em || b.data_hora_gps || b.data_hora));
       const gruposGap: HistoricoPosicao[][] = [];
       let grupoAtual: HistoricoPosicao[] = [pontosSemSessao[0]];
 
       for (let i = 1; i < pontosSemSessao.length; i++) {
-        const tAnt = parseTs(pontosSemSessao[i - 1].data_hora_gps || pontosSemSessao[i - 1].data_hora);
-        const tAtual = parseTs(pontosSemSessao[i].data_hora_gps || pontosSemSessao[i].data_hora);
+        const strAnt = String(pontosSemSessao[i - 1].capturado_em || pontosSemSessao[i - 1].data_hora_gps || pontosSemSessao[i - 1].data_hora || '');
+        const strAtual = String(pontosSemSessao[i].capturado_em || pontosSemSessao[i].data_hora_gps || pontosSemSessao[i].data_hora || '');
+        const tAnt = parseTs(strAnt);
+        const tAtual = parseTs(strAtual);
         const gapMs = tAtual - tAnt;
+        const diaAnt = formatarDataHoraLocal(strAnt).dataIsoLocal || extrairDataSegura(strAnt);
+        const diaAtual = formatarDataHoraLocal(strAtual).dataIsoLocal || extrairDataSegura(strAtual);
 
-        // Se o salto de tempo for maior que 5 minutos ou se a distância for maior que 2km sem telemetria contínua
-        if (!isNaN(gapMs) && gapMs > 5 * 60000) {
+        if ((!isNaN(gapMs) && gapMs > 5 * 60000) || (diaAnt && diaAtual && diaAnt !== diaAtual)) {
           gruposGap.push(grupoAtual);
           grupoAtual = [pontosSemSessao[i]];
         } else {
@@ -1271,43 +1313,47 @@ const HistoricoRotas: React.FC = () => {
         gruposGap.push(grupoAtual);
       }
 
-      gruposGap.forEach((pts, gIdx) => {
-        if (pts.length < 2) return;
+      const temGrupoMultiPonto = gruposGap.some(g => g.length >= 2);
+      const gruposFiltrados = temGrupoMultiPonto ? gruposGap.filter(g => g.length >= 2) : gruposGap;
+
+      gruposFiltrados.forEach((pts, gIdx) => {
+        if (pts.length === 0) return;
         const pIni = pts[0];
         const pFim = pts[pts.length - 1];
-        let distKm = 0;
-        for (let i = 0; i < pts.length - 1; i++) {
-          distKm += calcularDistanciaMetros(
-            Number(pts[i].latitude),
-            Number(pts[i].longitude),
-            Number(pts[i + 1].latitude),
-            Number(pts[i + 1].longitude)
-          ) / 1000;
-        }
+        const { distanciaKm: distKm } = calcularDistanciaCanonicaKm(pts);
 
-        const pseudoId = `trecho_${gIdx + 1}_${pIni.id || iDateHash(pIni.data_hora_gps || pIni.data_hora)}`;
-        const motoristaNome = (pts.find(p => (p as any).motorista_nome) as any)?.motorista_nome || veiculoAtual?.motorista?.nome || 'Condutor Operacional';
-        const motoristaId = pts.find(p => p.motorista_id)?.motorista_id || veiculoAtual?.motorista_id || '';
-        const dataIniStr = String(pIni?.data_hora_gps || pIni?.data_hora || (pIni as any)?.data_hora_servidor || '');
-        const dataFimStr = String(pFim?.data_hora_gps || pFim?.data_hora || (pFim as any)?.data_hora_servidor || '');
+        const dataIniStr = String(pIni?.capturado_em || pIni?.data_hora_gps || pIni?.data_hora || (pIni as any)?.data_hora_servidor || '');
+        const dataFimStr = String(pFim?.capturado_em || pFim?.data_hora_gps || pFim?.data_hora || (pFim as any)?.data_hora_servidor || '');
+        const pseudoId = `trecho_${gIdx + 1}_${pIni.id || iDateHash(dataIniStr)}`;
+        const motoristaNome = motoristaFiltrado?.nome
+          || (pts.find(p => (p as any).motorista_nome) as any)?.motorista_nome
+          || veicRef?.motorista_ativo_nome
+          || veicRef?.motorista?.nome
+          || 'Condutor Operacional';
+        const motoristaId = motoristaFiltrado?.id
+          || pts.find(p => p.motorista_id)?.motorista_id
+          || veicRef?.motorista_ativo_id
+          || veicRef?.motorista_id
+          || '';
 
         corridasDerivadas.push({
           id: pseudoId,
-          tenant_id: veiculoAtual?.tenant_id || '',
-          veiculo_id: veiculoId,
+          tenant_id: veicRef?.tenant_id || String(targetTid || ''),
+          veiculo_id: vidUsado,
           motorista_id: motoristaId as any,
           motorista_nome: motoristaNome,
           iniciado_em: dataIniStr,
           finalizado_em: dataFimStr,
           status: 'finalizado',
           distancia_km: Number(distKm.toFixed(2)),
+          distancia_total_km: Number(distKm.toFixed(2)),
           origem_nome: `Partida (${Number(pIni.latitude).toFixed(4)}, ${Number(pIni.longitude).toFixed(4)})`,
           destino_nome: `Chegada (${Number(pFim.latitude).toFixed(4)}, ${Number(pFim.longitude).toFixed(4)})`
         });
       });
     }
 
-    // Ordena as corridas pela data/hora mais recente
+    // Ordena as corridas pela data/hora mais recente para o seletor
     return corridasDerivadas.sort((a, b) => {
       const tA = parseTs(a.iniciado_em);
       const tB = parseTs(b.iniciado_em);
@@ -1317,7 +1363,7 @@ const HistoricoRotas: React.FC = () => {
 
   const iDateHash = (d?: string) => (d ? d.replace(/[-:T Z.]/g, '').slice(-8) : String(Date.now()));
 
-  // Função para carregar pontos de telemetria 100% nativa do Supabase com filtro de data e sessão isolada
+  // Função para carregar pontos de telemetria 100% nativa do Supabase com filtro de data, motorista e sessão
   const carregarHistorico = async (idParaCarregar?: string, sessId?: string, sessoesBase?: RelatorioSessao[]) => {
     const vid = idParaCarregar || veiculoId;
     if (!vid) {
@@ -1330,17 +1376,36 @@ const HistoricoRotas: React.FC = () => {
 
     const sFiltroId = sessId !== undefined ? sessId : sessaoSelecionadaId;
     const listaSessoesAtual = sessoesBase || sessoes;
+    const veicRef = veiculosDoTenant.find(v => String(v.id) === String(vid));
+    const { inicio: dIni, fim: dFim, isoInicio, isoFim } = obterIntervaloDatas();
 
     try {
       const sess = (sFiltroId && sFiltroId !== 'todas') ? listaSessoesAtual.find(s => String(s.id) === String(sFiltroId)) : null;
 
+      // Precisão do filtro de motorista quando não há sessoes_viatura para aquele condutor no período:
+      // Só permite consultar pontos órfãos (sessao_id nulo) se o motorista filtrado for o condutor vinculado à viatura.
+      const filtroMotoristaAtivo = Boolean(motoristaFiltroId && motoristaFiltroId !== 'todos');
+      const idsSessoesReaisMotorista = listaSessoesAtual
+        .map(s => String(s.id))
+        .filter(id => id && !id.startsWith('trecho_'));
+      const motoristaCombinaComViatura = Boolean(
+        veicRef && (
+          String(veicRef.motorista_ativo_id || '') === String(motoristaFiltroId) ||
+          String(veicRef.motorista_id || '') === String(motoristaFiltroId)
+        )
+      );
+
+      if (filtroMotoristaAtivo && sFiltroId === 'todas' && idsSessoesReaisMotorista.length === 0 && !motoristaCombinaComViatura) {
+        setHistorico([]);
+        setSessoes([]);
+        setPontoIdx(0);
+        setHistoricoSessaoId('');
+        return;
+      }
+
       let pontosValidos: HistoricoPosicao[] = [];
 
       if (isSupabaseConfigured && supabase) {
-        // Intervalo estrito por capturado_em com fuso horario -04:00 (inicio 00:00:00.000 e fim 23:59:59.999)
-        const isoInicio = `${dataInicio}T00:00:00.000-04:00`;
-        const isoFim = `${dataFim}T23:59:59.999-04:00`;
-
         // Paginação automática sem limite de 1000 pontos para viagens longas (100% dos pontos)
         const posicoes = await buscarTodosPontosPaginadosSupabase(client => {
           let q = client
@@ -1355,7 +1420,7 @@ const HistoricoRotas: React.FC = () => {
 
           // Quando uma corrida/sessão real específica é selecionada, consulta estritamente por sessao_id
           // sem recortar por meia-noite e sem misturar pontos de outras corridas.
-          // Nota: public.historico_posicoes não possui coluna motorista_id; o filtro por motorista já atua via sessoes_viatura.
+          // Nota: public.historico_posicoes não possui coluna motorista_id; o filtro por motorista atua via sessoes_viatura.
           if (sFiltroId && sFiltroId !== 'todas' && !String(sFiltroId).startsWith('trecho_')) {
             q = q.eq('sessao_id', String(sFiltroId));
           } else {
@@ -1363,12 +1428,12 @@ const HistoricoRotas: React.FC = () => {
             if (vid && vid !== 'todos') {
               q = q.eq('veiculo_id', vid);
             }
-            if (motoristaFiltroId && motoristaFiltroId !== 'todos' && listaSessoesAtual.length > 0) {
-              const idsSessoesMotorista = listaSessoesAtual
-                .map(s => String(s.id))
-                .filter(id => id && !id.startsWith('trecho_'));
-              if (idsSessoesMotorista.length > 0) {
-                q = q.in('sessao_id', idsSessoesMotorista);
+            if (filtroMotoristaAtivo) {
+              if (idsSessoesReaisMotorista.length > 0) {
+                q = q.in('sessao_id', idsSessoesReaisMotorista);
+              } else {
+                // Apenas pontos órfãos legados (sem sessao_id de outro condutor)
+                q = q.is('sessao_id', null);
               }
             }
           }
@@ -1419,16 +1484,16 @@ const HistoricoRotas: React.FC = () => {
             vid,
             sess.iniciado_em,
             sess.finalizado_em || null,
-            motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined,
+            filtroMotoristaAtivo ? motoristaFiltroId : undefined,
             sess.id
           );
-        } else {
+        } else if (!filtroMotoristaAtivo || idsSessoesReaisMotorista.length > 0 || motoristaCombinaComViatura) {
           pontos = await supabaseApi.getHistorico(
-            vid, 
-            targetTid, 
-            dataInicio, 
-            dataFim, 
-            motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined
+            vid,
+            targetTid,
+            dIni,
+            dFim,
+            filtroMotoristaAtivo ? motoristaFiltroId : undefined
           );
         }
         pontosValidos = (pontos || []).filter(p => {
@@ -1438,31 +1503,45 @@ const HistoricoRotas: React.FC = () => {
         });
       }
 
-      // Isolamento estrito de 1 corrida: se uma corrida específica estiver selecionada,
-      // remove qualquer ponto pertencente a outra sessão/janela temporal antes de exibir na tela ou mapa.
+      // Isolamento estrito de 1 corrida quando uma corrida específica estiver selecionada
       if (sFiltroId && sFiltroId !== 'todas') {
         pontosValidos = filtrarPontosDaCorrida(pontosValidos, sess, sFiltroId);
       }
 
-      // Aplica deduplicação estrita de pontos duplicados (mesmo segundo e coordenada de TRACKING_BATCH)
+      // Aplica deduplicação estrita de pontos duplicados (mesmo segundo e coordenada)
       const pontosDeduplicados = deduplicarPontosHistorico(pontosValidos);
 
       setHistorico(pontosDeduplicados);
       setPontoIdx(0);
       setHistoricoSessaoId(sess ? String(sess.id) : (sFiltroId && sFiltroId !== 'todas' ? String(sFiltroId) : ''));
 
-      // DETECÇÃO HÍBRIDA: Se a busca de sessões retornou vazia, deriva automaticamente corridas individuais dos pontos
-      if (sFiltroId === 'todas' && listaSessoesAtual.length === 0 && pontosDeduplicados.length > 0) {
-        const derivadas = derivarCorridasDePontos(pontosDeduplicados);
-        if (derivadas.length > 0) {
-          setSessoes(derivadas);
-          // Foca automaticamente na corrida mais recente (1 corrida por visualização/relatório)
-          const primeiraDerivada = derivadas[0];
-          const ptsPrimeira = filtrarPontosDaCorrida(pontosDeduplicados, primeiraDerivada, primeiraDerivada.id);
-          pularProximoFetchSessaoRef.current = String(primeiraDerivada.id);
-          setSessaoSelecionadaId(String(primeiraDerivada.id));
-          setHistorico(ptsPrimeira);
-          setHistoricoSessaoId(String(primeiraDerivada.id));
+      // RECONSTRUÇÃO HÍBRIDA DE CORRIDAS DO PERÍODO:
+      // Garante que nunca exiba lista vazia quando há pontos/trajeto no mapa — tanto quando
+      // sessoes_viatura está vazia quanto quando há pontos órfãos (sessao_id = null) misturados.
+      if (sFiltroId === 'todas' && pontosDeduplicados.length > 0) {
+        const idsExistentes = new Set(listaSessoesAtual.map(s => String(s.id)));
+        const pontosNaoCatalogados = listaSessoesAtual.length === 0
+          ? pontosDeduplicados
+          : pontosDeduplicados.filter(p => {
+              const sid = p.sessao_id !== null && p.sessao_id !== undefined ? String(p.sessao_id).trim() : '';
+              return !sid || sid === 'sem_sessao' || !idsExistentes.has(sid);
+            });
+
+        if (pontosNaoCatalogados.length > 0) {
+          const derivadas = derivarCorridasDePontos(pontosNaoCatalogados, vid);
+          if (derivadas.length > 0) {
+            const mapaMesclado = new Map<string, RelatorioSessao>();
+            listaSessoesAtual.forEach(s => mapaMesclado.set(String(s.id), s));
+            derivadas.forEach(d => {
+              if (!mapaMesclado.has(String(d.id))) {
+                mapaMesclado.set(String(d.id), d);
+              }
+            });
+            const sessoesConsolidadas = Array.from(mapaMesclado.values()).sort(
+              (a, b) => parseTs(b.iniciado_em) - parseTs(a.iniciado_em)
+            );
+            setSessoes(sessoesConsolidadas);
+          }
         }
       }
     } catch (err) {
@@ -1476,11 +1555,9 @@ const HistoricoRotas: React.FC = () => {
 
   // Carrega as sessões (corridas) da viatura 100% nativa do Supabase
   const carregarSessoes = async (vid: string): Promise<RelatorioSessao[]> => {
+    const { inicio: dIni, fim: dFim, isoInicio, isoFim } = obterIntervaloDatas();
     try {
       if (isSupabaseConfigured && supabase) {
-        const isoInicio = `${dataInicio}T00:00:00.000-04:00`;
-        const isoFim = `${dataFim}T23:59:59.999-04:00`;
-
         let querySessoes = supabase
           .from('sessoes_viatura')
           .select('*, veiculos(placa, marca, modelo, ano, chassi, foto_url), motoristas(nome, cpf, foto_url)')
@@ -1496,7 +1573,7 @@ const HistoricoRotas: React.FC = () => {
           querySessoes = querySessoes.eq('veiculo_id', vid);
         }
 
-        // Se motorista selecionado for diferente de "todos", filtrar
+        // Se motorista selecionado for diferente de "todos", filtrar estritamente
         if (motoristaFiltroId && motoristaFiltroId !== 'todos') {
           querySessoes = querySessoes.eq('motorista_id', motoristaFiltroId);
         }
@@ -1556,8 +1633,8 @@ const HistoricoRotas: React.FC = () => {
         targetTid || undefined,
         50,
         motoristaFiltroId && motoristaFiltroId !== 'todos' ? motoristaFiltroId : undefined,
-        dataInicio,
-        dataFim
+        dIni,
+        dFim
       );
       const resultado = lista || [];
       setSessoes(resultado);
@@ -1569,11 +1646,11 @@ const HistoricoRotas: React.FC = () => {
     }
   };
 
-  // Evita double-fetch quando uma corrida é auto-selecionada após carregar sessões/derivadas
+  // Evita double-fetch quando o filtro de contexto redefine sessaoSelecionadaId para 'todas'
   const pularProximoFetchSessaoRef = useRef<string | null>(null);
 
   // Sempre que os filtros de contexto mudarem (datas, veículo, motorista ou tenant),
-  // recarrega as sessões e seleciona automaticamente a corrida mais recente (1 corrida isolada por padrão)
+  // recarrega as sessões e todos os pontos do período selecionado mantendo 'todas' ativo por padrão
   useEffect(() => {
     let ativo = true;
     pularProximoFetchSessaoRef.current = 'todas';
@@ -1587,14 +1664,7 @@ const HistoricoRotas: React.FC = () => {
     if (veiculoId) {
       carregarSessoes(veiculoId).then(sessoesCarregadas => {
         if (!ativo) return;
-        if (sessoesCarregadas && sessoesCarregadas.length > 0) {
-          const corridaInicialId = String(sessoesCarregadas[0].id);
-          pularProximoFetchSessaoRef.current = corridaInicialId;
-          setSessaoSelecionadaId(corridaInicialId);
-          carregarHistorico(veiculoId, corridaInicialId, sessoesCarregadas);
-        } else {
-          carregarHistorico(veiculoId, 'todas', sessoesCarregadas);
-        }
+        carregarHistorico(veiculoId, 'todas', sessoesCarregadas);
       });
     } else {
       setCarregando(false);
@@ -2326,60 +2396,103 @@ const HistoricoRotas: React.FC = () => {
         }
       }
 
-      // 1. Separação estrita por corrida / sessão (1 corrida por unidade de relatório)
-      const listaTrechos: { idTrecho: string; dYmd: string; pontos: HistoricoPosicao[]; sessoes: RelatorioSessao[] }[] = [];
+      // 1. Separação estrita por corrida / sessão (1 corrida por página + última página de Total Geral e Assinaturas)
+      const { inicio: dIniFiltro, fim: dFimFiltro } = obterIntervaloDatas();
+      const listaTrechos: { idTrecho: string; dYmd: string; iniciadoMs: number; pontos: HistoricoPosicao[]; sessoes: RelatorioSessao[] }[] = [];
 
       if (ehRelatorioCorridaUnica) {
         const sessAlvo = sessoes.find(s => String(s.id) === String(alvoSessaoId)) || null;
-        // Isola RIGOROSAMENTE os pontos desta corrida única (NUNCA cai no fallback de todas as corridas do dia)
+        // Isola RIGOROSAMENTE os pontos desta corrida única (NUNCA mistura pontos de outros turnos)
         const ptsExclusivosCorrida = filtrarPontosDaCorrida(baseHistoricoParaDossie, sessAlvo, alvoSessaoId);
 
         const dataRef = sessAlvo?.iniciado_em
           ? (formatarDataHoraLocal(String(sessAlvo.iniciado_em)).dataIsoLocal || extrairDataSegura(String(sessAlvo.iniciado_em)))
           : (ptsExclusivosCorrida[0]
-            ? (formatarDataHoraLocal(String(ptsExclusivosCorrida[0].capturado_em || ptsExclusivosCorrida[0].data_hora_gps || ptsExclusivosCorrida[0].data_hora)).dataIsoLocal || dataInicio)
-            : dataInicio);
+            ? (formatarDataHoraLocal(String(ptsExclusivosCorrida[0].capturado_em || ptsExclusivosCorrida[0].data_hora_gps || ptsExclusivosCorrida[0].data_hora)).dataIsoLocal || dIniFiltro)
+            : dIniFiltro);
+
+        const iniMs = sessAlvo?.iniciado_em
+          ? parseTs(sessAlvo.iniciado_em)
+          : (ptsExclusivosCorrida[0] ? parseTs(ptsExclusivosCorrida[0].capturado_em || ptsExclusivosCorrida[0].data_hora_gps || ptsExclusivosCorrida[0].data_hora) : 0);
 
         listaTrechos.push({
           idTrecho: String(alvoSessaoId),
           dYmd: dataRef,
+          iniciadoMs: isNaN(iniMs) ? 0 : iniMs,
           pontos: ptsExclusivosCorrida,
           sessoes: sessAlvo ? [sessAlvo] : []
         });
       } else {
-        // Modo período: cada corrida cadastrada ou derivada recebe sua própria unidade isolada
-        const sessoesLista = sessoes.length > 0 ? sessoes : derivarCorridasDePontos(baseHistoricoParaDossie);
+        // Modo período: respeita rigorosamente o intervalo de datas e motorista selecionados,
+        // reconstruindo corridas a partir dos pontos se sessoes_viatura estiver vazia ou incompleta.
+        const idsSessoes = new Set(sessoes.map(s => String(s.id)));
+        const pontosOrfaos = baseHistoricoParaDossie.filter(p => {
+          const sid = p.sessao_id !== null && p.sessao_id !== undefined ? String(p.sessao_id).trim() : '';
+          return !sid || sid === 'sem_sessao' || !idsSessoes.has(sid);
+        });
+        const derivadasComplementares = pontosOrfaos.length > 0 ? derivarCorridasDePontos(pontosOrfaos, veiculoId) : [];
+
+        const mapaUnico = new Map<string, RelatorioSessao>();
+        sessoes.forEach(s => mapaUnico.set(String(s.id), s));
+        derivadasComplementares.forEach(d => {
+          if (!mapaUnico.has(String(d.id))) mapaUnico.set(String(d.id), d);
+        });
+
+        const sessoesLista = Array.from(mapaUnico.values());
 
         if (sessoesLista.length > 0) {
           sessoesLista.forEach((s) => {
+            // Validação estrita do filtro de motorista
+            if (motoristaFiltroId && motoristaFiltroId !== 'todos' && s.motorista_id && String(s.motorista_id) !== String(motoristaFiltroId)) {
+              return;
+            }
             const sId = String(s.id);
             const ptsDaSessao = filtrarPontosDaCorrida(baseHistoricoParaDossie, s, sId);
             const dataReferencia = s.iniciado_em
               ? (formatarDataHoraLocal(String(s.iniciado_em)).dataIsoLocal || extrairDataSegura(String(s.iniciado_em)))
               : (ptsDaSessao[0]
-                ? (formatarDataHoraLocal(String(ptsDaSessao[0].capturado_em || ptsDaSessao[0].data_hora_gps || ptsDaSessao[0].data_hora)).dataIsoLocal || dataInicio)
-                : dataInicio);
+                ? (formatarDataHoraLocal(String(ptsDaSessao[0].capturado_em || ptsDaSessao[0].data_hora_gps || ptsDaSessao[0].data_hora)).dataIsoLocal || dIniFiltro)
+                : dIniFiltro);
+
+            // Validação estrita do intervalo de datas selecionado
+            if (dataReferencia && dIniFiltro && dFimFiltro && (dataReferencia < dIniFiltro || dataReferencia > dFimFiltro)) {
+              return;
+            }
+
+            const iniMs = s.iniciado_em
+              ? parseTs(s.iniciado_em)
+              : (ptsDaSessao[0] ? parseTs(ptsDaSessao[0].capturado_em || ptsDaSessao[0].data_hora_gps || ptsDaSessao[0].data_hora) : 0);
 
             listaTrechos.push({
               idTrecho: sId,
               dYmd: dataReferencia,
+              iniciadoMs: isNaN(iniMs) ? 0 : iniMs,
               pontos: ptsDaSessao,
               sessoes: [s]
             });
           });
         } else if (baseHistoricoParaDossie.length > 0) {
           listaTrechos.push({
-            idTrecho: `corrida-${dataInicio}`,
-            dYmd: dataInicio,
+            idTrecho: `corrida-${dIniFiltro}`,
+            dYmd: dIniFiltro,
+            iniciadoMs: parseTs(baseHistoricoParaDossie[0].capturado_em || baseHistoricoParaDossie[0].data_hora_gps || baseHistoricoParaDossie[0].data_hora) || 0,
             pontos: baseHistoricoParaDossie,
             sessoes: []
           });
         }
+
+        // Ordena cronologicamente (da primeira corrida do período até a mais recente)
+        listaTrechos.sort((a, b) => a.iniciadoMs - b.iniciadoMs);
+      }
+
+      if (listaTrechos.length === 0) {
+        alert('Nenhuma corrida encontrada estritamente dentro do período e motorista selecionados.');
+        return;
       }
 
       const listaDias: DossieDadosDia[] = [];
       const totalCorridasTrechos = listaTrechos.length;
-      const totalFolhasDossie = totalCorridasTrechos === 1 ? 1 : totalCorridasTrechos + 1;
+      const totalFolhasDossie = totalCorridasTrechos + 1;
 
       for (let idx = 0; idx < totalCorridasTrechos; idx++) {
         const itemTrecho = listaTrechos[idx];
@@ -2723,11 +2836,12 @@ const HistoricoRotas: React.FC = () => {
           {/* Botões de Ação Rápida no Topo */}
           <div className="flex items-center gap-2">
             <button
-              onClick={() => {
+              onClick={async () => {
+                pularProximoFetchSessaoRef.current = 'todas';
                 setSessaoSelecionadaId('todas');
                 setHistoricoSessaoId('');
-                carregarSessoes(veiculoId);
-                carregarHistorico(veiculoId, 'todas');
+                const carregadas = await carregarSessoes(veiculoId);
+                await carregarHistorico(veiculoId, 'todas', carregadas);
               }}
               disabled={carregando}
               className="p-2.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 hover:text-white rounded-xl border border-slate-700 transition-all cursor-pointer"
@@ -2788,7 +2902,7 @@ const HistoricoRotas: React.FC = () => {
               className="w-full bg-slate-950 text-white text-xs font-bold px-3 py-2.5 rounded-xl border border-slate-800 focus:border-emerald-500 focus:outline-none cursor-pointer"
             >
               <option value="todos">Todos os Condutores</option>
-              {(motoristas || []).map(m => (
+              {motoristasDoTenant.map(m => (
                 <option key={m.id} value={String(m.id)}>
                   {m.nome} ({m.cpf ? `CPF: ${m.cpf}` : 'Ativo'})
                 </option>
@@ -2846,9 +2960,16 @@ const HistoricoRotas: React.FC = () => {
             >
               {sessoes && sessoes.length > 0 ? (
                 <>
-                  <option value="todas">Todas as Corridas do Dia ({sessoes.length})</option>
+                  <option value="todas">
+                    {dataInicio === dataFim
+                      ? `Todas as Corridas do Dia (${sessoes.length})`
+                      : `Todas as Corridas do Período (${sessoes.length})`}
+                  </option>
                   {sessoes.map((s, idx) => {
                     const numCorrida = String(sessoes.length - idx).padStart(2, '0');
+                    const dataStr = dataInicio !== dataFim && s?.iniciado_em
+                      ? `${formatarDataHoraLocal(String(s.iniciado_em)).dataFormatada} • `
+                      : '';
                     const iniHora = extrairHoraSegura(s?.iniciado_em);
                     const fimHora = s?.finalizado_em ? extrairHoraSegura(s.finalizado_em) : 'em andamento';
                     const kmVal = s?.distancia_km ?? (s as any)?.distancia_total_km;
@@ -2864,13 +2985,13 @@ const HistoricoRotas: React.FC = () => {
 
                     return (
                       <option key={String(s?.id || `corrida-${idx}`)} value={String(s?.id || '')}>
-                        Corrida {numCorrida} - {iniHora} até {fimHora}{infoDist}{condutorNome}
+                        Corrida {numCorrida} - {dataStr}{iniHora} até {fimHora}{infoDist}{condutorNome}
                       </option>
                     );
                   })}
                 </>
               ) : (
-                <option value="todas">Nenhuma corrida individualizada registrada nesta data</option>
+                <option value="todas">Nenhuma corrida registrada neste período</option>
               )}
             </select>
           </div>
@@ -2954,7 +3075,9 @@ const HistoricoRotas: React.FC = () => {
               </span>
             ) : (
               <span className="text-slate-400 font-medium">
-                {sessoes.length > 0 ? `${sessoes.length} corrida(s) catalogada(s) no dia` : 'Nenhuma sessão finalizada'}
+                {sessoes.length > 0
+                  ? `${sessoes.length} corrida(s) catalogada(s) no período`
+                  : 'Nenhuma corrida registrada no período'}
               </span>
             )}
           </div>
@@ -3135,7 +3258,10 @@ const HistoricoRotas: React.FC = () => {
                 Ver Este Mês
               </button>
               <button
-                onClick={() => { carregarSessoes(veiculoId); carregarHistorico(); }}
+                onClick={async () => {
+                  const carregadas = await carregarSessoes(veiculoId);
+                  await carregarHistorico(veiculoId, sessaoSelecionadaId, carregadas);
+                }}
                 className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl border border-slate-700 transition-colors cursor-pointer"
               >
                 Atualizar Trajetos
@@ -3282,9 +3408,18 @@ const HistoricoRotas: React.FC = () => {
           </div>
         </div>
       )}
-      {/* Dossiê Operacional de Bordo & Auditoria (impressão A4 / PDF com 1 folha por dia) */}
+      {/* Dossiê Operacional de Bordo & Auditoria (1 corrida por página + última página de Total Geral e Assinaturas) */}
       {dossieAberto && dossieDias.length > 0 && (
-        <ModalDossiePDF dias={dossieDias} onFechar={() => setDossieAberto(false)} />
+        <ModalDossiePDF
+          dias={dossieDias}
+          periodoLabel={obterIntervaloDatas().periodoLabel}
+          motoristaFiltroLabel={
+            motoristaFiltroId && motoristaFiltroId !== 'todos'
+              ? (motoristasDoTenant.find(m => String(m.id) === String(motoristaFiltroId))?.nome || undefined)
+              : undefined
+          }
+          onFechar={() => setDossieAberto(false)}
+        />
       )}
 
       {/* Modal Exclusivo de Superadmin: Limpar / Zerar Histórico de Rotas no Supabase (Renderizado no nível raiz absoluto) */}

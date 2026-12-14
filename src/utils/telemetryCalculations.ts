@@ -244,7 +244,7 @@ export function filtrarPontosDaCorrida(
   const tIni = parseTimestampSegura(sessao?.iniciado_em);
   const tFim = parseTimestampSegura(sessao?.finalizado_em || (sessao as any)?.encerrado_em);
   if (!isNaN(tIni)) {
-    const margemMs = ehTrechoSintetico ? 0 : 5000;
+    const margemMs = ehTrechoSintetico ? 1000 : 5000;
     const filtradosJanela = pontos.filter((p) => {
       if (!p) return false;
       const pSid = p.sessao_id !== null && p.sessao_id !== undefined ? String(p.sessao_id).trim() : '';
@@ -755,5 +755,90 @@ export function calcularResumoConsolidadoCorrida(params: {
       mafMedio,
       superaquecimento
     }
+  };
+}
+
+export interface ItemTotalizacaoCorrida {
+  distanciaKm?: number;
+  transitoMin?: number;
+  paradoMin?: number;
+  litrosFinais?: number;
+  litrosConsumidos?: number;
+  custoTotalCorrida?: number;
+  custoTotalEstimado?: number;
+  mediaKmLFinal?: number;
+  consumoMedioKml?: number;
+  vMax?: number;
+}
+
+export interface TotaisGeraisCorridas {
+  totalCorridas: number;
+  totalKm: number;
+  totalTransitoMin: number;
+  totalParadoMin: number;
+  totalTempoMin: number;
+  totalLitros: number;
+  totalCusto: number;
+  vMaxGeral: number;
+  mediaGlobalKml: number;
+}
+
+/**
+ * Consolida o TOTAL GERAL DE TODAS AS CORRIDAS do período/filtro selecionado
+ * usando exatamente os valores já auditados de cada corrida individual.
+ */
+export function calcularTotaisGeraisCorridas(itens: ItemTotalizacaoCorrida[]): TotaisGeraisCorridas {
+  const lista = Array.isArray(itens) ? itens : [];
+  let totalKm = 0;
+  let totalLitros = 0;
+  let totalCusto = 0;
+  let totalTransitoMin = 0;
+  let totalParadoMin = 0;
+  let vMaxGeral = 0;
+
+  for (const item of lista) {
+    if (!item) continue;
+    totalKm += Number(item.distanciaKm || 0);
+    totalLitros += Number(item.litrosFinais ?? item.litrosConsumidos ?? 0);
+    totalCusto += Number(item.custoTotalCorrida ?? item.custoTotalEstimado ?? 0);
+    totalTransitoMin += Number(item.transitoMin || 0);
+    totalParadoMin += Number(item.paradoMin || 0);
+    const v = Number(item.vMax || 0);
+    if (v > vMaxGeral) vMaxGeral = v;
+  }
+
+  totalKm = Number(totalKm.toFixed(2));
+  totalLitros = Number(totalLitros.toFixed(2));
+  totalCusto = Number(totalCusto.toFixed(2));
+  const totalTempoMin = Math.round(totalTransitoMin + totalParadoMin);
+
+  let mediaGlobalKml = 0;
+  if (lista.length === 1) {
+    mediaGlobalKml = Number(Number(lista[0].mediaKmLFinal ?? lista[0].consumoMedioKml ?? 0).toFixed(1));
+  } else {
+    const litrosPonderados = lista.reduce((acc, item) => {
+      const km = Number(item?.distanciaKm || 0);
+      const media = Number(item?.mediaKmLFinal ?? item?.consumoMedioKml ?? 0);
+      if (km > 0 && media > 0) return acc + km / media;
+      return acc + Number(item?.litrosFinais ?? item?.litrosConsumidos ?? 0);
+    }, 0);
+    mediaGlobalKml =
+      litrosPonderados > 0 && totalKm > 0
+        ? Number((totalKm / litrosPonderados).toFixed(1))
+        : totalLitros > 0 && totalKm > 0
+        ? Number((totalKm / totalLitros).toFixed(1))
+        : 0;
+  }
+
+  return {
+    totalCorridas: lista.length,
+    totalKm,
+    totalTransitoMin: Math.round(totalTransitoMin),
+    totalParadoMin: Math.round(totalParadoMin),
+    totalTempoMin,
+    totalLitros,
+    totalCusto,
+    vMaxGeral: Math.round(vMaxGeral),
+    mediaGlobalKml
   };
 }
