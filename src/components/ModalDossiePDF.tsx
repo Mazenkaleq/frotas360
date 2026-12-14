@@ -264,47 +264,57 @@ export const ModalDossiePDF: React.FC<ModalDossiePDFProps> = ({
                   Discriminação Cronológica das Corridas do Período ({periodoExibicao})
                 </div>
                 <div className="border border-slate-300 rounded-lg overflow-hidden">
-                  <table className="w-full text-[10px] border-collapse">
+                  <table className="w-full text-[9.5px] border-collapse">
                     <thead>
                       <tr className="bg-slate-100 text-left font-bold text-slate-700">
-                        <th className="border-b border-slate-300 px-2 py-1 w-9 text-center">#</th>
-                        <th className="border-b border-slate-300 px-2 py-1 w-20">Data</th>
-                        <th className="border-b border-slate-300 px-2 py-1 w-24">Início / Fim</th>
-                        <th className="border-b border-slate-300 px-2 py-1">Origem &rarr; Destino</th>
-                        <th className="border-b border-slate-300 px-2 py-1 w-16 text-right">Tempo</th>
-                        <th className="border-b border-slate-300 px-2 py-1 w-16 text-right">Distância</th>
-                        <th className="border-b border-slate-300 px-2 py-1 w-14 text-right">Litros</th>
-                        <th className="border-b border-slate-300 px-2 py-1 w-16 text-right">Custo (R$)</th>
+                        <th className="border-b border-slate-300 px-1.5 py-1.5 text-center whitespace-nowrap">#</th>
+                        <th className="border-b border-slate-300 px-1.5 py-1.5 whitespace-nowrap">Data</th>
+                        <th className="border-b border-slate-300 px-1.5 py-1.5 whitespace-nowrap">Início / Fim</th>
+                        <th className="border-b border-slate-300 px-1.5 py-1.5">Origem &rarr; Destino</th>
+                        <th className="border-b border-slate-300 px-1.5 py-1.5 text-right whitespace-nowrap">Tempo</th>
+                        <th className="border-b border-slate-300 px-1.5 py-1.5 text-right whitespace-nowrap">Distância</th>
+                        <th className="border-b border-slate-300 px-1.5 py-1.5 text-right whitespace-nowrap">Litros</th>
+                        <th className="border-b border-slate-300 px-1.5 py-1.5 text-right whitespace-nowrap">Custo (R$)</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
                       {diasNormalizados.map((d, i) => {
                         const tempoCorridaMin = Math.round(Number(d.transitoMin || 0) + Number(d.paradoMin || 0));
+                        const horaIni = (d.inicio.split(' ')[1] || d.inicio).replace(/,$/, '');
+                        const horaFim = (d.fim.split(' ')[1] || d.fim).replace(/,$/, '');
                         return (
                           <tr key={i} className="hover:bg-slate-50">
-                            <td className="px-2 py-1 text-center font-mono text-slate-500">{i + 1}</td>
-                            <td className="px-2 py-1 font-bold">{d.dataExtenso}</td>
-                            <td className="px-2 py-1 text-slate-600 font-mono text-[9px]">{d.inicio.split(' ')[1] || d.inicio} - {d.fim.split(' ')[1] || d.fim}</td>
-                            <td className="px-2 py-1 truncate max-w-[180px]" title={`${d.origem} -> ${d.destino}`}>
+                            <td className="px-1.5 py-1 text-center font-mono text-slate-500 whitespace-nowrap">{i + 1}</td>
+                            <td className="px-1.5 py-1 font-bold whitespace-nowrap">{d.dataExtenso}</td>
+                            <td className="px-1.5 py-1 text-slate-600 font-mono text-[9px] whitespace-nowrap">{horaIni} - {horaFim}</td>
+                            <td className="px-1.5 py-1 truncate max-w-[145px]" title={`${d.origem} -> ${d.destino}`}>
                               <span className="text-slate-800">{d.origem}</span>
                               <span className="text-slate-400 mx-1">&rarr;</span>
                               <span className="text-slate-800">{d.destino}</span>
                             </td>
-                            <td className="px-2 py-1 text-right font-mono text-slate-700">{fmtMinutosExtenso(tempoCorridaMin)}</td>
-                            <td className="px-2 py-1 text-right font-mono font-bold">{formatarDistanciaLegivel(d.distanciaKm, 'km')}</td>
-                            <td className="px-2 py-1 text-right font-mono text-cyan-800 font-bold">{formatarNumeroSeguro(d.litrosFinais ?? d.litrosConsumidos, 2, '0,00')} L</td>
-                            <td className="px-2 py-1 text-right font-mono text-emerald-800 font-bold">R$ {formatarNumeroSeguro(d.custoTotalCorrida ?? d.custoTotalEstimado, 2, '0,00')}</td>
+                            <td className="px-1.5 py-1 text-right font-mono text-slate-700 whitespace-nowrap tabular-nums">
+                              {d.duracaoRealTexto || fmtMinutosExtenso(tempoCorridaMin)}
+                            </td>
+                            <td className="px-1.5 py-1 text-right font-mono font-bold whitespace-nowrap tabular-nums">
+                              {formatarDistanciaLegivel(d.distanciaKm, 'km')}
+                            </td>
+                            <td className="px-1.5 py-1 text-right font-mono text-cyan-800 font-bold whitespace-nowrap tabular-nums">
+                              {formatarNumeroSeguro(d.litrosFinais ?? d.litrosConsumidos, 2, '0,00')}&nbsp;L
+                            </td>
+                            <td className="px-1.5 py-1 text-right font-mono text-emerald-800 font-bold whitespace-nowrap tabular-nums">
+                              R$&nbsp;{formatarNumeroSeguro(d.custoTotalCorrida ?? d.custoTotalEstimado, 2, '0,00')}
+                            </td>
                           </tr>
                         );
                       })}
                     </tbody>
                     <tfoot>
                       <tr className="bg-slate-100 font-black text-slate-900 border-t-2 border-slate-300">
-                        <td colSpan={4} className="px-2 py-1.5 text-right uppercase">Total Geral:</td>
-                        <td className="px-2 py-1.5 text-right font-mono">{fmtMinutosExtenso(consolidado.totalTempoMin)}</td>
-                        <td className="px-2 py-1.5 text-right font-mono">{formatarDistanciaLegivel(consolidado.totalKm, 'km')}</td>
-                        <td className="px-2 py-1.5 text-right font-mono text-cyan-900">{formatarNumeroSeguro(consolidado.totalLitros, 2, '0,00')} L</td>
-                        <td className="px-2 py-1.5 text-right font-mono text-emerald-900">R$ {formatarNumeroSeguro(consolidado.totalCusto, 2, '0,00')}</td>
+                        <td colSpan={4} className="px-1.5 py-1.5 text-right uppercase whitespace-nowrap">Total Geral:</td>
+                        <td className="px-1.5 py-1.5 text-right font-mono whitespace-nowrap tabular-nums">{fmtMinutosExtenso(consolidado.totalTempoMin)}</td>
+                        <td className="px-1.5 py-1.5 text-right font-mono whitespace-nowrap tabular-nums">{formatarDistanciaLegivel(consolidado.totalKm, 'km')}</td>
+                        <td className="px-1.5 py-1.5 text-right font-mono text-cyan-900 whitespace-nowrap tabular-nums">{formatarNumeroSeguro(consolidado.totalLitros, 2, '0,00')}&nbsp;L</td>
+                        <td className="px-1.5 py-1.5 text-right font-mono text-emerald-900 whitespace-nowrap tabular-nums">R$&nbsp;{formatarNumeroSeguro(consolidado.totalCusto, 2, '0,00')}</td>
                       </tr>
                     </tfoot>
                   </table>

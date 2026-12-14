@@ -176,7 +176,8 @@ export function deduplicarPontosHistorico(pontos: HistoricoPosicao[]): Historico
   let ultTs = -1;
   let ultValido: HistoricoPosicao | null = null;
 
-  for (const p of ordenados) {
+  for (let i = 0; i < ordenados.length; i++) {
+    const p = ordenados[i];
     const ts = parseTs(p.capturado_em || p.data_hora_gps || p.data_hora || (p as any).data_hora_servidor);
     if (isNaN(ts)) continue;
 
@@ -198,8 +199,17 @@ export function deduplicarPontosHistorico(pontos: HistoricoPosicao[]): Historico
           continue;
         }
 
-        // Se a distância for idêntica/oscilação mínima em veículo parado (< 1.5m), ignora ponto repetido
-        if (dMetros < 1.5 && (Number(p.velocidade) || 0) < 2.0 && (Number(ultValido.velocidade) || 0) < 2.0) {
+        // Preserva o último ponto de cada corrida/sessão quando houve passagem real de tempo (>= 5s),
+        // garantindo horário real de encerramento mesmo com a viatura parada na chegada.
+        const prox = i + 1 < ordenados.length ? ordenados[i + 1] : null;
+        const proxTs = prox ? parseTs(prox.capturado_em || prox.data_hora_gps || prox.data_hora || (prox as any).data_hora_servidor) : NaN;
+        const ehFimDeCorrida =
+          !prox ||
+          String(prox.sessao_id || '') !== String(p.sessao_id || '') ||
+          (!isNaN(proxTs) && proxTs - ts > 5 * 60000);
+
+        // Se a distância for idêntica/oscilação mínima em veículo parado (< 1.5m), ignora ponto intermediário repetido
+        if (dMetros < 1.5 && (Number(p.velocidade) || 0) < 2.0 && (Number(ultValido.velocidade) || 0) < 2.0 && !(ehFimDeCorrida && dtSeg >= 5)) {
           continue;
         }
       }
@@ -421,10 +431,14 @@ export interface DossieDadosDia {
   sessaoRef: string;
   origem: string;
   destino: string;
+  coordInicio?: string;
+  coordFim?: string;
   motorista: { nome: string; cpf: string; cnh: string; lotacao: string; foto?: string | null };
   viatura: { placa: string; modelo: string; ano: string; chassi: string; orgao: string; foto?: string | null; tipoCombustivel?: string | null };
   inicio: string;
   fim: string;
+  duracaoTotalMin?: number;
+  duracaoRealTexto?: string;
   distanciaKm: number;
   transitoMin: number;
   paradoMin: number;
@@ -512,14 +526,52 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
       iconAnchor: [37, 12]
     });
 
-    const pontosHistoricoValidos = RouteMatchingService.extrairPontosValidosTrajeto(dia.historico || []);
-    const coordsHistoricoValidas: [number, number][] = pontosHistoricoValidos
-      .map(p => [Number(p.latitude), Number(p.longitude)]);
+    const extrairCoordTexto = (txt?: string): [number, number] | null => {
+      if (!txt || typeof txt !== 'string') return null;
+      const m = txt.match(/(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/);
+      if (!m) return null;
+      const la = Number(m[1]);
+      const lo = Number(m[2]);
+      if (isNaN(la) || isNaN(lo) || (la === 0 && lo === 0) || Math.abs(la) > 90 || Math.abs(lo) > 180) return null;
+      return [la, lo];
+    };
 
-    const pontoInicioValido = coordsHistoricoValidas[0] || null;
+    const pontosHistoricoValidos = RouteMatchingService.extrairPontosValidosTrajeto(dia.historico || []);
+    let coordsHistoricoValidas: [number, number][] = pontosHistoricoValidos
+      .map(p => [Number(p.latitude), Number(p.longitude)] as [number, number])
+      .filter(c => !isNaN(c[0]) && !isNaN(c[1]) && (c[0] !== 0 || c[1] !== 0));
+
+    // Fallback direto dos pontos brutos caso extrairPontosValidosTrajeto tenha descartado
+    if (coordsHistoricoValidas.length === 0 && Array.isArray(dia.historico) && dia.historico.length > 0) {
+      coordsHistoricoValidas = dia.historico
+        .map(p => [Number(p?.latitude), Number(p?.longitude)] as [number, number])
+        .filter(c => !isNaN(c[0]) && !isNaN(c[1]) && (c[0] !== 0 || c[1] !== 0));
+    }
+
+    const coordsTrajetoValidas: [number, number][] = Array.isArray(dia.coordenadasTrajeto)
+      ? dia.coordenadasTrajeto.filter(
+          (c: any) => Array.isArray(c) && c.length >= 2 && !isNaN(Number(c[0])) && !isNaN(Number(c[1])) && (Number(c[0]) !== 0 || Number(c[1]) !== 0)
+        ) as [number, number][]
+      : [];
+
+    if (coordsHistoricoValidas.length === 0 && coordsTrajetoValidas.length > 0) {
+      coordsHistoricoValidas = [...coordsTrajetoValidas];
+    }
+
+    // Fallback final via coordenadas de origem/destino caso o histórico não tenha pontos
+    if (coordsHistoricoValidas.length === 0) {
+      const cIni = extrairCoordTexto(dia.coordInicio) || extrairCoordTexto(dia.origem);
+      const cFim = extrairCoordTexto(dia.coordFim) || extrairCoordTexto(dia.destino);
+      if (cIni) coordsHistoricoValidas.push(cIni);
+      if (cFim && (!cIni || calcularDistanciaMetros(cIni[0], cIni[1], cFim[0], cFim[1]) > 1)) {
+        coordsHistoricoValidas.push(cFim);
+      }
+    }
+
+    const pontoInicioValido = coordsHistoricoValidas[0] || coordsTrajetoValidas[0] || null;
     const pontoFimValido = coordsHistoricoValidas.length >= 2
       ? coordsHistoricoValidas[coordsHistoricoValidas.length - 1]
-      : null;
+      : (coordsTrajetoValidas.length >= 2 ? coordsTrajetoValidas[coordsTrajetoValidas.length - 1] : null);
 
     const todasCoordsMapa: [number, number][] = [];
     const segmentosDossie = Array.isArray(dia.segmentosRota) ? dia.segmentosRota : [];
@@ -599,13 +651,13 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
     }
 
     if (todasCoordsMapa.length < 2) {
-      const coordsBase = (Array.isArray(dia.coordenadasTrajeto) && dia.coordenadasTrajeto.length >= 2)
-        ? dia.coordenadasTrajeto
+      const coordsBase = coordsTrajetoValidas.length >= 2
+        ? coordsTrajetoValidas
         : coordsHistoricoValidas;
 
       if (coordsBase.length >= 2) {
         let coordsRender = [...coordsBase];
-        if (!Array.isArray(dia.coordenadasTrajeto) || dia.coordenadasTrajeto.length < 2) {
+        if (coordsTrajetoValidas.length < 2) {
           try {
             const suav = SnapToRoadService.densificarESuavizar(
               coordsBase.map(c => ({ lat: c[0], lng: c[1] })),
@@ -649,17 +701,36 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
     const pontoInicioMarcador = pontoInicioValido || todasCoordsMapa[0] || null;
     const pontoFimMarcador = pontoFimValido
       || (todasCoordsMapa.length >= 2 ? todasCoordsMapa[todasCoordsMapa.length - 1] : null);
+    const distanciaEntrePontasM = (pontoInicioMarcador && pontoFimMarcador)
+      ? calcularDistanciaMetros(pontoInicioMarcador[0], pontoInicioMarcador[1], pontoFimMarcador[0], pontoFimMarcador[1])
+      : 0;
 
     if (pontoInicioMarcador) {
-      L.circleMarker(pontoInicioMarcador, {
-        radius: 6,
-        color: '#FFFFFF',
-        fillColor: '#10B981',
-        weight: 2,
-        fillOpacity: 1
-      }).bindPopup('Início da Corrida').addTo(map);
+      // Corrida de 1 ponto ou estacionária no mesmo local: destaca com raio local e marcador de posição
+      if (!pontoFimMarcador || distanciaEntrePontasM < 5) {
+        L.circle(pontoInicioMarcador, {
+          radius: 55,
+          color: '#0284c7',
+          fillColor: '#38bdf8',
+          fillOpacity: 0.16,
+          weight: 1.5
+        }).addTo(map);
+        L.circleMarker(pontoInicioMarcador, {
+          radius: 7,
+          color: '#FFFFFF',
+          fillColor: '#10B981',
+          weight: 2.5,
+          fillOpacity: 1
+        }).bindPopup('Posição / Partida e Chegada').addTo(map);
+      } else {
+        L.circleMarker(pontoInicioMarcador, {
+          radius: 6,
+          color: '#FFFFFF',
+          fillColor: '#10B981',
+          weight: 2,
+          fillOpacity: 1
+        }).bindPopup('Início da Corrida').addTo(map);
 
-      if (pontoFimMarcador) {
         L.circleMarker(pontoFimMarcador, {
           radius: 6,
           color: '#FFFFFF',
@@ -684,26 +755,50 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
         if (iconeParado) L.marker([p.lat, p.lng], { icon: iconeParado }).addTo(map);
       });
 
-    const coordsEnquadramento = todasCoordsMapa.length > 0 ? todasCoordsMapa : coordsHistoricoValidas;
+    const coordsEnquadramento: [number, number][] =
+      todasCoordsMapa.length > 0
+        ? todasCoordsMapa
+        : (coordsTrajetoValidas.length > 0
+            ? coordsTrajetoValidas
+            : (coordsHistoricoValidas.length > 0
+                ? coordsHistoricoValidas
+                : (pontoInicioMarcador ? [pontoInicioMarcador] : [])));
+
     const enquadrar = () => {
       if (!map) return;
       map.invalidateSize();
-      if (coordsEnquadramento.length > 0) map.fitBounds(L.latLngBounds(coordsEnquadramento), { padding: [25, 25], maxZoom: 16 });
-      else map.setView([-14.235, -51.925], 4);
+      if (coordsEnquadramento.length === 1) {
+        // Zoom local nítido para corridas de 1 ponto (evita cair no zoom global do Brasil/América do Sul)
+        map.setView(coordsEnquadramento[0], 16, { animate: false });
+      } else if (coordsEnquadramento.length >= 2) {
+        const bounds = L.latLngBounds(coordsEnquadramento);
+        const spanMetros = bounds.getNorthEast().distanceTo(bounds.getSouthWest());
+        if (!isFinite(spanMetros) || spanMetros < 40) {
+          map.setView(bounds.getCenter(), 16, { animate: false });
+        } else {
+          map.fitBounds(bounds, { padding: [28, 28], maxZoom: 17, animate: false });
+        }
+      } else {
+        map.setView([-15.5492, -55.1654], 13, { animate: false });
+      }
     };
     enquadrar();
     let montado = true;
-    const t = setTimeout(() => {
+    const t1 = setTimeout(() => {
       if (montado) enquadrar();
-    }, 300);
+    }, 150);
+    const t2 = setTimeout(() => {
+      if (montado) enquadrar();
+    }, 500);
     window.addEventListener('beforeprint', enquadrar);
     return () => {
       montado = false;
-      clearTimeout(t);
+      clearTimeout(t1);
+      clearTimeout(t2);
       window.removeEventListener('beforeprint', enquadrar);
       map.remove();
     };
-  }, [dia.historico, dia.segmentosRota, dia.coordenadasTrajeto, dia.paradas]);
+  }, [dia.historico, dia.segmentosRota, dia.coordenadasTrajeto, dia.paradas, dia.coordInicio, dia.coordFim, dia.origem, dia.destino]);
 
   const cardCls = 'dossie-bloco border border-slate-300 rounded-xl p-3';
   const tituloSecao = 'text-[11px] font-black uppercase tracking-wider text-slate-700 border-b border-slate-300 pb-1 mb-2';
@@ -792,12 +887,12 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
               <div className="text-base font-black">{formatarDistanciaLegivel(distExibir, 'km')}</div>
             </div>
             <div className="border border-slate-300 rounded-lg p-2">
-              <div className="text-[9px] uppercase text-slate-500 font-bold">Primeiro Ponto</div>
-              <div className="font-bold">{dia.inicio}</div>
+              <div className="text-[9px] uppercase text-emerald-700 font-bold">Início (Partida)</div>
+              <div className="font-bold font-mono text-[11px]">{dia.inicio}</div>
             </div>
             <div className="border border-slate-300 rounded-lg p-2">
-              <div className="text-[9px] uppercase text-slate-500 font-bold">Último Ponto</div>
-              <div className="font-bold">{dia.fim}</div>
+              <div className="text-[9px] uppercase text-rose-700 font-bold">Fim (Chegada)</div>
+              <div className="font-bold font-mono text-[11px]">{dia.fim}</div>
             </div>
             <div className="border border-slate-300 rounded-lg p-2">
               <div className="text-[9px] uppercase text-slate-500 font-bold">Tempo em trânsito</div>
@@ -813,9 +908,21 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
               {velAlta && <div className="text-[9px] font-bold text-red-600">Acima de {LIMITE_VELOCIDADE_KMH} km/h</div>}
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-2 text-[11px] mt-2">
-            <div><b>Partida:</b> {dia.origem}</div>
-            <div><b>Chegada:</b> {dia.destino}</div>
+          <div className="grid grid-cols-2 gap-2 text-[10px] mt-2">
+            <div className="border border-emerald-200 bg-emerald-50/40 rounded-lg p-2">
+              <div className="text-[9px] font-black uppercase text-emerald-800">Partida (Início) • {dia.inicio}</div>
+              <div className="font-semibold text-slate-800 leading-snug mt-0.5">{dia.origem}</div>
+              {dia.coordInicio && (
+                <div className="text-[9px] font-mono text-slate-500 mt-0.5">Coord.: {dia.coordInicio}</div>
+              )}
+            </div>
+            <div className="border border-rose-200 bg-rose-50/40 rounded-lg p-2">
+              <div className="text-[9px] font-black uppercase text-rose-800">Chegada (Fim) • {dia.fim}</div>
+              <div className="font-semibold text-slate-800 leading-snug mt-0.5">{dia.destino}</div>
+              {dia.coordFim && (
+                <div className="text-[9px] font-mono text-slate-500 mt-0.5">Coord.: {dia.coordFim}</div>
+              )}
+            </div>
           </div>
 
           {/* Combustível & Eficiência Operacional */}
@@ -984,7 +1091,7 @@ export const FolhaDossieDia: React.FC<{ dia: DossieDadosDia }> = ({ dia }) => {
             <div className="flex flex-wrap items-center gap-3 font-mono font-bold text-slate-900">
               <span>Distância: {formatarDistanciaLegivel(distExibir, 'km')}</span>
               <span>•</span>
-              <span>Tempo: {fmtDuracao((Number(dia.transitoMin) || 0) + (Number(dia.paradoMin) || 0))}</span>
+              <span>Tempo: {dia.duracaoRealTexto || fmtDuracao((Number(dia.transitoMin) || 0) + (Number(dia.paradoMin) || 0))}</span>
               <span>•</span>
               <span className="text-cyan-900">Combustível: {formatarNumeroSeguro(dia?.litrosFinais ?? dia?.litrosConsumidos, 2, '0,00')} L</span>
               <span>•</span>
@@ -2511,10 +2618,34 @@ const HistoricoRotas: React.FC = () => {
         // Geocodificação reversa de origem e destino baseada exatamente na 1ª e última coordenada válida
         let origemStr = sessDia[0]?.origem_nome || 'Localização de saída';
         let destinoStr = sessDia[0]?.destino_nome || 'Localização de chegada';
+        let coordInicioStr: string | undefined;
+        let coordFimStr: string | undefined;
 
-        if (ptsValidosDia.length > 0) {
-          const la = Number(ptsValidosDia[0].latitude);
-          const lo = Number(ptsValidosDia[0].longitude);
+        // Fallback de coordenadas gravadas na polilinha da sessão quando historico_posicoes vier vazio
+        let coordsPolilinhaSessao: [number, number][] = [];
+        if (ptsValidosDia.length === 0 && sessDia[0]?.trajeto_polilinha) {
+          try {
+            const rawPoly = typeof sessDia[0].trajeto_polilinha === 'string'
+              ? JSON.parse(sessDia[0].trajeto_polilinha)
+              : sessDia[0].trajeto_polilinha;
+            if (Array.isArray(rawPoly)) {
+              coordsPolilinhaSessao = rawPoly
+                .map((c: any) => (Array.isArray(c) && c.length >= 2 ? [Number(c[0]), Number(c[1])] : [Number(c?.lat), Number(c?.lng)]) as [number, number])
+                .filter(c => !isNaN(c[0]) && !isNaN(c[1]) && (c[0] !== 0 || c[1] !== 0));
+            }
+          } catch {}
+        }
+
+        const coordPrimaria: [number, number] | null = ptsValidosDia.length > 0
+          ? [Number(ptsValidosDia[0].latitude), Number(ptsValidosDia[0].longitude)]
+          : (coordsPolilinhaSessao.length > 0 ? coordsPolilinhaSessao[0] : null);
+        const coordFinal: [number, number] | null = ptsValidosDia.length > 1
+          ? [Number(ptsValidosDia[ptsValidosDia.length - 1].latitude), Number(ptsValidosDia[ptsValidosDia.length - 1].longitude)]
+          : (coordsPolilinhaSessao.length > 1 ? coordsPolilinhaSessao[coordsPolilinhaSessao.length - 1] : coordPrimaria);
+
+        if (coordPrimaria) {
+          const [la, lo] = coordPrimaria;
+          coordInicioStr = `${la.toFixed(5)}, ${lo.toFixed(5)}`;
           const c = enderecos[chaveCoord(la, lo)];
           if (c) {
             origemStr = c;
@@ -2523,23 +2654,27 @@ const HistoricoRotas: React.FC = () => {
               origemStr = await resolverNomeRua(la, lo);
               setEnderecos(prev => ({ ...prev, [chaveCoord(la, lo)]: origemStr }));
             } catch (e) {
-              origemStr = `${la.toFixed(4)}, ${lo.toFixed(4)}`;
+              origemStr = `${la.toFixed(5)}, ${lo.toFixed(5)}`;
             }
           }
         }
 
-        if (ptsValidosDia.length > 1) {
-          const la = Number(ptsValidosDia[ptsValidosDia.length - 1].latitude);
-          const lo = Number(ptsValidosDia[ptsValidosDia.length - 1].longitude);
-          const c = enderecos[chaveCoord(la, lo)];
-          if (c) {
-            destinoStr = c;
+        if (coordFinal) {
+          const [la, lo] = coordFinal;
+          coordFimStr = `${la.toFixed(5)}, ${lo.toFixed(5)}`;
+          if (coordPrimaria && calcularDistanciaMetros(coordPrimaria[0], coordPrimaria[1], la, lo) < 2) {
+            destinoStr = origemStr;
           } else {
-            try {
-              destinoStr = await resolverNomeRua(la, lo);
-              setEnderecos(prev => ({ ...prev, [chaveCoord(la, lo)]: destinoStr }));
-            } catch (e) {
-              destinoStr = `${la.toFixed(4)}, ${lo.toFixed(4)}`;
+            const c = enderecos[chaveCoord(la, lo)];
+            if (c) {
+              destinoStr = c;
+            } else {
+              try {
+                destinoStr = await resolverNomeRua(la, lo);
+                setEnderecos(prev => ({ ...prev, [chaveCoord(la, lo)]: destinoStr }));
+              } catch (e) {
+                destinoStr = `${la.toFixed(5)}, ${lo.toFixed(5)}`;
+              }
             }
           }
         }
@@ -2547,12 +2682,13 @@ const HistoricoRotas: React.FC = () => {
         // Processamento da geometria do trajeto na malha viária/suavização (mesmo pipeline do painel)
         let segmentosRotaDia: RouteSegment[] = [];
         let coordenadasTrajetoDia: [number, number][] = [];
-        const coordsBrutasDia: [number, number][] = ptsValidosDia
-          .map(p => [Number(p.latitude), Number(p.longitude)]);
+        const coordsBrutasDia: [number, number][] = ptsValidosDia.length > 0
+          ? ptsValidosDia.map(p => [Number(p.latitude), Number(p.longitude)] as [number, number])
+          : coordsPolilinhaSessao;
 
-        if (ptsDia.length >= 2) {
+        if (coordsBrutasDia.length >= 2) {
           try {
-            const segs = await RouteMatchingService.processarTrajetoCompleto(ptsDia);
+            const segs = ptsDia.length >= 2 ? await RouteMatchingService.processarTrajetoCompleto(ptsDia) : [];
             if (Array.isArray(segs) && segs.length > 0) {
               segmentosRotaDia = segs.map(seg => {
                 const coordsValidas = (seg?.coordenadas || []).filter(
@@ -2631,8 +2767,21 @@ const HistoricoRotas: React.FC = () => {
           ? parseTs(ptsValidosDia[ptsValidosDia.length - 1].capturado_em || ptsValidosDia[ptsValidosDia.length - 1].data_hora_gps || ptsValidosDia[ptsValidosDia.length - 1].data_hora)
           : (ptsDia.length ? parseTs(ptsDia[ptsDia.length - 1].capturado_em || ptsDia[ptsDia.length - 1].data_hora_gps || ptsDia[ptsDia.length - 1].data_hora) : NaN);
 
+        const partesData = safeSplitLocal(dYmd, '-');
+        const dataExtenso = partesData.length === 3 
+          ? `${partesData[2]}/${partesData[1]}/${partesData[0]}` 
+          : dYmd;
+
         const inicioMs = !isNaN(tPrim) ? tPrim : (sessDia[0] ? parseTs(sessDia[0].iniciado_em) : NaN);
-        const fimMs = !isNaN(tUlt) ? tUlt : (sessDia[sessDia.length - 1]?.finalizado_em ? parseTs(sessDia[sessDia.length - 1].finalizado_em) : NaN);
+        const fimSessaoStr = sessDia[sessDia.length - 1]?.finalizado_em || (sessDia[sessDia.length - 1] as any)?.encerrado_em;
+        const fimMs = !isNaN(tUlt)
+          ? tUlt
+          : (fimSessaoStr ? parseTs(fimSessaoStr) : inicioMs);
+
+        const inicioFormatado = !isNaN(inicioMs) ? fmtDataHora(inicioMs) : `${dataExtenso} —`;
+        const fimFormatado = !isNaN(fimMs)
+          ? fmtDataHora(fimMs)
+          : (sessDia[0]?.status === 'ativo' ? 'Em andamento' : inicioFormatado);
 
         const {
           disponivel: ecuDisponivel,
@@ -2653,11 +2802,6 @@ const HistoricoRotas: React.FC = () => {
 
         const dadosCondutor = recuperarDadosCondutor(ptsDia, sessDia);
 
-        const partesData = safeSplitLocal(dYmd, '-');
-        const dataExtenso = partesData.length === 3 
-          ? `${partesData[2]}/${partesData[1]}/${partesData[0]}` 
-          : dYmd;
-
         listaDias.push({
           dataYmd: dYmd,
           dataExtenso,
@@ -2670,6 +2814,8 @@ const HistoricoRotas: React.FC = () => {
           sessaoRef: sessRef,
           origem: origemStr,
           destino: destinoStr,
+          coordInicio: coordInicioStr,
+          coordFim: coordFimStr,
           motorista: dadosCondutor,
           viatura: {
             placa: sessDia[0]?.veiculo_placa || veiculoAtual?.placa || 'Sem placa',
@@ -2683,8 +2829,10 @@ const HistoricoRotas: React.FC = () => {
             foto: sessDia[0]?.veiculo_foto_url || veiculoAtual?.foto_url || null,
             tipoCombustivel: (sessDia[0] as any)?.tipo_combustivel || veiculoAtual?.tipo_combustivel || null
           },
-          inicio: !isNaN(inicioMs) ? fmtDataHora(inicioMs) : `${dataExtenso} 08:00`,
-          fim: !isNaN(fimMs) ? fmtDataHora(fimMs) : `${dataExtenso} 18:00`,
+          inicio: inicioFormatado,
+          fim: fimFormatado,
+          duracaoTotalMin: resumoDia.duracaoTotalMin,
+          duracaoRealTexto: resumoDia.duracaoTurnoTexto,
           distanciaKm: distKm,
           transitoMin,
           paradoMin,

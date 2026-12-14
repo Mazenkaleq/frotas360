@@ -613,7 +613,35 @@ export function calcularResumoConsolidadoCorrida(params: {
   // 1. Distância canônica única
   const { distanciaKm, velocidadeMaximaDireta } = calcularDistanciaCanonicaKm(pontosOrdenados, sessoesEscopo);
 
-  // 2. Tempos canônicos únicos (duração total, parado e trânsito)
+  // 2. Tempos canônicos únicos (duração real entre 1º e último ponto, parado e trânsito)
+  // Detecta se houve deslocamento real entre pontos para NUNCA marcar "1 min de trânsito" quando parado ou com 1 ponto
+  let deslocamentoDiretoM = 0;
+  if (pontosOrdenados.length > 1) {
+    for (let i = 1; i < pontosOrdenados.length; i++) {
+      const a = pontosOrdenados[i - 1];
+      const b = pontosOrdenados[i];
+      const lat1 = Number(a.latitude);
+      const lng1 = Number(a.longitude);
+      const lat2 = Number(b.latitude);
+      const lng2 = Number(b.longitude);
+      if (!isNaN(lat1) && !isNaN(lng1) && !isNaN(lat2) && !isNaN(lng2) && (lat1 !== 0 || lng1 !== 0) && (lat2 !== 0 || lng2 !== 0)) {
+        const segM = calcularDistanciaMetros(lat1, lng1, lat2, lng2);
+        if (segM >= 3 && segM <= 1500) {
+          deslocamentoDiretoM += segM;
+        }
+      }
+    }
+  }
+  const velocidadeMovimentoDetectada = pontosOrdenados.some((p) => {
+    const v = Number(p.velocidade) || 0;
+    return v >= 2 && v <= 190;
+  });
+  const houveDeslocamento =
+    distanciaKm > 0 ||
+    deslocamentoDiretoM >= 15 ||
+    (pontosOrdenados.length > 1 && velocidadeMovimentoDetectada);
+
+  let duracaoRealMs = 0;
   let duracaoTotalMin = 0;
   if (pontosOrdenados.length > 1) {
     const tPrim = parseTimestampSegura(
@@ -623,38 +651,62 @@ export function calcularResumoConsolidadoCorrida(params: {
     const tUlt = parseTimestampSegura(
       ult.capturado_em || ult.data_hora_gps || ult.data_hora || (ult as any).data_hora_servidor
     );
-    if (!isNaN(tPrim) && !isNaN(tUlt) && tUlt >= tPrim) {
-      duracaoTotalMin = Math.max(1, Math.round((tUlt - tPrim) / 60000));
+    if (!isNaN(tPrim) && !isNaN(tUlt) && tUlt > tPrim) {
+      duracaoRealMs = tUlt - tPrim;
+      const diffMin = duracaoRealMs / 60000;
+      if (diffMin >= 0.5) {
+        duracaoTotalMin = Math.round(diffMin);
+      } else if (houveDeslocamento) {
+        duracaoTotalMin = 1;
+      } else {
+        duracaoTotalMin = 0;
+      }
     }
   }
-  if (duracaoTotalMin <= 0 && sessoesEscopo.length > 0) {
-    duracaoTotalMin = Math.max(
-      1,
-      Math.round(
-        sessoesEscopo.reduce((acc, s) => {
-          const dm = Number(s.duracao_minutos || 0);
-          if (dm > 0) return acc + dm;
-          const ti = parseTimestampSegura(s.iniciado_em);
-          const tf = parseTimestampSegura(s.finalizado_em);
-          if (!isNaN(ti) && !isNaN(tf) && tf > ti) return acc + (tf - ti) / 60000;
-          return acc;
-        }, 0)
-      )
-    );
-  }
-  if (duracaoTotalMin <= 0 && pontosOrdenados.length > 0) {
-    duracaoTotalMin = 1;
+  if (duracaoTotalMin <= 0 && duracaoRealMs <= 0 && sessoesEscopo.length > 0) {
+    const sessMinTotal = sessoesEscopo.reduce((acc, s) => {
+      const ti = parseTimestampSegura(s.iniciado_em);
+      const tf = parseTimestampSegura(s.finalizado_em || (s as any).encerrado_em);
+      if (!isNaN(ti) && !isNaN(tf) && tf > ti) return acc + (tf - ti) / 60000;
+      const dm = Number(s.duracao_minutos || 0);
+      if (dm > 0 && houveDeslocamento) return acc + dm;
+      return acc;
+    }, 0);
+    if (sessMinTotal >= 0.5) {
+      duracaoTotalMin = Math.round(sessMinTotal);
+    } else if (sessMinTotal > 0 && houveDeslocamento) {
+      duracaoTotalMin = 1;
+    }
   }
 
-  const tempoParadoMin =
+  const tempoParadoBruto =
     pontosOrdenados.length >= 2
       ? Math.max(0, Math.round(tempoParadoParadasMin))
       : Math.max(0, Math.round(sessoesEscopo.reduce((acc, s) => acc + (Number(s.tempo_parado_minutos) || 0), 0)));
-  const tempoTransitoMin = Math.max(0, duracaoTotalMin - tempoParadoMin);
+
+  let tempoParadoMin = 0;
+  let tempoTransitoMin = 0;
+  if (!houveDeslocamento) {
+    // Sem deslocamento real entre pontos: trânsito é rigorosamente 0 min (jamais marca 1 min fictício)
+    tempoTransitoMin = 0;
+    tempoParadoMin = Math.max(tempoParadoBruto, duracaoTotalMin);
+  } else {
+    tempoParadoMin = Math.min(duracaoTotalMin, tempoParadoBruto);
+    tempoTransitoMin = Math.max(0, duracaoTotalMin - tempoParadoMin);
+    if (tempoTransitoMin === 0 && distanciaKm > 0 && tempoParadoMin === 0) {
+      tempoTransitoMin = 1;
+      duracaoTotalMin = Math.max(1, duracaoTotalMin);
+    }
+  }
 
   const horasDur = Math.floor(duracaoTotalMin / 60);
   const minsDur = duracaoTotalMin % 60;
-  const duracaoTurnoTexto = horasDur > 0 ? `${horasDur}h ${minsDur}min` : `${duracaoTotalMin} min`;
+  const duracaoTurnoTexto =
+    duracaoTotalMin === 0 && duracaoRealMs > 0
+      ? `${Math.max(1, Math.round(duracaoRealMs / 1000))} seg`
+      : horasDur > 0
+      ? `${horasDur}h ${minsDur}min`
+      : `${duracaoTotalMin} min`;
 
   // 3. Velocidade máxima canônica única
   const vMaxFiltrada = pontosOrdenados.length > 0 ? RouteMatchingService.calcularVelocidadeMaximaFiltrada(pontosOrdenados) : 0;
